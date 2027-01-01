@@ -1883,6 +1883,98 @@ TEST(SceneDrawBoxes, AStaleBuildStopsAndLeavesTheCacheToTheSetItWasMadeFor)
     EXPECT_GT(cache.reused(), 0u);
 }
 
+namespace {
+SceneDrawBoxes::Camera
+budgetCameraAt(const GfVec3d& eye)
+{
+    GfFrustum frustum;
+    frustum.SetPosition(eye);
+    frustum.SetPerspective(60., 1., 1., 200.);
+    SceneDrawBoxes::Camera camera;
+    camera.eye = eye;
+    camera.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
+    camera.valid = true;
+
+    return camera;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, AMovedCameraReusesTheInstancersItClustersAlikeAndMatchesAFullBuild)
+{
+    const std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(30, 800);
+    const SceneViewBudget::Result result = allDemoted(units);
+    const auto never = []() { return false; };
+    const std::size_t instancers = 30;
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet first;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCameraAt(GfVec3d(0, 0, 10)), never, &first, &cache, nullptr));
+    EXPECT_EQ(cache.unitsEvaluated(), instancers);
+    EXPECT_EQ(cache.unitsReused(), 0u);
+    EXPECT_FALSE(first.clusters.empty());
+
+    // A small move leaves the far instancers, whose instances all cluster, at their level; the near
+    // ones cluster their unbounded instances alone and are placed again.
+    const SceneDrawBoxes::Camera nudged = budgetCameraAt(GfVec3d(0.05, 0, 10));
+    SceneDrawBoxes::BudgetBoxSet second;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, nudged, never, &second, &cache, &first));
+    EXPECT_EQ(cache.unitsEvaluated() + cache.unitsReused(), instancers);
+    EXPECT_GT(cache.unitsReused(), 0u);
+    EXPECT_GT(cache.unitsEvaluated(), 0u);
+    SceneDrawBoxes::BudgetBoxSet full;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, nudged, never, &full));
+    expectSameBoxes(full, second, "nudged");
+
+    // Twice as far, the far instancers' cells are a level up and are placed again.
+    const SceneDrawBoxes::Camera away = budgetCameraAt(GfVec3d(0, 0, 100));
+    SceneDrawBoxes::BudgetBoxSet third;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, away, never, &third, &cache, &second));
+    EXPECT_GT(cache.unitsEvaluated(), 0u);
+    EXPECT_EQ(cache.unitsEvaluated() + cache.unitsReused(), instancers);
+    SceneDrawBoxes::BudgetBoxSet fullAway;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, away, never, &fullAway));
+    expectSameBoxes(fullAway, third, "away");
+}
+
+namespace {
+// A box from min to min + size, as BudgetBoxSet::rows has it.
+std::vector<float>
+budgetRow(const GfVec3f& min,
+          float size)
+{
+    return { size, 0.f, 0.f, 0.f, size, 0.f, 0.f, 0.f, size, min[0], min[1], min[2] };
+}
+
+SceneDrawBoxes::BudgetRowShowEnum
+rowShow(const std::vector<float>& row,
+        bool asMarker = false)
+{
+    return SceneDrawBoxes::budgetRowShow(row.data(), viewProjection(), 100, 100, 6., asMarker);
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, ABudgetRowOutOfTheViewIsNotDrawnAndOneUnderAPixelOrTwoIsADot)
+{
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(-1.f), 2.f)), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(100.f, 0.f, 0.f), 1.f)), SceneDrawBoxes::eBudgetRowOffView);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f, -100.f, 0.f), 1.f)), SceneDrawBoxes::eBudgetRowOffView);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f, 0.f, 20.f), 1.f)), SceneDrawBoxes::eBudgetRowOffView);
+    // The view's right plane is at x = 5.77 at z = 0: a box across it is drawn.
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(5.5f, 0.f, -1.f), 2.f)), SceneDrawBoxes::eBudgetRowWhole);
+
+    // At 10 from the eye, a pixel of the 100-pixel view is about 0.115 across.
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.1f)), SceneDrawBoxes::eBudgetRowDot);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.001f)), SceneDrawBoxes::eBudgetRowDot);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.2f)), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.001f), true), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(100.f, 0.f, 0.f), 0.001f)), SceneDrawBoxes::eBudgetRowOffView);
+
+    // A marker's arms reach 6 pixels, about 0.69 at z = 0, past the right plane.
+    const std::vector<float> nearEdge { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 6.f, 0.f, 0.f };
+    const std::vector<float> beyond { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 8.f, 0.f, 0.f };
+    EXPECT_EQ(rowShow(nearEdge), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(beyond), SceneDrawBoxes::eBudgetRowOffView);
+}
+
 TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTheLatestIsPublished)
 {
     const UsdStageRefPtr stage = openCountScene();

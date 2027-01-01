@@ -971,6 +971,8 @@ SceneDrawBoxes::solveBudget()
 
         return;
     }
+    budget->boxUnitsPlaced = _boxCache.unitsEvaluated();
+    budget->boxUnitsReused = _boxCache.unitsReused();
     budget->publishedAt = std::chrono::steady_clock::now();
     budget->boxesMs = std::chrono::duration<double, std::milli>(budget->publishedAt - boxesStart).count();
     {
@@ -1531,7 +1533,54 @@ struct InstancerCluster {
     std::size_t count = 0;
 };
 
+// Of the spheres of the instances placed: the box of their centres and the range of their radii.
+struct PlacedExtent {
+    GfVec3d low { std::numeric_limits<double>::infinity() };
+    GfVec3d high { -std::numeric_limits<double>::infinity() };
+    double radiusLow = std::numeric_limits<double>::infinity();
+    double radiusHigh = 0.;
+
+    bool empty() const { return low[0] > high[0]; }
+
+    void add(const GfVec3d& centre,
+             double radius)
+    {
+        for (int axis = 0; axis < 3; ++axis) {
+            low[axis] = (std::min)(low[axis], centre[axis]);
+            high[axis] = (std::max)(high[axis], centre[axis]);
+        }
+        radiusLow = (std::min)(radiusLow, radius);
+        radiusHigh = (std::max)(radiusHigh, radius);
+    }
+
+    void add(const PlacedExtent& other)
+    {
+        if (other.empty()) {
+            return;
+        }
+        add(other.low, other.radiusLow);
+        add(other.high, other.radiusHigh);
+    }
+};
+
+/**
+ * How a camera clusters a placement's instances when it treats them all alike: none clustered, or
+ * all clustered at one cell level. A placement made under one camera is then that of any other
+ * camera with the same scale, as the cells depend on the camera through their level alone.
+ */
+struct ClusterScale {
+    bool uniform = false;
+    bool clustered = false;
+    int level = 0;
+
+    bool operator==(const ClusterScale& other) const
+    {
+        return uniform && other.uniform && (clustered == other.clustered) && (!clustered || (level == other.level));
+    }
+};
+
 struct PlacedChunk {
+    PlacedExtent extent;
     std::vector<InstancerCluster> clusters;
     // Of each prototype drawn apart in the chunk, in the order the chunk first reaches it.
     std::vector<std::size_t> prototypes;
@@ -1554,6 +1603,8 @@ struct Placed {
     std::vector<InstancerCluster> clusters;
     std::vector<PlacedGroup> groups;
     std::size_t instanceCount = 0;
+    PlacedExtent extent;
+    ClusterScale scale;
     bool fromCache = false;
     // Of a placement taken from the cache, the indices of its groups in the set that made it.
     std::vector<std::size_t> groupsAt;
@@ -1596,10 +1647,11 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
             }
             ++chunk.instanceCount;
             const std::size_t prototype = std::size_t(instances.protoIndices[index]);
+            GfVec3d centre;
+            double radius = 0.;
+            instances.instanceSphere(spheres, index, &centre, &radius);
+            chunk.extent.add(centre, radius);
             if (focal > 0.) {
-                GfVec3d centre;
-                double radius = 0.;
-                instances.instanceSphere(spheres, index, &centre, &radius);
                 const double distance = (centre - camera.eye).GetLength();
                 const double cell = SceneDrawBoxes::kBudgetClusterNdc * distance / focal;
                 if ((2. * radius < cell) && (cell > 0.) && std::isfinite(cell)) {
@@ -1655,6 +1707,7 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
     for (std::size_t at = 0; at < placed->chunks.size(); ++at) {
         PlacedChunk& chunk = placed->chunks[at];
         placed->instanceCount += chunk.instanceCount;
+        placed->extent.add(chunk.extent);
         for (const InstancerCluster& cluster : chunk.clusters) {
             const auto made = cellOf.emplace(cluster.key, placed->clusters.size());
             if (made.second) {
@@ -1685,6 +1738,51 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
     }
 } // placeInstances
 
+ClusterScale
+clusterScale(const PlacedExtent& extent,
+             const SceneDrawBoxes::Camera& camera,
+             double focal)
+{
+    ClusterScale scale;
+    if (extent.empty() || !(focal > 0.)) {
+        scale.uniform = true;
+
+        return scale;
+    }
+    double nearSquared = 0.;
+    double farSquared = 0.;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double below = extent.low[axis] - camera.eye[axis];
+        const double above = camera.eye[axis] - extent.high[axis];
+        const double outside = (std::max)({ 0., below, above });
+        nearSquared += outside * outside;
+        const double farthest = (std::max)(std::abs(below), std::abs(extent.high[axis] - camera.eye[axis]));
+        farSquared += farthest * farthest;
+    }
+    // Widened past the rounding of each instance's own distance, which bounds alone do not follow.
+    const double slack = 1e-6;
+    const double cellLow = SceneDrawBoxes::kBudgetClusterNdc * std::sqrt(nearSquared) * (1. - slack) / focal;
+    const double cellHigh = SceneDrawBoxes::kBudgetClusterNdc * std::sqrt(farSquared) * (1. + slack) / focal;
+    if (!std::isfinite(cellHigh)) {
+        return scale;
+    }
+    if (!(cellHigh > 0.) || (2. * extent.radiusLow * (1. - slack) >= cellHigh)) {
+        scale.uniform = true;
+
+        return scale;
+    }
+    if ((cellLow > 0.) && (2. * extent.radiusHigh * (1. + slack) < cellLow)) {
+        const int low = int(std::ceil(std::log2(cellLow)));
+        if (low == int(std::ceil(std::log2(cellHigh)))) {
+            scale.uniform = true;
+            scale.clustered = true;
+            scale.level = low;
+        }
+    }
+
+    return scale;
+}
+
 bool
 samePlacement(const Placed& cached,
               const SceneDrawBoxes::Unit& unit,
@@ -1702,6 +1800,8 @@ struct SceneDrawBoxes::BudgetBoxCache::Data {
     std::unordered_map<SdfPath, Placed, SdfPath::Hash> instancers;
     std::size_t evaluated = 0;
     std::size_t reused = 0;
+    std::size_t unitsEvaluated = 0;
+    std::size_t unitsReused = 0;
 };
 
 SceneDrawBoxes::BudgetBoxCache::BudgetBoxCache()
@@ -1727,6 +1827,18 @@ std::size_t
 SceneDrawBoxes::BudgetBoxCache::reused() const
 {
     return data->reused;
+}
+
+std::size_t
+SceneDrawBoxes::BudgetBoxCache::unitsEvaluated() const
+{
+    return data->unitsEvaluated;
+}
+
+std::size_t
+SceneDrawBoxes::BudgetBoxCache::unitsReused() const
+{
+    return data->unitsReused;
 }
 
 bool
@@ -1786,7 +1898,7 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
         cache->data.reset(new BudgetBoxCache::Data());
         cache->data->camera = camera;
         cache->data->build = budgetBoxSet->build;
-        if (!previous || (before->build != previous->build) || !(before->camera == camera)) {
+        if (!previous || (before->build != previous->build)) {
             before->instancers.clear();
         }
     }
@@ -1800,6 +1912,7 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
             }
         }
     }
+    const bool sameCamera = before && (before->camera == camera);
     std::size_t sinceCheck = 0;
     for (const Unit& unit : units) {
         if (++sinceCheck >= kInstanceChunk) {
@@ -1833,11 +1946,13 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
         Placed placed;
         if (before) {
             const auto cached = before->instancers.find(unit.path);
-            if ((cached != before->instancers.end()) && samePlacement(cached->second, unit, record)) {
+            if ((cached != before->instancers.end()) && samePlacement(cached->second, unit, record)
+                && (sameCamera || (cached->second.scale == clusterScale(cached->second.extent, camera, focal)))) {
                 placed = std::move(cached->second);
                 placed.fromCache = true;
                 before->instancers.erase(cached);
                 cache->data->reused += unit.instances->size();
+                ++cache->data->unitsReused;
             }
         }
         if (!placed.instances) {
@@ -1850,7 +1965,9 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
                 placed.demoted = record.demoted;
                 placed.culled = record.culled;
                 placed.kept = record.kept;
+                placed.scale = clusterScale(placed.extent, camera, focal);
                 cache->data->evaluated += unit.instances->size();
+                ++cache->data->unitsEvaluated;
             }
         }
         budgetBoxSet->instanceCount += placed.instanceCount;
@@ -2107,6 +2224,55 @@ SceneDrawBoxes::loadedBoxes(const UsdPrim& root,
 
     return boxes;
 } // SceneDrawBoxes::loadedBoxes
+
+const double SceneDrawBoxes::kBudgetBoxDotPixels = 1.5;
+
+SceneDrawBoxes::BudgetRowShowEnum
+SceneDrawBoxes::budgetRowShow(const float* row,
+                              const GfMatrix4d& viewProjection,
+                              int width,
+                              int height,
+                              double markerPixels,
+                              bool asMarker)
+{
+    const GfVec3d axes[3] = { GfVec3d(row[0], row[1], row[2]), GfVec3d(row[3], row[4], row[5]), GfVec3d(row[6], row[7], row[8]) };
+    const GfVec3d origin(row[9], row[10], row[11]);
+    const bool marker = asMarker || ((axes[0] == GfVec3d(0.)) && (axes[1] == GfVec3d(0.)) && (axes[2] == GfVec3d(0.)));
+    const GfVec3d centre = (axes[0] + axes[1] + axes[2]) * 0.5 + origin;
+    const GfVec4d middle = GfVec4d(centre[0], centre[1], centre[2], 1.) * viewProjection;
+    // How far a corner can be from the centre in clip space, per clip axis.
+    GfVec4d reach(0.);
+    if (!marker) {
+        for (const GfVec3d& axis : axes) {
+            const GfVec4d along = GfVec4d(axis[0], axis[1], axis[2], 0.) * viewProjection;
+            for (int at = 0; at < 4; ++at) {
+                reach[at] += 0.5 * std::abs(along[at]);
+            }
+        }
+    }
+    const double pixels[2] = { double(width), double(height) };
+    if (middle[3] + reach[3] <= 0.) {
+        return eBudgetRowOffView;
+    }
+    for (int at = 0; at < 2; ++at) {
+        const double arms = marker ? 2. * markerPixels / pixels[at] * middle[3] : 0.;
+        if (std::abs(middle[at]) - middle[3] > reach[at] + reach[3] + arms) {
+            return eBudgetRowOffView;
+        }
+    }
+    const double nearest = middle[3] - reach[3];
+    if (marker || (nearest <= 0.)) {
+        return eBudgetRowWhole;
+    }
+    for (int at = 0; at < 2; ++at) {
+        const double span = (reach[at] + std::abs(middle[at]) * reach[3] / middle[3]) / nearest * pixels[at];
+        if (!(span < kBudgetBoxDotPixels)) {
+            return eBudgetRowWhole;
+        }
+    }
+
+    return eBudgetRowDot;
+} // SceneDrawBoxes::budgetRowShow
 
 bool
 SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,

@@ -114,6 +114,15 @@ public:
      **/
     void applyStageEdits(const PXR_NS::UsdImagingGLRenderParams& params);
 
+    /**
+     * @brief Render() in its two halves, timed apart: PrepareBatch() takes the stage edits through
+     * the scene indices into the render index, and RenderBatch() runs Hydra's sync and its tasks.
+     **/
+    void renderTimed(const PXR_NS::UsdPrim& root,
+                     const PXR_NS::UsdImagingGLRenderParams& params,
+                     double* prepareMs,
+                     double* renderBatchMs);
+
 private:
     SelectionEngine(SceneSelectionTasks::Arming&& arming,
                     const Parameters& parameters);

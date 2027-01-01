@@ -26,6 +26,7 @@
 #include "SelectionEngine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 
 #ifdef emit
@@ -274,6 +275,22 @@ SelectionEngine::applyStageEdits(const UsdImagingGLRenderParams& params)
         return;
     }
     _PreSetTime(params);
+}
+
+void
+SelectionEngine::renderTimed(const UsdPrim& root,
+                             const UsdImagingGLRenderParams& params,
+                             double* prepareMs,
+                             double* renderBatchMs)
+{
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    PrepareBatch(root, params);
+    const std::chrono::steady_clock::time_point prepared = std::chrono::steady_clock::now();
+    // As Render() names the root to Hydra.
+    RenderBatch(SdfPathVector { root.GetPath().ReplacePrefix(SdfPath::AbsoluteRootPath(), _sceneDelegateId) }, params);
+    const std::chrono::steady_clock::time_point rendered = std::chrono::steady_clock::now();
+    *prepareMs = std::chrono::duration<double, std::milli>(prepared - start).count();
+    *renderBatchMs = std::chrono::duration<double, std::milli>(rendered - prepared).count();
 }
 
 NATRON_NAMESPACE_EXIT

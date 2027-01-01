@@ -323,6 +323,38 @@ forBitChunks(std::size_t size,
     });
 }
 
+// Each path walks its ancestry through hashed lookups, which for the hundreds of thousands of prims
+// a budget hides is longer than a frame on one thread.
+const std::size_t kPathChunk = 2048;
+
+template <typename Body>
+void
+forPathChunks(std::size_t size,
+              Body&& body)
+{
+    const std::size_t chunks = (size + kPathChunk - 1) / kPathChunk;
+    if (chunks <= 1) {
+        if (size != 0) {
+            body(std::size_t(0), std::size_t(0), size);
+        }
+
+        return;
+    }
+    tbb::this_task_arena::isolate([&]() {
+        tbb::parallel_for(tbb::blocked_range<std::size_t>(0, chunks, 1), [&](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t chunk = range.begin(); chunk != range.end(); ++chunk) {
+                body(chunk, chunk * kPathChunk, (std::min)(size, (chunk + 1) * kPathChunk));
+            }
+        });
+    });
+}
+
+std::size_t
+pathChunksOf(std::size_t size)
+{
+    return (std::max)(std::size_t(1), (size + kPathChunk - 1) / kPathChunk);
+}
+
 std::size_t
 countSet(const std::vector<bool>& bits)
 {
@@ -2284,30 +2316,50 @@ SceneDrawFilter::applyBudget(const Budget& budget)
     // A prim inside native instances is not in Hydra under its own path: its prototype's prim draws
     // it. Where no other instance draws that prototype, the prim itself goes; otherwise hiding it
     // would take it from every instance, so the outermost instance whose prototype is shared goes.
+    struct Resolved {
+        SdfPath gprim;
+        std::pair<SdfPath, std::size_t> instance;
+    };
+    std::vector<const SdfPath*> requested;
+    requested.reserve(budget.hidden.size());
+    for (const SdfPath& path : budget.hidden) {
+        requested.push_back(&path);
+    }
+    std::vector<Resolved> resolved(requested.size());
+    forPathChunks(requested.size(), [&](std::size_t /*chunk*/, std::size_t begin, std::size_t end) {
+        for (std::size_t index = begin; index < end; ++index) {
+            Resolved& out = resolved[index];
+            const SdfPath drawnAt = prototypePathOf(*requested[index], &out.instance);
+            const auto node = drawnAt.IsEmpty() ? _nodes.end() : _nodes.find(drawnAt);
+            if (node != _nodes.end()) {
+                out.instance = std::pair<SdfPath, std::size_t>();
+                if (HdPrimTypeIsGprim(node->second.type)) {
+                    out.gprim = drawnAt;
+                }
+            }
+        }
+    });
     std::unordered_set<SdfPath, SdfPath::Hash> hidden;
     std::unordered_map<SdfPath, std::vector<bool>, SdfPath::Hash> masks;
-    hidden.reserve(budget.hidden.size());
-    for (const SdfPath& path : budget.hidden) {
-        std::pair<SdfPath, std::size_t> instance;
-        const SdfPath drawnAt = prototypePathOf(path, &instance);
-        const auto node = drawnAt.IsEmpty() ? _nodes.end() : _nodes.find(drawnAt);
-        if (node != _nodes.end()) {
-            if (HdPrimTypeIsGprim(node->second.type)) {
-                hidden.insert(drawnAt);
-            }
+    hidden.reserve(resolved.size());
+    for (const Resolved& entry : resolved) {
+        if (!entry.gprim.IsEmpty()) {
+            hidden.insert(entry.gprim);
             continue;
         }
-        if (instance.first.IsEmpty()) {
+        if (entry.instance.first.IsEmpty()) {
             continue;
         }
-        const auto record = _instancers.find(instance.first);
+        const auto record = _instancers.find(entry.instance.first);
         if (record == _instancers.end()) {
             continue;
         }
-        std::vector<bool>& bits = masks[instance.first];
+        std::vector<bool>& bits = masks[entry.instance.first];
         bits.resize(record->second.locations.size(), false);
-        bits[instance.second] = true;
+        bits[entry.instance.second] = true;
     }
+    resolved.clear();
+    resolved.shrink_to_fit();
     for (const auto& entry : budget.instances) {
         std::pair<SdfPath, std::size_t> instance;
         const SdfPath drawnAt = prototypePathOf(entry.first, &instance);
@@ -2343,16 +2395,29 @@ SceneDrawFilter::applyBudget(const Budget& budget)
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
     HdSceneIndexObserver::AddedPrimEntries added;
     HdSceneIndexObserver::RemovedPrimEntries removed;
-    for (const SdfPath& path : _budgetHidden) {
-        if ((hidden.count(path) == 0) && drawn(path)) {
-            dirtied.emplace_back(path, visibilityLocators());
+    const auto dirtyWhereAbsent = [&](const std::unordered_set<SdfPath, SdfPath::Hash>& from,
+                                      const std::unordered_set<SdfPath, SdfPath::Hash>& absentFrom) {
+        std::vector<const SdfPath*> paths;
+        paths.reserve(from.size());
+        for (const SdfPath& path : from) {
+            paths.push_back(&path);
         }
-    }
-    for (const SdfPath& path : hidden) {
-        if ((_budgetHidden.count(path) == 0) && drawn(path)) {
-            dirtied.emplace_back(path, visibilityLocators());
+        std::vector<std::vector<const SdfPath*>> found(pathChunksOf(paths.size()));
+        forPathChunks(paths.size(), [&](std::size_t chunk, std::size_t begin, std::size_t end) {
+            for (std::size_t index = begin; index < end; ++index) {
+                if ((absentFrom.count(*paths[index]) == 0) && drawn(*paths[index])) {
+                    found[chunk].push_back(paths[index]);
+                }
+            }
+        });
+        for (const std::vector<const SdfPath*>& chunk : found) {
+            for (const SdfPath* path : chunk) {
+                dirtied.emplace_back(*path, visibilityLocators());
+            }
         }
-    }
+    };
+    dirtyWhereAbsent(_budgetHidden, hidden);
+    dirtyWhereAbsent(hidden, _budgetHidden);
     // Only what changes is counted again: the masks of an instancer of tens of millions are mostly
     // the same from one budget to the next.
     std::vector<SdfPath> maskChanged;

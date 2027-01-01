@@ -1128,25 +1128,58 @@ const double kComponentPeakSize = 0.08;
 // translation. One draw takes every row of a set whatever it is, so a vertex a pass leaves out is
 // sent beyond the right and top planes, which clip its whole primitive even under depth clamping. Passes: 0 boxes as edges and markers,
 // 1 boxes as faces, 2 markers alone, 3 everything as markers at the boxes' centres.
+// Most rows of a large budget are far instances' boxes, and rasterising their twelve edges or
+// thirty-six face vertices is what the draw costs: a row wholly out of the view is sent off
+// entirely, and a box under kDotPixels across keeps a single primitive of about a pixel at its
+// centre, which covers what its edges would have. SceneDrawBoxes::budgetRowShow() decides alike.
 const char* const kBudgetBoxVertexShader = "#version 330 core\n"
                                            "uniform mat4 viewProjection;\n"
                                            "uniform int drawPass;\n"
                                            "uniform vec2 markerScale;\n"
+                                           "uniform vec2 viewPixels;\n"
                                            "layout(location = 0) in vec3 corner;\n"
                                            "layout(location = 1) in vec3 row0;\n"
                                            "layout(location = 2) in vec3 row1;\n"
                                            "layout(location = 3) in vec3 row2;\n"
                                            "layout(location = 4) in vec3 row3;\n"
                                            "out float shade;\n"
+                                           "const float kDotPixels = 1.5;\n"
                                            "const float kFaceShades[6] = float[6](0.55, 0.85, 0.65, 1.0, 0.7, 0.9);\n"
                                            "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
+                                           "const vec2 kDot[3] = vec2[3](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(0.0, 1.0));\n"
                                            "void main() {\n"
+                                           "    const vec4 kAway = vec4(2.0, 2.0, 2.0, 1.0);\n"
                                            "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
                                            "    bool marker = point || (drawPass == 3);\n"
                                            "    shade = 1.0;\n"
                                            "    if ((point && (drawPass == 1)) || (!point && (drawPass == 2)) || (marker && (gl_VertexID >= 4))) {\n"
-                                           "        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+                                           "        gl_Position = kAway;\n"
                                            "        return;\n"
+                                           "    }\n"
+                                           "    vec4 middle = viewProjection * vec4(0.5 * (row0 + row1 + row2) + row3, 1.0);\n"
+                                           "    vec4 reach = vec4(0.0);\n"
+                                           "    if (!marker) {\n"
+                                           "        reach = 0.5 * (abs(viewProjection * vec4(row0, 0.0)) + abs(viewProjection * vec4(row1, 0.0)) + abs(viewProjection * vec4(row2, 0.0)));\n"
+                                           "    }\n"
+                                           "    vec2 arms = marker ? markerScale * middle.w : vec2(0.0);\n"
+                                           "    if ((middle.w + reach.w <= 0.0) || any(greaterThan(abs(middle.xy) - middle.ww, reach.xy + reach.ww + arms))) {\n"
+                                           "        gl_Position = kAway;\n"
+                                           "        return;\n"
+                                           "    }\n"
+                                           "    float nearest = middle.w - reach.w;\n"
+                                           "    if (!marker && (nearest > 0.0)) {\n"
+                                           "        vec2 span = (reach.xy + abs(middle.xy) * reach.w / middle.w) / nearest * viewPixels;\n"
+                                           "        if (all(lessThan(span, vec2(kDotPixels)))) {\n"
+                                           "            int kept = (drawPass == 1) ? 3 : 2;\n"
+                                           "            if (gl_VertexID >= kept) {\n"
+                                           "                gl_Position = kAway;\n"
+                                           "                return;\n"
+                                           "            }\n"
+                                           "            vec2 offset = (drawPass == 1) ? kDot[gl_VertexID] : kArms[gl_VertexID] * 0.5;\n"
+                                           "            shade = (drawPass == 1) ? kFaceShades[0] : 1.0;\n"
+                                           "            gl_Position = middle + vec4(offset * 2.0 / viewPixels * middle.w, 0.0, 0.0);\n"
+                                           "            return;\n"
+                                           "        }\n"
                                            "    }\n"
                                            "    vec3 local = marker ? vec3(0.5) : corner;\n"
                                            "    vec3 world = local.x * row0 + local.y * row1 + local.z * row2 + row3;\n"
@@ -1231,8 +1264,10 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
 
 namespace {
 /**
- * With NATRON_BUDGET_PROFILE=1: GL timestamp pairs around the viewer's draws. A pair is read back
- * from a later span on the same context once the GPU has passed it, so nothing waits on the GPU.
+ * With NATRON_BUDGET_PROFILE=1: GL timestamp pairs around the viewer's draws. Pairs are read back
+ * once per frame, at the start of a later frame on the same context and only once the GPU has
+ * passed them: a readback between spans makes the driver flush, and the GPU then idles inside the
+ * open span until the CPU submits its next commands, which the span would count as GPU time.
  **/
 class GpuSpanTimer {
 public:
@@ -1247,12 +1282,12 @@ public:
     public:
         Scope(GpuSpanTimer* timer,
               const char* name)
-            : _timer(timer && available() ? timer : nullptr)
+            : _timer(timer && GpuSpanTimer::available() ? timer : nullptr)
             , _name(name)
         {
             if (_timer) {
                 _context = QOpenGLContext::currentContext();
-                _timer->collect(_context);
+                _timer->collectIfBacklogged(_context);
                 _first = _timer->acquire(_context);
                 _second = _timer->acquire(_context);
                 glQueryCounter(_first, GL_TIMESTAMP);
@@ -1271,11 +1306,6 @@ public:
         Scope& operator=(const Scope&) = delete;
 
     private:
-        static bool available()
-        {
-            return glGenQueries && glQueryCounter && glGetQueryObjectuiv && glGetQueryObjectui64v;
-        }
-
         GpuSpanTimer* _timer;
         const char* _name;
         const void* _context = nullptr;
@@ -1283,7 +1313,35 @@ public:
         GLuint _second = 0;
     };
 
+    // On the render thread with the frame's context current, before the frame's first span.
+    void frameStarting()
+    {
+        if (available()) {
+            collect(QOpenGLContext::currentContext());
+        }
+    }
+
 private:
+    static bool available()
+    {
+        return glGenQueries && glQueryCounter && glGetQueryObjectuiv && glGetQueryObjectui64v;
+    }
+
+    // Frames that draw spans without starting a Hydra frame would otherwise grow the list unread.
+    static constexpr std::size_t kBacklogCollected = 512;
+
+    void collectIfBacklogged(const void* context)
+    {
+        bool backlogged = false;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            backlogged = _pending.size() >= kBacklogCollected;
+        }
+        if (backlogged) {
+            collect(context);
+        }
+    }
+
     struct Pending {
         const void* context;
         const char* name;
@@ -3638,6 +3696,9 @@ struct SceneViewportRenderer::Implementation {
     {
         frameNow = SceneViewportRenderer::FrameTimes();
         frameNow.startNs = steadyNs();
+        if (GpuSpanTimer* timer = gpuSpanTimer()) {
+            timer->frameStarting();
+        }
     }
 
     void frameEnded(int passes)
@@ -6435,6 +6496,8 @@ struct SceneViewportRenderer::Implementation {
             }
             noteSpan("budgetSolve", budget.solveMs);
             noteSpan("budgetBoxes", budget.boxesMs);
+            noteSpan("count_budgetBoxUnitsPlaced", double(budget.boxUnitsPlaced));
+            noteSpan("count_budgetBoxUnitsReused", double(budget.boxUnitsReused));
             noteApplySplit(false, split);
         }
     }
@@ -7500,6 +7563,7 @@ struct SceneViewportRenderer::Implementation {
             glUniformMatrix4fv(glGetUniformLocation(budgetBoxProgram, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
             glUniform3fv(glGetUniformLocation(budgetBoxProgram, "tint"), 1, kBudgetBoxTint);
             glUniform2f(glGetUniformLocation(budgetBoxProgram, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
+            glUniform2f(glGetUniformLocation(budgetBoxProgram, "viewPixels"), float(width), float(height));
             const GLint passAt = glGetUniformLocation(budgetBoxProgram, "drawPass");
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
@@ -9284,10 +9348,18 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
                 StormTextureBudget::sampleFreeVideoMemory();
             }
             const quint64 executeStart = Implementation::steadyNs();
+            double prepareMs = 0.;
+            double renderBatchMs = 0.;
             {
                 const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
                 const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
-                _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
+                _imp->engine->renderTimed(stage->GetPseudoRoot(), frame.params, &prepareMs, &renderBatchMs);
+            }
+            // Only the long renders, whose split a stall needs to be read by.
+            const double kSlowRenderMs = 1000.;
+            if ((prepareMs + renderBatchMs) > kSlowRenderMs) {
+                _imp->noteSpan("slowRenderPrepareBatch", prepareMs);
+                _imp->noteSpan("slowRenderSyncAndExecute", renderBatchMs);
             }
             _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
             converged = _imp->engine->IsConverged();

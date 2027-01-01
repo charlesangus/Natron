@@ -228,9 +228,11 @@ public:
     };
 
     /**
-     * @brief What a budget box build keeps of each instancer for the next one. With the same camera
-     * and the same instances demoted and fractioned, an instancer's clusters and groups are those of
-     * the last build, its rows copied from that build's set. One build at a time may use it.
+     * @brief What a budget box build keeps of each instancer for the next one. With the same
+     * instances demoted and fractioned, and the same camera or one that clusters the instancer's
+     * instances alike (none of them, or all at one cell level), an instancer's clusters and groups
+     * are those of the last build, its rows copied from that build's set. One build at a time may
+     * use it.
      */
     class BudgetBoxCache {
     public:
@@ -243,6 +245,9 @@ public:
         // Instances the last build placed, and those whose place it took from here.
         std::size_t evaluated() const;
         std::size_t reused() const;
+        // The same, in instancers.
+        std::size_t unitsEvaluated() const;
+        std::size_t unitsReused() const;
 
         struct Data;
         std::unique_ptr<Data> data;
@@ -263,6 +268,9 @@ public:
         // Of solve() with budgetFrom(), and of building budgetBoxSet.
         double solveMs = 0.;
         double boxesMs = 0.;
+        // Of the instancers building budgetBoxSet placed afresh, and of those it took from the cache.
+        std::size_t boxUnitsPlaced = 0;
+        std::size_t boxUnitsReused = 0;
         // Of the requestBudget() it answers, of the start of its solve, and of its boxes done.
         std::chrono::steady_clock::time_point requestedAt;
         std::chrono::steady_clock::time_point solveStartedAt;
@@ -458,6 +466,28 @@ public:
                               double markerPixels,
                               bool markers,
                               BudgetBoxHit* hit);
+
+    enum BudgetRowShowEnum {
+        eBudgetRowOffView,
+        eBudgetRowDot,
+        eBudgetRowWhole
+    };
+
+    /**
+     * @brief How the viewer's budget box shader draws one of BudgetBoxSet::rows, at row: not at all
+     * when no part of it can be in the view, as a dot of about a pixel when its box spans under
+     * kBudgetBoxDotPixels of a width x height view, and whole otherwise. A row with a zero linear
+     * part, or any row with asMarker, is a marker at its box's centre, its arms reaching
+     * markerPixels, and never a dot. The shader makes the same decision per vertex; this is it for
+     * a caller without GL.
+     */
+    static const double kBudgetBoxDotPixels;
+    static BudgetRowShowEnum budgetRowShow(const float* row,
+                                           const PXR_NS::GfMatrix4d& viewProjection,
+                                           int width,
+                                           int height,
+                                           double markerPixels,
+                                           bool asMarker);
 
     // By path. A row the stage lacks, or one under a row that hides it, is left out.
     static std::vector<PXR_NS::SdfPath> boxedRows(const PXR_NS::UsdStageRefPtr& stage,

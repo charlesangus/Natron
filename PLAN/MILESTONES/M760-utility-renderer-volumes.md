@@ -122,6 +122,13 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - A UDIM or unloadable dome texture contributes its plain radiance.
   - P3.T1 must upload the per-light dome radiance list.
 
+- 2027-01-01 — P2.T5 (code 1909509a92):
+  - The noise lives in `Kernels/FogNoise.h`, shared by C++ and Slang (`UTILITY_FOG_NOISE_SLANG`), with recorded values at 5 points. P3 must guard against the compiler fusing a multiply and add into one instruction (mark it `precise`, or compare against the recorded values).
+  - The normalised fBm spans about ±0.62, and the docs and tooltip now say so.
+  - Fog emission is scaled by the box's density.
+  - The shadow-grid spacing is approximate under non-uniform scale.
+  - New 1 KB fixture: `Tests/fixtures/scene-fog-box.usda`.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -174,7 +181,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - verify: `NatronUtilityVolumeTest.*`: under a dome-only rig a volume is lit with the setting on and unlit (emission only) with it off; turning it off leaves a spot-lit render unchanged.
   - size: M
 
-- [ ] M760.P2.T5 — Fog Box haze and noise in the CPU march
+- [x] M760.P2.T5 — Fog Box haze and noise in the CPU march
   - files: `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp/.h`, `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`
   - approach: a field-less volume marches its box at its Step Size × Volume Step Rate. With noise amplitude 0 the segment transmittance is exact (exp(−σ·Δt)) and no noise is evaluated: a separate branch. With noise on, density = σ × max(0, 1 + amplitude × fBm(frequency × p + offset)) with up to 4 octaves of a cheap gradient noise, shared with the GPU kernel through a header both sides include or mirror bit-for-bit.
   - verify: `NatronUtilityVolumeTest.*`: a uniform box (hand-authored `.usda` fixture, a few KB) matches the analytic alpha within 1% with no jitter noise between two passes; noise amplitude 0 and 1 differ, and amplitude 0 takes the uniform branch (a counter); the noise function matches recorded values at a few fixed points.

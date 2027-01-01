@@ -4614,8 +4614,13 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
     outArgs->params->rod = rod;
     outArgs->params->mipmapLevel = mipmapLevel;
 
-    std::string inputToRenderName = outArgs->activeInputToRender->getNode()->getScriptName_mt_safe();
+    const NodePtr activeInputNode = outArgs->activeInputToRender->getNode();
+    if (!activeInputNode) {
+        renderEndedWithoutImage(outArgs->params->textureIndex, outArgs->params->abortInfo->getRenderAge());
 
+        return eViewerRenderRetCodeRedraw;
+    }
+    std::string inputToRenderName = activeInputNode->getScriptName_mt_safe();
 
     // Texture rect contains the pixel coordinates in the image to be rendered
 
@@ -5768,44 +5773,6 @@ ViewerInstance::claimScenePublish(const ViewerArgs& inArgs,
     return _imp->checkAndUpdateDisplayAge(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
 }
 
-struct ViewerInstance::PendingViewerRender {
-    // The frame args are thread-local, so a driven render drops them on the preparing thread right after
-    // preparation. Declared first so that, otherwise, they outlive everything rendered under them.
-    ViewerParallelRenderArgsSetterPtr frameArgs;
-
-    // Set by the caller when the scheduler thread prepares the render and another thread completes it: nothing may
-    // then pull synchronously or bind the render to the preparing thread.
-    bool driven = false;
-    // Why a driven render must run synchronously instead.
-    const char* fallbackReason = nullptr;
-    bool needsCompletion = false;
-
-    ViewIdx view;
-    bool singleThreaded = false;
-    bool isSequentialRender = false;
-    U64 viewerHash = 0;
-    NodePtr rotoPaintNode;
-    ViewerCurrentFrameRequestSchedulerStartArgsPtr request;
-    RenderStatsPtr stats;
-    GpuPlacementSnapshotBuilder* placementBuilder = nullptr;
-    ViewerArgs* inArgs = nullptr;
-
-    std::shared_ptr<FrameRequestMap> requestPassData;
-    std::unique_ptr<EffectInstance::NotifyRenderingStarted_RAII> renderingNotifier;
-
-    bool useTextureCache = false;
-    double par = 1.;
-    ImageBitDepthEnum imageDepth = eImageBitDepthFloat;
-    std::list<ImageLayerDesc> requestedComponents;
-    int alphaChannelIndex = -1;
-    std::vector<RectI> splitRoi;
-
-    // The first rect is submitted when preparing; a null future then means it renders through renderRoI.
-    bool firstRectSubmitted = false;
-    FrameFuturePtr future;
-    FrameRenderContextPtr frameContext;
-};
-
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::renderViewer_internal(ViewIdx view,
                                       bool singleThreaded,
@@ -5852,6 +5819,8 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     // The request was queued behind a render and its node may have been destroyed since.
     const NodePtr activeInputNode = inArgs.activeInputToRender->getNode();
     if (!activeInputNode) {
+        renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+
         return eViewerRenderRetCodeRedraw;
     }
 
@@ -6131,6 +6100,15 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
     const int alphaChannelIndex = pending.alphaChannelIndex;
     const std::vector<RectI>& splitRoi = pending.splitRoi;
 
+    // The input's node may have been destroyed while the render was prepared or queued; holding it keeps it
+    // alive until the render completes.
+    const NodePtr activeInputNode = inArgs.activeInputToRender->getNode();
+    if (!activeInputNode) {
+        renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+
+        return eViewerRenderRetCodeRedraw;
+    }
+
     // Without the frame args of the thread that prepared it, the render resolves them, and whether it was aborted,
     // through its frame context.
     std::optional<AppTLS::FrameContextScope> contextScope;
@@ -6219,7 +6197,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                         placementBuilder->finishGraph(retCode, future->getRegionFallbacks(), frameContext ? &renderedNodes : nullptr);
                     }
                     layers = future->getRootPlanes();
-                    inputFresh = frameContext && frameContext->hasFreshOutput(inArgs.activeInputToRender->getNode().get(), inArgs.params->time, view);
+                    inputFresh = frameContext && frameContext->hasFreshOutput(activeInputNode.get(), inArgs.params->time, view);
                     if (const SchedulerResultHook hook = schedulerResultHook()) {
                         hook(frameContext, &layers);
                     }
@@ -6285,7 +6263,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                     }
                     inputFresh = EffectInstance::takeLastPullFresh();
                     if (EffectInstance::takeLastRenderExecuted()) {
-                        inArgs.activeInputToRender->getNode()->noteExecution(Node::eExecutionDeviceCpu);
+                        activeInputNode->noteExecution(Node::eExecutionDeviceCpu);
                     }
                 }
             }
@@ -6393,7 +6371,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
             updateParams->deviceCacheTiles.clear();
             // The tiles would be keyed by a viewer hash the upstream render may not have seen.
             if (useTextureCache && !updateParams->refining && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
-                const std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
+                const std::string inputToRenderName = activeInputNode->getScriptName_mt_safe();
                 for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                     UpdateViewerParams::DeviceCacheTile cacheTile;
                     cacheTile.key = FrameKey(getNode().get(),
@@ -6570,7 +6548,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 
                 return eViewerRenderRetCodeRedraw;
             }
-            std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
+            std::string inputToRenderName = activeInputNode->getScriptName_mt_safe();
             for (std::list<UpdateViewerParams::CachedTile>::iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                 if (it->isCached) {
                     assert(it->ramBuffer);

@@ -1,5 +1,5 @@
 // KernelVolumeCompositeParams in UtilityKernels.h mirrors this. state and volumeColor are Volume.slang's, once
-// its march ended for every ray of the batch.
+// its march ended for every ray of the batch. state holds two entries per ray.
 
 import UtilityTypes;
 import AovData;
@@ -59,11 +59,15 @@ void utilityVolumeComposite(uint3 tid : SV_DispatchThreadID)
     if (id >= count)
         return;
 
-    const uint4 st = state[id];
+    const uint4 st = state[2 * id];
     const float T = asfloat(st.x);
+    const float3 tint = asfloat(state[2 * id + 1].xyz);
+    const float3 through = T * tint;
+    const float mean = T * (tint.x + tint.y + tint.z) * (1.0 / 3.0);
 
-    color[id] = color[id] * T;
-    additive[id] = additive[id] * T + volumeColor[id];
+    // Where no source has an absorption colour the tint is 1 and through is T.
+    color[id] = float4(color[id].xyz * through, color[id].w * (all(tint == float3(1.0)) ? T : mean));
+    additive[id] = float4(additive[id].xyz * through, additive[id].w * (all(tint == float3(1.0)) ? T : mean)) + volumeColor[id];
 
     const uint crossing = st.z >> kStateCrossingShift;
 

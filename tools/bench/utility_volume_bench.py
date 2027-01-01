@@ -24,6 +24,9 @@
 #                      number binds a USDVolumeMaterial with that Anisotropy (-1 to 1) to both volumes through a
 #                      USDAssignMaterial, so the same shot renders with a Henyey-Greenstein phase. Every record and
 #                      the log name the value used ("none" when unset)
+#   BENCH_VOLUME_ABSORPTION  "r g b", each 0 to 1: unset authors nothing; set binds the same USDVolumeMaterial route as
+#                      BENCH_VOLUME_ANISOTROPY with that Absorption Color, so the march takes per-channel transmittance.
+#                      Every record and the log name the value used ("none" when unset); the two variables combine
 #   NATRON_UTILITY_PROFILE  the renderer's profile, one JSON line a frame; its total is recorded when set
 #   BENCH_DRY_RUN      1 writes the stage, prints the plan and renders nothing; needs no Natron
 #   BENCH_COMPARE      "a.jsonl b.jsonl": prints each shot's median and p95 on the two sides and their ratio, and the
@@ -59,6 +62,10 @@ NOISE_S = float(os.environ.get("BENCH_NOISE_S", "0.1"))
 REP_OFFSET = int(os.environ.get("BENCH_REP_OFFSET", "0"))
 ANISOTROPY = os.environ.get("BENCH_VOLUME_ANISOTROPY", "").strip()
 ANISOTROPY_LABEL = ANISOTROPY if ANISOTROPY else "none"
+ABSORPTION = os.environ.get("BENCH_VOLUME_ABSORPTION", "").split()
+if ABSORPTION and len(ABSORPTION) != 3:
+    raise RuntimeError("BENCH_VOLUME_ABSORPTION must be three numbers, \"r g b\", got %r" % " ".join(ABSORPTION))
+ABSORPTION_LABEL = " ".join(ABSORPTION) if ABSORPTION else "none"
 UTILITY_ID = "HdNatronUtilityRendererPlugin"
 SHOTS = ("base", "fog", "smoke")
 TWIN = {"fog": "base", "smoke": "base"}
@@ -104,12 +111,12 @@ def Xform "World"
         prepend apiSchemas = ["ShapingAPI"]
     )
     {
-        float inputs:intensity = 2000
+        float inputs:intensity = 30000
         float inputs:radius = 0.1
         float inputs:shaping:cone:angle = 20
         float inputs:shaping:cone:softness = 0.2
         double3 xformOp:translate = (5, 0, 8)
-        float xformOp:rotateY = 32
+        float xformOp:rotateY = 35
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
     }
 }
@@ -209,7 +216,8 @@ def compare(paths):
         log("BENCH_COMPARE needs two result files with frame records")
         return 1
     for label, frames in zip("AB", sides):
-        log("side %s, volume anisotropy %s" % (label, ", ".join(sorted(set(r.get("anisotropy", "none") for r in frames)))))
+        log("side %s, volume anisotropy %s, absorption colour %s" % (label, ", ".join(sorted(set(r.get("anisotropy", "none") for r in frames))),
+                                                                  ", ".join(sorted(set(r.get("absorption", "none") for r in frames)))))
         table(relative_records(frames))
     log("%-6s %-4s %10s %10s %7s %10s %10s %7s  %s" % ("shot", "dev", "A med s", "B med s", "ratio", "A p95 s", "B p95 s", "ratio", "verdict"))
     keys = sorted(set((r["shot"], r["device"]) for r in sides[0]) & set((r["shot"], r["device"]) for r in sides[1]))
@@ -231,7 +239,9 @@ def compare(paths):
         emit({"record": "compare", "shot": key[0], "device": key[1], "a_median_s": round(ma, 4), "b_median_s": round(mb, 4),
               "median_ratio": round(mb / ma, 3) if ma > 0 else None, "a_p95_s": round(pa, 4), "b_p95_s": round(pb, 4), "verdict": verdict,
               "a_anisotropy": sorted(set(r.get("anisotropy", "none") for r in sides[0])),
-              "b_anisotropy": sorted(set(r.get("anisotropy", "none") for r in sides[1]))})
+              "b_anisotropy": sorted(set(r.get("anisotropy", "none") for r in sides[1])),
+              "a_absorption": sorted(set(r.get("absorption", "none") for r in sides[0])),
+              "b_absorption": sorted(set(r.get("absorption", "none") for r in sides[1]))})
     return 0
 
 
@@ -273,11 +283,14 @@ def build(stage):
         merge.connectInput(0, read)
         merge.connectInput(1, volume)
         scenes[shot] = merge
-        if ANISOTROPY:
-            # The Fog Box and USDVolume each bind a material of their own and expose no anisotropy, so a material
-            # assigned downstream to the volume's prim is the only way to set it.
+        if ANISOTROPY or ABSORPTION:
+            # The Fog Box and USDVolume each bind a material of their own and expose no anisotropy or absorption
+            # colour, so a material assigned downstream to the volume's prim is the only way to set them.
             material = make("USDVolumeMaterial")
-            material.getParam("anisotropy").set(float(ANISOTROPY))
+            if ANISOTROPY:
+                material.getParam("anisotropy").set(float(ANISOTROPY))
+            if ABSORPTION:
+                material.getParam("absorptionColor").set(*[float(v) for v in ABSORPTION])
             assign = make("USDAssignMaterial")
             assign.getParam("primPattern").setValue(volume.getParam("primPath").getValue())
             assign.connectInput(0, merge)
@@ -354,6 +367,7 @@ def run():
             for _ in range(WARMUPS):
                 render_once(shot, device)
     log("volume anisotropy: " + ANISOTROPY_LABEL)
+    log("volume absorption colour: " + ABSORPTION_LABEL)
     frames = []
     for rep in range(REPS):
         order = SHOTS if (rep + REP_OFFSET) % 2 == 0 else tuple(reversed(SHOTS))
@@ -363,13 +377,14 @@ def run():
                 if elapsed is None:
                     continue
                 record = {"record": "frame", "shot": shot, "device": device, "rep": rep, "seconds": round(elapsed, 4),
-                          "profile_total_ms": total, "message": message, "width": SIZE[0], "height": SIZE[1], "samples": SAMPLES, "anisotropy": ANISOTROPY_LABEL}
+                          "profile_total_ms": total, "message": message, "width": SIZE[0], "height": SIZE[1], "samples": SAMPLES, "anisotropy": ANISOTROPY_LABEL, "absorption": ABSORPTION_LABEL}
                 frames.append(record)
                 emit(record)
                 log("%-6s %-4s rep %d: %.3fs%s" % (shot, device, rep, elapsed, "" if total is None else " (profile %.0f ms)" % total))
     records = relative_records(frames)
     for r in records:
         r["anisotropy"] = ANISOTROPY_LABEL
+        r["absorption"] = ABSORPTION_LABEL
         emit(r)
     if records:
         table(records)
@@ -386,7 +401,7 @@ def main():
     if DRY_RUN:
         log("stage " + write_stage())
         for device in DEVICES:
-            log("would render %s on %s: %d warmup and %d timed at %dx%d, %d pixel samples, volume anisotropy %s" % (", ".join(SHOTS), device, WARMUPS, REPS, SIZE[0], SIZE[1], SAMPLES, ANISOTROPY_LABEL))
+            log("would render %s on %s: %d warmup and %d timed at %dx%d, %d pixel samples, volume anisotropy %s, absorption colour %s" % (", ".join(SHOTS), device, WARMUPS, REPS, SIZE[0], SIZE[1], SAMPLES, ANISOTROPY_LABEL, ABSORPTION_LABEL))
         return 0
     return run()
 

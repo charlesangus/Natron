@@ -305,7 +305,8 @@ wavefrontWindowDepth(const KernelShadeParams& params,
  * volumeColor the premultiplied light and opacity they add and in volumeTransmittance what they let through from
  * behind, and in crossings, when given, the sample past which each ray's volumes are more opaque than not. Shadow
  * rays go through the same occlusion path as the surfaces'. segments, when given, takes the stretches the light and
- * opacity came from. Returns false when stop ended it.
+ * opacity came from. volumeTransmittanceRgb, when given, takes the per-channel transmittance that volumes with an
+ * absorption colour leave, where volumeTransmittance holds its mean. Returns false when stop ended it.
  **/
 bool
 marchTileVolumes(const WavefrontFrame& frame,
@@ -321,7 +322,8 @@ marchTileVolumes(const WavefrontFrame& frame,
                  std::vector<float>* volumeColor,
                  std::vector<float>* volumeTransmittance,
                  const UtilityVolumeCrossings* crossings,
-                 const UtilityVolumeSegments* segments)
+                 const UtilityVolumeSegments* segments,
+                 std::vector<float>* volumeTransmittanceRgb)
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const KernelShadeBuffers tableBuffers = tables.buffers();
@@ -398,13 +400,16 @@ marchTileVolumes(const WavefrontFrame& frame,
     marched.pixelKeys = pixelKeys.data();
     volumeColor->assign(count * 4, 0.f);
     volumeTransmittance->assign(count, 1.f);
+    if (volumeTransmittanceRgb) {
+        volumeTransmittanceRgb->assign(count * 3, 1.f);
+    }
     for (int row = 0; row < rect.height; ++row) {
         if (stop.load(std::memory_order_relaxed)) {
             return false;
         }
         marched.first = static_cast<std::size_t>(row) * static_cast<std::size_t>(rect.width);
         if (!utilityVolumeMarch(*volumes.sources, volumes.lights, params, marched, traceShadows, stop, volumeColor->data(), volumeTransmittance->data(),
-                                nullptr, crossings, segments)) {
+                                nullptr, crossings, segments, volumeTransmittanceRgb ? volumeTransmittanceRgb->data() : nullptr)) {
             return false;
         }
     }
@@ -492,6 +497,9 @@ renderTile(const WavefrontFrame& frame,
     const bool marchesVolumes = volumes.sources && !volumes.sources->empty() && frame.mapping != WavefrontMapping::UvUnwrap && (wanted.has(UtilityAov::Color) || deep);
     std::vector<float> volumeColor;
     std::vector<float> volumeTransmittance;
+    std::vector<float> volumeTransmittanceRgb;
+    const bool absorbs = marchesVolumes
+        && std::any_of(volumes.sources->begin(), volumes.sources->end(), [](const UtilityVolumeSource& source) { return utilityVolumeAbsorbs(source.shading); });
     const bool recordsCrossings = marchesVolumes && !deep
         && (wanted.has(UtilityAov::Depth) || wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId) || wanted.has(UtilityAov::CryptoObject)
             || wanted.has(UtilityAov::CryptoMaterial) || wanted.has(UtilityAov::CryptoAsset));
@@ -521,7 +529,7 @@ renderTile(const WavefrontFrame& frame,
     }
     if (marchesVolumes
         && !marchTileVolumes(frame, rect, tracer, tables, volumes, rays.data(), hits.t, params.pixels[3], stop, shadowRaysTraced, &volumeColor, &volumeTransmittance,
-                             recordsCrossings ? &crossings : nullptr, (marchesVolumes && deep) ? &segments : nullptr)) {
+                             recordsCrossings ? &crossings : nullptr, (marchesVolumes && deep) ? &segments : nullptr, absorbs ? &volumeTransmittanceRgb : nullptr)) {
         return 0;
     }
 
@@ -815,8 +823,10 @@ renderTile(const WavefrontFrame& frame,
             const float transmitted = volumeTransmittance[i];
 
             for (std::size_t c = 0; c < 4; ++c) {
-                color[i * 4 + c] *= transmitted;
-                additiveColor[i * 4 + c] = additiveColor[i * 4 + c] * transmitted + volumeColor[i * 4 + c];
+                const float through = (absorbs && c < 3) ? volumeTransmittanceRgb[i * 3 + c] : transmitted;
+
+                color[i * 4 + c] *= through;
+                additiveColor[i * 4 + c] = additiveColor[i * 4 + c] * through + volumeColor[i * 4 + c];
             }
         }
     }

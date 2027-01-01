@@ -26,6 +26,7 @@
 #include "UtilityVolumeSources.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <iterator>
 #include <set>
@@ -169,6 +170,14 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
         source.shading.anisotropy = material.anisotropy;
         for (int c = 0; c < 3; ++c) {
             source.shading.albedo[c] = std::max(0.f, material.color[c]);
+            source.shading.absorption[c] = std::clamp(material.absorptionColor[c], 0.f, 1.f);
+        }
+        if (utilityVolumeAbsorbs(source.shading)) {
+            for (int c = 0; c < 3; ++c) {
+                const float albedo = std::min(1.f, source.shading.albedo[c]);
+
+                source.shading.extinction[c] = albedo + (1.f - albedo) * (1.f - std::sqrt(source.shading.absorption[c]));
+            }
         }
         if (fog.present) {
             const GfRange3d& extent = volume->second.extent;

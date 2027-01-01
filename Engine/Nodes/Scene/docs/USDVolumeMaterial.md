@@ -137,6 +137,12 @@ its `attenuation_color` and Density as its `attenuation_intensity`. Its
 scattering is the extinction times `diffuse_color`, so the node writes Color
 divided by the extinction colour there, giving the same scattering as Cycles.
 
+Natron Utility honours it, on the CPU and the GPU. With a non-zero Absorption
+Color each channel's transmittance is exp(-extinction x length), so the surface
+behind the volume and the light the volume is lit through, shadows included, take
+its tint, and the scattering keeps Color x Density. The alpha is the channels'
+mean. Black keeps the grey path exactly.
+
 **Anisotropy** sets the direction of scattering, from -1 (back the way the light
 came) through 0 (alike in every direction) to 1 (onwards along the light's
 path). Every renderer uses a Henyey-Greenstein phase. Natron Utility honours

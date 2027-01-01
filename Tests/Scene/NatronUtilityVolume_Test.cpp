@@ -1804,6 +1804,60 @@ expectAnisotropyFollowsTheLightSide(const char* device)
         }
     }
 }
+
+// The unlit smoke over the white backdrop: what shows through is the transmittance, per channel.
+void
+expectAbsorptionColourTintsTheTransmittedSurface(const char* device)
+{
+    VolumeLookScene grey;
+
+    grey.backdrop = true;
+    grey.inputs = "                color3f inputs:color = (0.5, 0.5, 0.5)\n";
+
+    VolumeLookScene tinted = grey;
+
+    tinted.inputs = "                color3f inputs:color = (0.5, 0.5, 0.5)\n"
+                    "                color3f inputs:absorptionColor = (0.81, 0.25, 0)\n";
+
+    const GfVec4f a = renderedCentre(grey, device);
+    const GfVec4f b = renderedCentre(tinted, device);
+    const float through = a[0];
+
+    ASSERT_GT(through, 0.02f);
+    ASSERT_LT(through, 0.9f);
+    EXPECT_NEAR(a[0], a[1], 1e-5f);
+    EXPECT_NEAR(a[0], a[2], 1e-5f);
+
+    // albedo + (1 - albedo)(1 - sqrt(absorption)) per channel: 0.55, 0.75 and 1.
+    const float extinction[3] = { 0.55f, 0.75f, 1.f };
+
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(std::pow(through, extinction[c]), b[c], 2e-3f) << "channel " << c;
+    }
+    EXPECT_GT(b[0], b[1] + 0.01f);
+    EXPECT_GT(b[1], b[2] + 0.01f);
+    EXPECT_NEAR(through, b[2], 1e-4f);
+}
+
+void
+expectNoAbsorptionColourIsTheGreyPath(const char* device)
+{
+    VolumeLookScene unset;
+
+    unset.lit = true;
+    unset.backdrop = true;
+
+    VolumeLookScene black = unset;
+
+    black.inputs = "                color3f inputs:absorptionColor = (0, 0, 0)\n";
+
+    const GfVec4f a = renderedCentre(unset, device);
+    const GfVec4f b = renderedCentre(black, device);
+
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(a[c], b[c]) << "channel " << c;
+    }
+}
 } // anon namespace
 
 TEST(NatronUtilityVolumeTest, DoublingTheMaterialDensitySquaresTheTransmittance)
@@ -1824,6 +1878,16 @@ TEST(NatronUtilityVolumeTest, EmissionLightsAnUnlitScene)
 TEST(NatronUtilityVolumeTest, TheSignOfTheAnisotropyDecidesWhichSideOfTheLightScattersMore)
 {
     expectAnisotropyFollowsTheLightSide(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeTest, AnAbsorptionColourTintsTheSurfaceBehindTheVolume)
+{
+    expectAbsorptionColourTintsTheTransmittedSurface(kUtilityDeviceCpu);
+}
+
+TEST(NatronUtilityVolumeTest, ABlackAbsorptionColourKeepsTheGreyPath)
+{
+    expectNoAbsorptionColourIsTheGreyPath(kUtilityDeviceCpu);
 }
 
 TEST(NatronUtilityVolumeScene, TheVolumeMaterialGivesItsAnisotropy)
@@ -3322,6 +3386,32 @@ TEST(NatronUtilityVolumeTest, GpuMatchesCpuWithAnisotropy)
     scene.sunFacesCamera = true;
     scene.inputs = "                float inputs:anisotropy = -0.8\n";
     expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "anisotropy -0.8, light facing the camera");
+}
+
+TEST(NatronUtilityVolumeTest, GpuAnAbsorptionColourTintsTheSurfaceBehindTheVolume)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectAbsorptionColourTintsTheTransmittedSurface(kUtilityDeviceGpu);
+    expectNoAbsorptionColourIsTheGreyPath(kUtilityDeviceGpu);
+}
+
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuWithAnAbsorptionColour)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    VolumeLookScene scene;
+
+    scene.lit = true;
+    scene.backdrop = true;
+    scene.inputs = "                color3f inputs:absorptionColor = (0.81, 0.25, 0)\n"
+                   "                float inputs:anisotropy = 0.4\n";
+    expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "absorption colour, light behind the camera");
+    scene.sunFacesCamera = true;
+    expectSameImage(renderOnBothDevices(volumeLookOverrides(scene)), "absorption colour, light facing the camera");
 }
 
 // The sphere light's grid marches toward a point, the sun's along a direction.

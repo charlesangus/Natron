@@ -357,7 +357,7 @@ volumeShadowDesc()
 }
 
 // The words of Kernels/Volume.slang's tables.
-const std::uint32_t kVolumeSourceRows = 12;
+const std::uint32_t kVolumeSourceRows = 13;
 const std::uint32_t kVolumeNoGrid = 0xffffffffu;
 const std::uint32_t kVolumeUnlit = 0xffffffffu;
 const std::uint32_t kVolumeNoShadowGrid = 0x7fffffffu;
@@ -367,6 +367,7 @@ const std::uint32_t kVolumeEmits = 4u;
 const std::uint32_t kVolumeEmissionFollowsDensity = 8u;
 const std::uint32_t kVolumeAbsent = 16u;
 const std::uint32_t kVolumeAnisotropic = 32u;
+const std::uint32_t kVolumeAbsorbing = 64u;
 const std::uint32_t kVolumeOctavesShift = 8u;
 // kLightDome in Kernels/UtilityTypes.slang.
 const std::uint32_t kVolumeLightDome = 5;
@@ -546,6 +547,7 @@ packVolumeTables(const UtilityVolumeFrameSources& frame,
         flags |= emits ? kVolumeEmits : 0u;
         flags |= source.emissionFollowsDensity ? kVolumeEmissionFollowsDensity : 0u;
         flags |= source.shading.anisotropy != 0.f ? kVolumeAnisotropic : 0u;
+        flags |= utilityVolumeAbsorbs(source.shading) ? kVolumeAbsorbing : 0u;
         flags |= static_cast<std::uint32_t>(std::clamp(source.noise.octaves, 0, 255)) << kVolumeOctavesShift;
 
         const auto reaches = [&source](std::size_t l) { return source.lit.empty() || (l < source.lit.size() && source.lit[l]); };
@@ -585,7 +587,7 @@ packVolumeTables(const UtilityVolumeFrameSources& frame,
 
         affine(source.worldToLocal);
         affine(source.localToEmission);
-        out.rows.insert(out.rows.end(), { source.boundsMin[0], source.boundsMin[1], source.boundsMin[2], source.stepUnit, source.boundsMax[0], source.boundsMax[1], source.boundsMax[2], source.uniformDensity, source.shading.albedo[0], source.shading.albedo[1], source.shading.albedo[2], source.shading.density, source.shading.emission[0], source.shading.emission[1], source.shading.emission[2], source.noise.amplitude, source.noise.offset[0], source.noise.offset[1], source.noise.offset[2], source.noise.frequency, ambient[0], ambient[1], ambient[2], source.shading.anisotropy });
+        out.rows.insert(out.rows.end(), { source.boundsMin[0], source.boundsMin[1], source.boundsMin[2], source.stepUnit, source.boundsMax[0], source.boundsMax[1], source.boundsMax[2], source.uniformDensity, source.shading.albedo[0], source.shading.albedo[1], source.shading.albedo[2], source.shading.density, source.shading.emission[0], source.shading.emission[1], source.shading.emission[2], source.noise.amplitude, source.noise.offset[0], source.noise.offset[1], source.noise.offset[2], source.noise.frequency, ambient[0], ambient[1], ambient[2], source.shading.anisotropy, source.shading.extinction[0], source.shading.extinction[1], source.shading.extinction[2], 0.f });
         out.words.insert(out.words.end(), { density == kVolumeNoGrid ? kVolumeNoGrid : static_cast<std::uint32_t>(out.gridOffsets[density]), emission == kVolumeNoGrid ? kVolumeNoGrid : static_cast<std::uint32_t>(out.gridOffsets[emission]), flags, ambientShadow });
         out.ids.insert(out.ids.end(), { static_cast<std::uint32_t>(source.primId), static_cast<std::uint32_t>(source.instanceId), source.crypto[0], 0u, source.crypto[1], source.crypto[2], 0u, 0u });
     }
@@ -4785,7 +4787,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         gpu::GpuBuffer* marchLive = nullptr;
         ResolveScratch marchScratch;
 
-        if (gpu::GpuStatus s = rec.scratch(count * 4 * sizeof(std::uint32_t), volumeState); !s) {
+        if (gpu::GpuStatus s = rec.scratch(count * 8 * sizeof(std::uint32_t), volumeState); !s) {
             return fail("WavefrontGpu could not hold the volume march of " + rayCount, s);
         }
         if (gpu::GpuStatus s = rec.scratch(count * 4 * sizeof(float), volumeColor); !s) {

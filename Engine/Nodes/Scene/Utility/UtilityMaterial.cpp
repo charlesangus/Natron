@@ -917,6 +917,7 @@ utilityVolumeMaterialFromNetwork(const HdMaterialNetwork2& network)
     volumeInput(shader->second, node, kUSDVolumeMaterialParamEmissionStrength, readFloat, &desc.emissionStrength);
     volumeInput(shader->second, node, kUSDVolumeMaterialParamEmissionColor, readVec3, &desc.emissionColor);
     volumeInput(shader->second, node, kUSDVolumeMaterialParamAnisotropy, readFloat, &desc.anisotropy);
+    volumeInput(shader->second, node, kUSDVolumeMaterialParamAbsorptionColor, readVec3, &desc.absorptionColor);
     desc.densityField = readerField(network, shader->second, "densityField");
     desc.emissionField = readerField(network, shader->second, "emissionField");
 

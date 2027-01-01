@@ -53,7 +53,8 @@ static const uint kRandomVolumeJitter = 0xfffffff2u;
 [[vk::binding(9, 0)]] StructuredBuffer<uint4> shadowGrids;
 [[vk::binding(10, 0)]] StructuredBuffer<float> shadowValues;
 [[vk::binding(11, 0)]] RWStructuredBuffer<uint> grids;
-// Per ray: the transmittance so far, 1 + the light a sample stopped at for want of a slot or 0, and whether it ended.
+// Two per ray: the transmittance so far, 1 + the light a sample stopped at for want of a slot or 0, and whether it ended;
+// then, in xyz, what the sources with an absorption colour have let through per channel on top of it.
 [[vk::binding(12, 0)]] RWStructuredBuffer<uint4> state;
 [[vk::binding(13, 0)]] RWStructuredBuffer<uint> cursors;
 [[vk::binding(14, 0)]] RWStructuredBuffer<float4> volumeColor;
@@ -89,6 +90,7 @@ struct Cursor
     bool emits;
     bool noisy;
     bool anisotropic;
+    bool absorbs;
 };
 
 // utilityVolumeShadowAt(): the light a shadow grid lets through to the local point p.
@@ -170,6 +172,7 @@ bool openCursor(uint s, float3 o, float3 d, float tMin, float tMax, float worldL
     c.emits = (words.z & kSourceEmits) != 0;
     c.noisy = (words.z & kSourceNoisy) != 0;
     c.anisotropic = (words.z & kSourceAnisotropic) != 0;
+    c.absorbs = (words.z & kSourceAbsorbing) != 0;
 
     const float localLength = length(c.direction);
 
@@ -215,6 +218,12 @@ bool finite3(float3 v)
 static const uint kStateEnded = 1u;
 static const uint kStateCrossingShift = 1u;
 
+// The transmittance the alpha and the crossing go by: T, or its mean over the channels once a source tinted it.
+float totalT(float T, float3 tint, bool tinted)
+{
+    return tinted ? T * (tint.x + tint.y + tint.z) * (1.0 / 3.0) : T;
+}
+
 uint4 crossed(uint4 st, float before, float after, uint source, float alongRay)
 {
     if (params.records == 0 || (st.z >> kStateCrossingShift) != 0 || before < 0.5 || !(after < 0.5))
@@ -233,7 +242,9 @@ void marchRay(uint id, bool lit)
     if (id >= count)
         return;
 
-    uint4 st = params.begin != 0 ? uint4(asuint(1.0), 0u, 0u, 0u) : state[id];
+    uint4 st = params.begin != 0 ? uint4(asuint(1.0), 0u, 0u, 0u) : state[2 * id];
+    float3 tint = params.begin != 0 ? float3(1.0) : asfloat(state[2 * id + 1].xyz);
+    bool tinted = any(tint < float3(1.0));
     float4 out = params.begin != 0 ? float4(0.0) : volumeColor[id];
 
     if (params.begin != 0) {
@@ -243,7 +254,7 @@ void marchRay(uint id, bool lit)
     for (uint j = 0; lit && j < params.shadowSlots; ++j)
         writeShadow(j * count + id, float3(0.0), float3(0.0, 0.0, 1.0), -1.0, 0.0, float3(0.0), 0u);
     if ((st.z & kStateEnded) != 0) {
-        state[id] = st;
+        state[2 * id] = st;
         volumeColor[id] = out;
         return;
     }
@@ -268,7 +279,7 @@ void marchRay(uint id, bool lit)
     bool full = false;
 
     while (!ended && !full && samples < params.maxSamples) {
-        if (T < params.cutoff) {
+        if (T * max(tint.x, max(tint.y, tint.z)) < params.cutoff) {
             ended = true;
             break;
         }
@@ -360,6 +371,7 @@ void marchRay(uint id, bool lit)
         const float segmentLength = (to - from) * worldLength;
         const float tau = sigma * segmentLength;
         const bool resumed = lit && st.y != 0;
+        const float3 extinction = cursor.absorbs ? sources[at + kRowExtinction].xyz : float3(1.0);
 
         if (cursor.emits && !resumed) {
             const uint4 words = sourceWords[s];
@@ -368,10 +380,17 @@ void marchRay(uint id, bool lit)
                 : 1.0;
             const float through = T * segmentLength * ((tau > 1e-4) ? (1.0 - exp(-tau)) / tau : 1.0 - 0.5 * tau);
             const float3 emission = sources[at + kRowEmissionAmplitude].xyz;
+            float3 reach = float3(through);
 
-            out.x += through * field * emission.x;
-            out.y += through * field * emission.y;
-            out.z += through * field * emission.z;
+            if (cursor.absorbs) {
+                const float3 tauC = tau * extinction;
+
+                reach = T * tint * segmentLength * float3(tauC.x > 1e-4 ? (1.0 - exp(-tauC.x)) / tauC.x : 1.0 - 0.5 * tauC.x, tauC.y > 1e-4 ? (1.0 - exp(-tauC.y)) / tauC.y : 1.0 - 0.5 * tauC.y,
+                                                         tauC.z > 1e-4 ? (1.0 - exp(-tauC.z)) / tauC.z : 1.0 - 0.5 * tauC.z);
+            }
+            out.x += reach.x * field * emission.x;
+            out.y += reach.y * field * emission.y;
+            out.z += reach.z * field * emission.z;
         }
         if (!(tau > 0.0)) {
             cursors[s * count + id] = k + 1u;
@@ -379,18 +398,25 @@ void marchRay(uint id, bool lit)
         }
         if (!lit) {
             cursors[s * count + id] = k + 1u;
-            st = crossed(st, T, T * exp(-tau), s, t / rayTMax);
+            const float3 left = cursor.absorbs ? exp(-tau * extinction) : float3(1.0);
+            const bool tintedAfter = tinted || cursor.absorbs;
+
+            st = crossed(st, totalT(T, tint, tinted), totalT(T * exp(-tau), tint * left, tintedAfter), s, t / rayTMax);
             T *= exp(-tau);
+            tint *= left;
+            tinted = tintedAfter;
             continue;
         }
 
         const float segment = T * (1.0 - exp(-tau));
-        const float3 scatter = albedo * (segment * inverseFourPi);
+        const float3 absorbedWeight = cursor.absorbs ? select(extinction > float3(0.0), albedo / max(extinction, float3(1e-30)), float3(0.0)) * (T * tint * (float3(1.0) - exp(-tau * extinction))) : float3(0.0);
+        const float3 scatter = cursor.absorbs ? absorbedWeight * inverseFourPi : albedo * (segment * inverseFourPi);
         const float3 domes = sources[at + kRowDomes].xyz;
 
         if (!resumed && params.domeAmbient != 0 && any(domes > float3(0.0))) {
             const uint dim = sourceWords[s].w;
-            const float3 fromDomes = albedo * domes * (segment * (dim != kNoVolumeGrid ? shadowAt(dim, p) : 1.0));
+            const float dimmed = dim != kNoVolumeGrid ? shadowAt(dim, p) : 1.0;
+            const float3 fromDomes = cursor.absorbs ? absorbedWeight * domes * tintedShadow(dimmed, extinction) : albedo * domes * (segment * dimmed);
 
             if (finite3(fromDomes))
                 out.xyz += fromDomes;
@@ -407,8 +433,10 @@ void marchRay(uint id, bool lit)
 
                 const LightSample sample = sampleLight(light, lightData, textureBindings, images, texels, position, float3(0.0, 0.0, 1.0), lightRandom(pixel, l, seed));
                 const bool castsShadows = (light.kind.y & kLightCastsShadows) != 0;
-                const float3 lightScatter = cursor.anisotropic ? albedo * (segment * henyeyGreenstein(dot(sample.direction, d / worldLength), sources[at + kRowDomes].w)) : scatter;
-                const float3 contribution = sample.weight * lightScatter * (castsShadows ? selfTransmittance(s, l, cursor.noisy, p, sample) : 1.0);
+                const float phase = cursor.anisotropic ? henyeyGreenstein(dot(sample.direction, d / worldLength), sources[at + kRowDomes].w) : 0.0;
+                const float3 lightScatter = !cursor.anisotropic ? scatter : cursor.absorbs ? absorbedWeight * phase : albedo * (segment * phase);
+                const float lightThrough = castsShadows ? selfTransmittance(s, l, cursor.noisy, p, sample) : 1.0;
+                const float3 contribution = cursor.absorbs ? sample.weight * lightScatter * tintedShadow(lightThrough, extinction) : sample.weight * lightScatter * lightThrough;
 
                 if (!any(contribution > float3(0.0)) || !finite3(contribution))
                     continue;
@@ -430,17 +458,24 @@ void marchRay(uint id, bool lit)
             break;
         st.y = 0u;
         cursors[s * count + id] = k + 1u;
-        st = crossed(st, T, T * exp(-tau), s, t / rayTMax);
+
+        const float3 left = cursor.absorbs ? exp(-tau * extinction) : float3(1.0);
+        const bool tintedAfter = tinted || cursor.absorbs;
+
+        st = crossed(st, totalT(T, tint, tinted), totalT(T * exp(-tau), tint * left, tintedAfter), s, t / rayTMax);
         T *= exp(-tau);
+        tint *= left;
+        tinted = tintedAfter;
     }
     if (ended) {
-        out.w = 1.0 - T;
+        out.w = 1.0 - totalT(T, tint, tinted);
         st.z |= kStateEnded;
     } else {
         live[params.liveWord] = 1u;
     }
     st.x = asuint(T);
-    state[id] = st;
+    state[2 * id] = st;
+    state[2 * id + 1] = uint4(asuint(tint.x), asuint(tint.y), asuint(tint.z), 0u);
     volumeColor[id] = out;
 }
 

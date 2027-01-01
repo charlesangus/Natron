@@ -2,7 +2,7 @@
 // sourceWords and grids buffers these read and includes FogNoise.h.
 
 // A source's float4 rows, as WavefrontGpu.cpp's volumeSourceRows() writes them.
-static const uint kSourceRows = 12;
+static const uint kSourceRows = 13;
 static const uint kRowWorldToLocal = 0;
 static const uint kRowLocalToEmission = 3;
 static const uint kRowBoundsMinStep = 6;
@@ -11,6 +11,8 @@ static const uint kRowAlbedoDensity = 8;
 static const uint kRowEmissionAmplitude = 9;
 static const uint kRowOffsetFrequency = 10;
 static const uint kRowDomes = 11;
+// The extinction each channel feels per unit of density, in xyz.
+static const uint kRowExtinction = 12;
 
 // sourceWords[s].z.
 static const uint kSourceStepInWorld = 1u;
@@ -20,6 +22,7 @@ static const uint kSourceEmissionFollowsDensity = 8u;
 // A source whose density grid the device cannot read, kept so that the others keep their indices and light samples.
 static const uint kSourceAbsent = 16u;
 static const uint kSourceAnisotropic = 32u;
+static const uint kSourceAbsorbing = 64u;
 static const uint kSourceOctavesShift = 8u;
 
 static const uint kNoVolumeGrid = 0xffffffffu;
@@ -32,6 +35,11 @@ float henyeyGreenstein(float cosine, float g)
     const float k = 1.0 + g * g - 2.0 * g * cosine;
 
     return (1.0 - g * g) / (4.0 * 3.14159265358979 * k * sqrt(k));
+}
+// tintedShadow() in UtilityVolumeMarch.cpp: the grey transmittance as channels with extinction k feel it.
+float3 tintedShadow(float grey, float3 k)
+{
+    return float3(k.x > 0.0 ? pow(grey, k.x) : 1.0, k.y > 0.0 ? pow(grey, k.y) : 1.0, k.z > 0.0 ? pow(grey, k.z) : 1.0);
 }
 // PNanoVDB.h's PNANOVDB_GRID_TYPE_FLOAT, a macro the import of nanovdbgrid does not carry.
 static const uint kGridTypeFloat = 1u;

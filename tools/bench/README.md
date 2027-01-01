@@ -371,6 +371,12 @@ material replaces the volume's own, so its Color and Emission are the USDVolumeM
 variable against another with it, not against one without. The value is logged and written as `anisotropy` on every
 `frame`, `summary` and `relative` record (`none` when unset), and `--compare` prints and records each side's value.
 
+`BENCH_VOLUME_ABSORPTION="r g b"` (unset by default) binds the same `USDVolumeMaterial` through the same
+`USDAssignMaterial` route with that Absorption Color, each channel 0 to 1, so the march takes per-channel extinction and
+transmittance; it combines with `BENCH_VOLUME_ANISOTROPY`. Its value is logged and written as `absorption` on every
+record (`none` when unset), and `--compare` prints and records each side's value. The spot light is aimed at the smoke
+and bright enough to light it, so the shots show the scattering these two controls change.
+
 `--compare` runs the two AppImages alternately over `BENCH_ROUNDS` rounds (default 2), splitting the reps between them so
 clock drift lands on both, after one discarded launch of each AppImage (`BENCH_WARM_LAUNCH=0` skips it) so the first side
 does not pay for mounting and paging in its image, and with the shot order flipped between launches so one shot is not

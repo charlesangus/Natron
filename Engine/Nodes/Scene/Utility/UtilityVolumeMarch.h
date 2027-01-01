@@ -52,7 +52,18 @@ struct UtilityVolumeShading {
     float emission[3] = { 0.f, 0.f, 0.f };
     // The Henyey-Greenstein asymmetry g of the phase function, clamped to +/-0.99 where it is used; 0 is the isotropic phase.
     float anisotropy = 0.f;
+    // The absorption colour, each channel within 0 to 1; all 0 keeps the extinction grey.
+    float absorption[3] = { 0.f, 0.f, 0.f };
+    // The extinction each channel feels per unit of density, albedo + (1 - albedo)(1 - sqrt(absorption)); all 1 where the absorption is 0.
+    float extinction[3] = { 1.f, 1.f, 1.f };
 };
+
+// Whether the volume's transmittance is per channel, which it is from any absorption colour above 0.
+inline bool
+utilityVolumeAbsorbs(const UtilityVolumeShading& shading)
+{
+    return shading.absorption[0] > 0.f || shading.absorption[1] > 0.f || shading.absorption[2] > 0.f;
+}
 
 /**
  * @brief A box's procedural noise, as a fog box's primvars give it: its density at a local point p is its density x
@@ -281,7 +292,9 @@ struct UtilityVolumeMarchStats {
  * from first, writes to color[4 * i] the volume's premultiplied colour with
  * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through; with crossings, the sample that
  * takes T below one half; with segments, the stretches the light and alpha came from. The stop flag is polled
- * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
+ * between rays, every few hundred steps and at each batch of shadow rays; with transmittanceRgb, writes 3 floats per ray
+ * to it, the per-channel transmittance, which differs from T only past a source with an absorption colour, where alpha and
+ * transmittance[i] are 1 minus and equal to the channels' mean; returns false when it ended the march.
  * MT-safe for distinct outputs.
  **/
 bool utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
@@ -294,7 +307,8 @@ bool utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                         float* transmittance,
                         UtilityVolumeMarchStats* stats = nullptr,
                         const UtilityVolumeCrossings* crossings = nullptr,
-                        const UtilityVolumeSegments* segments = nullptr);
+                        const UtilityVolumeSegments* segments = nullptr,
+                        float* transmittanceRgb = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

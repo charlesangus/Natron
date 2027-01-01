@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoFrustumCull removes or hides what a camera does not see. The camera comes from the scene on the **Camera** input; **Camera Path** (`cameraPath`) names its prim, and when empty the scene's first camera is used. The camera is read at the current frame, so an animated camera culls differently on each frame. Without a Camera input, or when the scene has no camera, the node fails and nothing is culled.
+GeoFrustumCull removes or hides what a camera does not see. The camera comes from the scene on the **Camera** input; **Camera Path** (`cameraPath`) names its prim, and when empty the scene's first camera is used. The camera is read at the current frame, so an animated camera culls differently on each frame. Without a Camera input, or when the scene has no camera, the node fails and nothing is culled. See [Scattering](Scattering.md) for a whole scattering setup.
 
 The frame is the camera's aperture conformed to the project's default format, filling it.
 

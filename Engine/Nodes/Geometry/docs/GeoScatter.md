@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoScatter makes points on the polygons and curves of its Source input, with no primitives. The same input and settings always give the same points. The points carry only `P` unless the Output page or the Attributes page adds more.
+GeoScatter makes points on the polygons and curves of its Source input, with no primitives. The same input and settings always give the same points. The points carry only `P` unless the Output page or the Attributes page adds more. See [Scattering](Scattering.md) for a whole scattering setup.
 
 **Group** limits the scatter to some primitives. Polygons get points over their area, polylines and Bezier curves over their length; other primitives get none.
 

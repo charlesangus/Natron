@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoPointTransform orients the points in **Group** and randomises their position, rotation and scale, ready for GeoCopyToPoints: it writes `N` and `up`, the frame GeoCopyToPoints turns each copy's +Z and +Y to, and `pscale` or `scale`. Each point works in its own frame of three axes: side (X), up (Y, the growth axis) and forward (Z).
+GeoPointTransform orients the points in **Group** and randomises their position, rotation and scale, ready for GeoCopyToPoints: it writes `N` and `up`, the frame GeoCopyToPoints turns each copy's +Z and +Y to, and `pscale` or `scale`. Each point works in its own frame of three axes: side (X), up (Y, the growth axis) and forward (Z). See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Direction
 

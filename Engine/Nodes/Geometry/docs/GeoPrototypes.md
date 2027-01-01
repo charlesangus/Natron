@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoPrototypes gives each point of its **Points** input one prototype: one primitive of its **Prototypes** input, such as a packed tree or rock. It writes which one to a point attribute for GeoCopyToPoints, which then copies that prototype onto the point.
+GeoPrototypes gives each point of its **Points** input one prototype: one primitive of its **Prototypes** input, such as a packed tree or rock. It writes which one to a point attribute for GeoCopyToPoints, which then copies that prototype onto the point. See [Scattering](Scattering.md) for a whole scattering setup.
 
 Prototypes are numbered from 0 across every primitive of the Prototypes input, whatever group a row picks from, so the numbers work directly as GeoCopyToPoints' **Piece Attribute** when the Prototypes input has no primitive attribute of that name.
 

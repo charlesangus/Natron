@@ -210,6 +210,72 @@ private:
     std::vector<int> _runCounts;
 };
 
+/**
+ * @brief The nesting of a viewport's draw list batches, and whether the outermost one opened a GL
+ * pass. No pass is opened for a batch that begins while the viewport only collects its overlays,
+ * as nothing in it is drawn; a pass that was opened is closed however collection starts or stops
+ * in between. Makes no GL calls.
+ **/
+class DrawListBatchGate {
+public:
+    // True when the caller should open the pass: the outermost begin, outside collection.
+    bool begin(bool collecting)
+    {
+        if (_depth++ > 0) {
+            return false;
+        }
+        _opened = !collecting;
+
+        return _opened;
+    }
+
+    // True when the caller should close the pass: the outermost end of a batch that opened one.
+    bool end()
+    {
+        if (_depth <= 0) {
+            return false;
+        }
+        if (--_depth > 0) {
+            return false;
+        }
+
+        return takeOpened();
+    }
+
+    // Ends every open batch; true when the caller should close the pass.
+    bool closeAll()
+    {
+        if (_depth <= 0) {
+            return false;
+        }
+        _depth = 0;
+
+        return takeOpened();
+    }
+
+    bool passOpen() const
+    {
+        return _opened;
+    }
+
+    int depth() const
+    {
+        return _depth;
+    }
+
+private:
+    bool takeOpened()
+    {
+        const bool opened = _opened;
+        _opened = false;
+
+        return opened;
+    }
+
+    int _depth = 0;
+    bool _opened = false;
+};
+
 NATRON_NAMESPACE_EXIT
 
 #endif // NATRON_GUI_NODEOVERLAYRENDERER_H

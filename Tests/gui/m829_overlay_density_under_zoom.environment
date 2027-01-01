@@ -1,0 +1,4 @@
+# The draw probe logs each overlay pass's vertex count; dashes are drawn solid so the feather's
+# vertices follow the curve's density and not the dash pattern's.
+NATRON_OVERLAY_DRAW_LOG=/tmp/natron-m829-overlay-draw.jsonl
+NATRON_OVERLAY_PROBE_GL=nodash

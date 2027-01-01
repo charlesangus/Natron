@@ -3456,6 +3456,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
                                             const RotoDrawableItemPtr& item,
                                             const CurvesOverlaySelection& selection,
                                             const std::pair<double, double>& pixelScale,
+                                            double curvePixelSize,
                                             std::vector<BezierOverlayPolygonsConstPtr>* polygons,
                                             std::unordered_map<const Bezier*, SelectedCpsWalkShape>* selectedCpsShapes,
                                             ContentHasher* hasherOut) const
@@ -3505,7 +3506,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
         Transform::Matrix3x3 transform;
         const U64 transformId = isBezier->getOverlayTransformAtTime(time, &transform);
         bool trackLinked = false;
-        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible, transform, &trackLinked, overlayPixelSize(pixelScale));
+        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible, transform, &trackLinked, curvePixelSize);
         appendPointer(hasher, p.get());
         polygons->push_back(p);
         if (selection.cpsOf(isBezier)) {
@@ -3565,6 +3566,7 @@ RotoCurveInteract::buildCurveItemOverlay(double time,
                                          const RotoDrawableItemPtr& item,
                                          const CurvesOverlaySelection& selection,
                                          const std::pair<double, double>& pixelScale,
+                                         double curvePixelSize,
                                          OverlayDrawListPen& pen)
 {
     double cpWidth = kControlPointMidSize * 2;
@@ -3614,7 +3616,7 @@ RotoCurveInteract::buildCurveItemOverlay(double time,
         /// draw the control points if the bezier is selected
         const bool selected = selection.isSelected(isBezier);
 
-        BezierOverlayPolygonsConstPtr polygons = isBezier->getOverlayPolygons(time, featherVisible, overlayPixelSize(pixelScale));
+        BezierOverlayPolygonsConstPtr polygons = isBezier->getOverlayPolygons(time, featherVisible, curvePixelSize);
 
         bool locked = item->isLockedRecursive();
         double curveColor[4];
@@ -3972,6 +3974,7 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
                                         bool featherVisible,
                                         const CurvesOverlaySelection& selection,
                                         const std::pair<double, double>& pixelScale,
+                                        double curvePixelSize,
                                         std::list<RotoDrawableItemPtr>::const_iterator first,
                                         std::list<RotoDrawableItemPtr>::const_iterator last,
                                         OverlaySupport* overlay,
@@ -3987,7 +3990,7 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
     OverlayDrawListRunKey key;
     key.first = first->get();
     for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
-        appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, &polygons, &_selectedCpsBoxWalkPolygons, &hasher);
+        appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, curvePixelSize, &polygons, &_selectedCpsBoxWalkPolygons, &hasher);
         key.last = it->get();
         ++key.count;
     }
@@ -4012,7 +4015,7 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
         hold.items.clear();
         for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
             hold.items.push_back(*it);
-            buildCurveItemOverlay(time, featherVisible, *it, selection, pixelScale, pen);
+            buildCurveItemOverlay(time, featherVisible, *it, selection, pixelScale, curvePixelSize, pen);
         }
         hold.polygons.swap(polygons);
     }
@@ -4073,6 +4076,11 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     }
     std::pair<double, double> pixelScale(1., 1.);
     overlay->getPixelScale(pixelScale.first, pixelScale.second);
+    // Read once per pass: the walk and the draw must ask one shape for the same polygons, or the
+    // second request replaces the first in the shape's cache.
+    std::pair<double, double> densityScale = pixelScale;
+    overlay->getOverlayPixelScale(densityScale.first, densityScale.second);
+    const double curvePixelSize = overlayPixelSize(densityScale);
     const bool featherVisible = isFeatherVisible();
     const std::list<RotoDrawableItemPtr> drawables = getCurveContext()->getCurvesByRenderOrder();
 
@@ -4094,7 +4102,7 @@ RotoCurveInteract::drawCurvesOverlay(double time)
                 ++last;
             }
         }
-        drawCurvesOverlayRun(time, featherVisible, selection, pixelScale, first, last, overlay, drawState);
+        drawCurvesOverlayRun(time, featherVisible, selection, pixelScale, curvePixelSize, first, last, overlay, drawState);
         first = last;
     }
     _curvesOverlay.trim();

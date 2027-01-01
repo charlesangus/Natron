@@ -78,6 +78,17 @@ public:
      **/
     virtual void getPixelScale(double & xScale, double & yScale) const  = 0;
 
+    /**
+     * @brief Returns the pixel scale the overlay is drawn at once the viewport's own zoom is folded
+     * with any transform the overlay's draw lists are drawn under. It sizes geometry the overlay
+     * builds, such as how finely a curve is tessellated; hit tolerances use getPixelScale(), as
+     * pen positions are already mapped back into the overlay's space.
+     **/
+    virtual void getOverlayPixelScale(double& xScale, double& yScale) const
+    {
+        getPixelScale(xScale, yScale);
+    }
+
 #ifdef OFX_EXTENSIONS_NATRON
     virtual double getScreenPixelRatio() const = 0;
 #endif

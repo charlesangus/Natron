@@ -274,7 +274,7 @@ struct ViewerGL::Implementation
     // The state shared by the draw lists of the open draw list batch, and how deeply batches are
     // nested; only the outermost sets up and restores it.
     NodeOverlayRenderer::PassState drawListPass;
-    int drawListBatchDepth = 0;
+    DrawListBatchGate drawListBatch;
     unsigned long long overlayUploadsReleased;
     // The placement the overlay being drawn goes through when a leg of it is non-linear.
     struct OverlayMapping {

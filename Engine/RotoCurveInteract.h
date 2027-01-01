@@ -1012,6 +1012,7 @@ public:
                                   const RotoDrawableItemPtr& item,
                                   const CurvesOverlaySelection& selection,
                                   const std::pair<double, double>& pixelScale,
+                                  double curvePixelSize,
                                   std::vector<BezierOverlayPolygonsConstPtr>* polygons,
                                   std::unordered_map<const Bezier*, SelectedCpsWalkShape>* selectedCpsShapes,
                                   ContentHasher* hasher) const;
@@ -1021,6 +1022,7 @@ public:
                                const RotoDrawableItemPtr& item,
                                const CurvesOverlaySelection& selection,
                                const std::pair<double, double>& pixelScale,
+                               double curvePixelSize,
                                OverlayDrawListPen& pen);
 
     // Draws the items [first, last) as the list _curvesOverlay keeps for that run, rebuilding it
@@ -1029,6 +1031,7 @@ public:
                               bool featherVisible,
                               const CurvesOverlaySelection& selection,
                               const std::pair<double, double>& pixelScale,
+                              double curvePixelSize,
                               std::list<RotoDrawableItemPtr>::const_iterator first,
                               std::list<RotoDrawableItemPtr>::const_iterator last,
                               OverlaySupport* overlay,

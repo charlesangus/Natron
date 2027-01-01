@@ -305,3 +305,51 @@ TEST(SceneLayerLineage, AnUpstreamEditBelowTheLineageStillReachesTheStage)
     EXPECT_EQ(1., translateZ(stage.getStage()));
     EXPECT_EQ(lineageLayer, rootSubLayers(stage.getStage())[1]);
 }
+
+// A lineage edit that adds or removes a prim swaps in a new layer, so the stage resyncs what the
+// lineage authors, as it does for a layer outside a lineage; the next value edit transfers again.
+TEST(SceneLayerLineage, AnEditThatAddsOrRemovesAPrimSwapsTheLayer)
+{
+    SceneLayerMemo memo;
+    memo.setLineage(true);
+    const ScenePayload base = baseScene();
+    SceneStage stage;
+    ASSERT_TRUE(stage.isValid());
+
+    const PXR_NS::SdfPath added("/World/Cam/Added");
+    const SceneLayerMemo::AuthorFunc moveAndAdd = [added](const SceneLayerEdit& edit, std::string* errorMessage) {
+        if (!translateBy(3.)(edit, errorMessage)) {
+            return false;
+        }
+        if (!PXR_NS::SdfCreatePrimInLayer(edit.layer, added)) {
+            *errorMessage = "could not create the added prim";
+            return false;
+        }
+        return true;
+    };
+
+    ASSERT_TRUE(stage.sync(produce(memo, 1, base, translateBy(1.))));
+    const std::vector<std::string> subLayers = rootSubLayers(stage.getStage());
+
+    NoticeLog log(stage.getStage());
+    ASSERT_TRUE(stage.sync(produce(memo, 2, base, moveAndAdd)));
+    EXPECT_TRUE(stage.getStage()->GetPrimAtPath(added).IsValid());
+    EXPECT_EQ(3., translateZ(stage.getStage()));
+    EXPECT_NE(subLayers, rootSubLayers(stage.getStage()));
+    EXPECT_FALSE(log.resynced.empty());
+    const std::vector<std::string> withAdded = rootSubLayers(stage.getStage());
+
+    log.clear();
+    ASSERT_TRUE(stage.sync(produce(memo, 3, base, translateBy(4.))));
+    EXPECT_FALSE(stage.getStage()->GetPrimAtPath(added).IsValid());
+    EXPECT_EQ(4., translateZ(stage.getStage()));
+    EXPECT_NE(withAdded, rootSubLayers(stage.getStage()));
+    EXPECT_FALSE(log.resynced.empty());
+    const std::vector<std::string> removed = rootSubLayers(stage.getStage());
+
+    log.clear();
+    ASSERT_TRUE(stage.sync(produce(memo, 4, base, translateBy(5.))));
+    EXPECT_EQ(5., translateZ(stage.getStage()));
+    EXPECT_EQ(removed, rootSubLayers(stage.getStage()));
+    EXPECT_TRUE(log.resynced.empty());
+}

@@ -1896,9 +1896,9 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         dependents->insert(dependents->end(), paintTree.begin(), paintTree.end());
     }
     // A group with a result of its own makes it from the nodes inside, which have no output
-    // leading to it.
+    // leading to it. A Viewer inside one only shows its nodes and is no part of that result.
     const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(getGroup());
-    if (enclosing && !enclosing->isPassThrough()) {
+    if (enclosing && !enclosing->isPassThrough() && !isEffectViewer()) {
         if (const NodePtr enclosingNode = enclosing->getNode()) {
             dependents->push_back(enclosingNode);
         }
@@ -2982,14 +2982,15 @@ isRegisteredAdapter(DataKindEnum from,
 // it shows raw values as they are for display (RawDisplay) and hands a scene or geometry to its 3D
 // view instead of rendering it as an image. They are kept out of the table above so that no other
 // image input, whatever its virtual answers, can take raw without a RawToImage, or a scene or
-// geometry at all. Network has a row in neither: a network node joins network inputs only, and a
-// Viewer never shows one.
+// geometry at all. A network node joins network inputs only, but for the Viewer, which shows a
+// shader node through a hidden ShaderView; which network nodes it takes is checked by
+// isInputDataKindUnacceptable(), which knows the upstream node.
 static bool
 isViewerOnlyAdapter(const EffectInstancePtr& effect,
                     DataKindEnum from,
                     DataKindEnum to)
 {
-    return ((from == eDataKindRaw) || (from == eDataKindScene) || (from == eDataKindGeometry)) && (to == eDataKindImage) && dynamic_cast<const ViewerInstance*>(effect.get());
+    return ((from == eDataKindRaw) || (from == eDataKindScene) || (from == eDataKindGeometry) || (from == eDataKindNetwork)) && (to == eDataKindImage) && dynamic_cast<const ViewerInstance*>(effect.get());
 }
 
 static bool
@@ -3436,6 +3437,9 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     }
     if (requiredKind == upstream.kind) {
         return false;
+    }
+    if ((upstream.kind == eDataKindNetwork) && dynamic_cast<const ViewerInstance*>(_imp->effect.get()) && !ViewerInstance::getViewedShaderNode(input)) {
+        return true;
     }
 
     return !inputAcceptsViaAdapter(_imp->effect, inputNumber, upstream.kind, requiredKind);

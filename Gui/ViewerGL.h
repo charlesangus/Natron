@@ -740,6 +740,9 @@ private:
 
     bool penMotionInternal(int x, int y, double pressure, double timestamp, QInputEvent* event);
 
+    // Ends a drag of the shader view's lights, if one runs, for any path that can lose its release.
+    void cancelShaderLightsDrag();
+
     /**
      * @brief Returns the OpenGL handle of the PBO at the given index.
      * If PBO at the given index doesn't exist, this function will create it.

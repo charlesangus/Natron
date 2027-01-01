@@ -198,9 +198,12 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderPlaceholder.h"
+#include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
@@ -2404,12 +2407,17 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
+    USDEditMaterial::describePlugin(registerBuiltInEffect(EffectInstancePtr(USDEditMaterial::BuildEffect(NodePtr())), (void (*)())&USDEditMaterial::BuildEffect,
+                                                          QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDEditMaterial.png"), false, false));
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDEDITMATERIAL, USDEditMaterial::builderTargets());
     registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoKernel.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
     registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-kernel.svg"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
+    registerBuiltInPlugin<ShaderGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_SHADERGROUP, ShaderGroup::builderTargets(), true);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2432,6 +2440,9 @@ AppManager::loadBuiltinNodePlugins()
     registerKernelGroupPlugins();
     registerShaderOutputPlugin();
     registerShaderParameterPlugin();
+    registerShaderGroupPlugins();
+    registerShaderSceneInputPlugin();
+    registerShaderPlaceholderPlugin();
 
     // Registered in the background too, so that a script that loads and saves a project keeps its
     // viewers. Without a viewer widget a viewer never renders.

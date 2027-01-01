@@ -4444,7 +4444,10 @@ Project::doResetEnd(bool aboutToQuit)
     {
         std::vector<std::string> keep;
         KnobFile::appendPathsReadByOtherProjects(this, &keep);
-        SceneCaches::appendOpenFileLayerPaths(&keep);
+        std::vector<std::string> stampedFiles;
+        std::vector<std::pair<std::string, std::vector<std::string>>> stampedSequences;
+        FileStampRegistry::instance().recordedPaths(&stampedFiles, &stampedSequences);
+        SceneCaches::appendOpenFileLayerPaths(stampedFiles, stampedSequences, &keep);
         FileStampRegistry::instance().clearExcept(keep);
     }
 

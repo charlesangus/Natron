@@ -1400,7 +1400,7 @@ future core work has solid ground to build on.
 | F68 | Geometry USD Bridge Fixes | landed | natron-executor-3 |  | feature/f68-geometry-usd-bridge-fixes | Take a USD asset through geometry and back without crashes or lost data: a viewer that survives the switch, right normals on mixed meshes, layered export with the geometry in it, and deletes that stick, accepted in one UAT on Tantive IV. |
 | F69 | Vector Icons | open | natron-executor-3 |  | feature/f69-vector-icons | Draw every node and interface icon from SVG in one line style with colour accents, sharp at every node graph zoom. |
 | F70 | High-Res Pyro Looks | open |  |  | feature/f70-high-res-pyro-looks | Show Pyro at near-production quality: a lookdev stage plus chimney smoke, campfire, gasoline explosion and coloured dust toolsets. Waits for F35 - Pyro to land. |
-| F71 | MaterialX Closures And Bumps | shipping | natron-executor-5 |  | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
+| F71 | MaterialX Closures And Bumps | shipping | natron-executor-5 | uat | feature/f71-materialx-closures-and-bumps | Render production MaterialX built from BSDFs and height-driven bumps, such as Blender exports, in Cycles and MoonRay without the magenta fallback, accepted in one UAT on the Tantive IV. |
 
 # Open questions
 

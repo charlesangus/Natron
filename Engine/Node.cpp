@@ -4070,10 +4070,7 @@ Node::areAllProcessingThreadsQuit() const
     }
 
     //If this effect has a RenderEngine, make sure it is finished
-    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
-
-    // A node whose load threw before its data was initialized has no engine.
-    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    const RenderEnginePtr engine = _imp->renderEngine();
     if (engine && engine->hasThreadsAlive()) {
         return false;
     }
@@ -4112,9 +4109,7 @@ Node::quitAnyProcessing_non_blocking()
     }
 
     //If this effect has a RenderEngine, make sure it is finished
-    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
-
-    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    const RenderEnginePtr engine = _imp->renderEngine();
     if (engine) {
         engine->quitEngine(true);
     }
@@ -4170,9 +4165,7 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
 
 
     //If this effect has a RenderEngine, make sure it is finished
-    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
-
-    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    const RenderEnginePtr engine = _imp->renderEngine();
     if (engine) {
         engine->quitEngine(allowThreadsToRestart);
         engine->waitForEngineToQuit_enforce_blocking();
@@ -4207,9 +4200,7 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
 void
 Node::abortAnyProcessing_non_blocking()
 {
-    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( getEffectInstance().get() );
-
-    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    const RenderEnginePtr engine = _imp->renderEngine();
     if (engine) {
         engine->abortRenderingNoRestart();
     }
@@ -6609,7 +6600,8 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     if ( !_imp->effect || !isActivated() ) {
         return;
     }
-    if (GraphEditRecorder::isActive()) {
+    // A node whose load threw was never recorded as created nor announced to deletion callbacks.
+    if (GraphEditRecorder::isActive() && !_imp->activationPending) {
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
@@ -6926,7 +6918,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
 
 
     AppInstancePtr app = getApp();
-    if ( app && !app->getProject()->isProjectClosing() ) {
+    if (app && !app->getProject()->isProjectClosing() && !_imp->activationPending) {
         _imp->runOnNodeDeleteCB();
     }
 
@@ -13045,6 +13037,16 @@ Node::Implementation::runOnNodeCreatedCB(bool userEdited)
     if ( !cb.empty() ) {
         runOnNodeCreatedCBInternal(cb, userEdited);
     }
+}
+
+RenderEnginePtr
+Node::Implementation::renderEngine() const
+{
+    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>(effect.get());
+    RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    assert(engine || !isOutput || activationPending);
+
+    return engine;
 }
 
 void

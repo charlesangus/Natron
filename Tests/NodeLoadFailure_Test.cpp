@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -35,10 +36,14 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GraphEditRecorder.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Project.h"
+#include "Engine/RotoContext.h"
+
+#include "Serialization/Ops/GraphOp.h"
 
 NATRON_NAMESPACE_USING
 
@@ -167,4 +172,41 @@ TEST_F(NodeLoadFailureTest, NodeInsideConnectedGroupFailsCleanly)
     ASSERT_TRUE(second != nullptr);
     EXPECT_EQ(2, groupNode->getNInputs());
     expectConstantRenders();
+}
+
+// Their roto context is made after naming, so the teardown runs without one.
+TEST_F(NodeLoadFailureTest, RotoNodesFailCleanly)
+{
+    const std::size_t before = project()->getNodes().size();
+
+    EXPECT_TRUE(createNamed(project(), PLUGINID_NATRON_ROTOPAINT, "class") == nullptr);
+    EXPECT_TRUE(createNamed(project(), PLUGINID_NATRON_ROTO, "in") == nullptr);
+    EXPECT_EQ(before, project()->getNodes().size());
+
+    const NodePtr paint = createNamed(project(), PLUGINID_NATRON_ROTOPAINT, "Paint");
+    ASSERT_TRUE(paint != nullptr);
+    EXPECT_TRUE(paint->getRotoContext() != nullptr);
+    expectConstantRenders();
+}
+
+// A peer never got the failed node, so no edit may name it.
+TEST_F(NodeLoadFailureTest, FailedNodeRecordsNoEdit)
+{
+    const NodePtr groupNode = createEmptyGroupIn(getApp(), project());
+    const NodeGroupPtr group = groupOf(groupNode);
+    ASSERT_TRUE(group != nullptr);
+
+    GraphEditRecorder* recorder = project()->getGraphEditRecorder();
+    ASSERT_TRUE(recorder != nullptr);
+    std::vector<Serialization::GraphOp> ops;
+    const int subscription = recorder->subscribe([&ops](const std::vector<Serialization::GraphOp>& delivered) {
+        ops.insert(ops.end(), delivered.begin(), delivered.end());
+    });
+
+    EXPECT_TRUE(createNamed(project(), PLUGINID_NATRON_DOT, "class") == nullptr);
+    EXPECT_TRUE(createNamed(group, PLUGINID_NATRON_ROTOPAINT, "in") == nullptr);
+    recorder->flush();
+    recorder->unsubscribe(subscription);
+
+    EXPECT_EQ(0u, ops.size());
 }

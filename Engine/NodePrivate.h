@@ -354,6 +354,12 @@ public:
 
     void runOnNodeDeleteCB();
 
+    /**
+     * @brief The output effect's render engine, or null when the effect is not an output or its
+     * load threw before the engine was made.
+     **/
+    RenderEnginePtr renderEngine() const;
+
     void runOnNodeCreatedCBInternal(const std::string& cb, bool userEdited);
 
     void runOnNodeDeleteCBInternal(const std::string& cb);

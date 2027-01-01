@@ -682,8 +682,7 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
 
 
     ///Quit any rendering
-    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
-    const RenderEnginePtr engine = isOutput ? isOutput->getRenderEngine() : RenderEnginePtr();
+    const RenderEnginePtr engine = _imp->renderEngine();
     if (engine) {
         engine->quitEngine(true);
     }

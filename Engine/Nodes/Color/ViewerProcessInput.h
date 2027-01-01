@@ -82,6 +82,7 @@ private:
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_VIEWERPROCESSINPUT,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "input_icon.png",
     };
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN

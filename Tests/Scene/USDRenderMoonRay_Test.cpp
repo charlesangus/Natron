@@ -806,6 +806,56 @@ TEST_F(USDRenderMoonRayTest, ARefiningRequestReturnsEachNewImage)
     EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 
+// Pixel samples left at MoonRay's default reach the delegate as no setting at all, and its engine
+// then reports none: the count of a refining request still goes out of MoonRay's own 8, squared.
+TEST_F(USDRenderMoonRayTest, ARefiningRequestAtTheDefaultPixelSamplesCountsItsSamples)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(4);
+    settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(4);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
+    HydraRender::setRendererSettings(kMoonRayRendererId, settings);
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.threads = 2;
+    request.interactive = true;
+    request.refine = true;
+    request.refineKey = 1;
+
+    const int kDefaultSamplesPerPixel = 64;
+    const int kMaxRequests = 2000;
+    int partials = 0;
+    bool convergedSeen = false;
+    TestWatchdog::setPhase("refine until converged");
+    for (int i = 0; (i < kMaxRequests) && !convergedSeen; ++i) {
+        request.sequence = (std::uint64_t)i + 1;
+        HydraRender::Result result;
+        std::string error;
+        ASSERT_TRUE(HydraRender::render(request, &result, &error)) << "request " << request.sequence << ": " << error;
+        EXPECT_EQ(kDefaultSamplesPerPixel, result.targetSamples) << "request " << request.sequence;
+        if (!result.partial) {
+            convergedSeen = true;
+            EXPECT_EQ(kDefaultSamplesPerPixel, result.samples);
+            break;
+        }
+        ++partials;
+        EXPECT_GE(result.samples, 1) << "a partial frame without a sample count";
+        EXPECT_LT(result.samples, kDefaultSamplesPerPixel);
+    }
+    TestWatchdog::setPhase("test body");
+    std::printf("[   NOTE   ] partial frames at the default pixel samples: %d\n", partials);
+    EXPECT_TRUE(convergedSeen) << "no converged frame in " << kMaxRequests << " requests";
+    EXPECT_GE(partials, 1);
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
+}
+
 // A refining request that changes only its size keeps the engine, whose session goes on reporting
 // the progress and images of the frame of the old size until one of the new size arrives: no pass
 // of that old frame comes back, nor an error that it is not the size asked for, and the frame

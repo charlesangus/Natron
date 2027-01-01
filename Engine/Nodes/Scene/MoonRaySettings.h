@@ -43,6 +43,9 @@ const RenderSettingsKnobs::Curated& curated();
 // The key of MoonRay's pixel samples, the square root of its samples per pixel.
 const char* samplesKey();
 
+// MoonRay's own pixel samples, which it renders when no setting gives it any.
+int defaultPixelSamples();
+
 // The fewest pixel samples whose square is at least samplesPerPixel: 4 takes 2, 8 takes 3, which
 // renders 9. 0 when samplesPerPixel is.
 int pixelSamplesFor(int samplesPerPixel);

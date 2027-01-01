@@ -347,6 +347,11 @@ targetSamplesOf(UsdImagingGLEngine* engine,
             }
         }
     }
+    // A pixel samples knob left at MoonRay's default sends no setting, and the delegate answers
+    // nothing for a key it was never given.
+    if (moonRay && (target <= 0)) {
+        target = MoonRaySettings::defaultPixelSamples();
+    }
     if (moonRay && (target > 0)) {
         target *= target;
     }

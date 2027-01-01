@@ -329,6 +329,18 @@ samplesKey()
 }
 
 int
+defaultPixelSamples()
+{
+    for (const RenderSettingsKnobs::CuratedSetting& s : curated().settings) {
+        if ((s.key == samplesKey()) && s.defaultValue.IsHolding<int>()) {
+            return s.defaultValue.UncheckedGet<int>();
+        }
+    }
+
+    return 0;
+}
+
+int
 pixelSamplesFor(int samplesPerPixel)
 {
     if (samplesPerPixel <= 0) {

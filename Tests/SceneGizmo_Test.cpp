@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1672,6 +1673,275 @@ TEST_F(SceneEditTargetTest, ADoubleClickOnEmptySpaceClearsTheTarget)
     EXPECT_TRUE(_viewport->getSelection().isEmpty());
     EXPECT_TRUE(_told.empty());
     EXPECT_EQ((int)SceneTransform::eToolSelect, _viewport->getRenderer().getTransformTool());
+}
+
+// Hover picks run off the main thread: a test runner takes each job a hover would post to the
+// render thread, and runs it when the test says.
+class SceneHoverAsyncTest
+    : public SceneEditTargetTest {
+protected:
+    void SetUp() override
+    {
+        SceneEditTargetTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _viewport->setTransformTool(SceneTransform::eToolSelect);
+        _viewport->refreshTransformHandles();
+        const auto primHit = [this](const QPoint&) {
+            ++_picks;
+
+            return _hit;
+        };
+        const auto componentsHit = [this](const QPoint&) {
+            ++_componentPicks;
+
+            return _componentsHit;
+        };
+        _viewport->setPickOverrideForTests(primHit, componentsHit);
+        _viewport->setHoverPickRunnerForTests([this](std::function<void()> job) {
+            _jobs.push_back(std::move(job));
+        });
+    }
+
+    void TearDown() override
+    {
+        if (_viewport) {
+            _viewport->setHoverPickRunnerForTests(std::function<void(std::function<void()>)>());
+            _viewport->setFrameStartProbeForTests(std::function<void()>());
+            _viewport->setGeometryContext(false);
+        }
+        _jobs.clear();
+        SceneEditTargetTest::TearDown();
+    }
+
+    void hover(const QPointF& pos)
+    {
+        sendMouse(_viewport.get(), QEvent::MouseMove, pos, Qt::NoButton, Qt::NoButton);
+    }
+
+    // Turns the event loop until done() or a timeout, and returns done().
+    bool processUntil(const std::function<bool()>& done)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (!done() && (timer.elapsed() < 10000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+
+        return done();
+    }
+
+    // Turns the event loop for ms, long past the hover interval.
+    void settle(int ms)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < ms) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+    }
+
+    bool waitForJobs(std::size_t count)
+    {
+        return processUntil([this, count]() {
+            return _jobs.size() >= count;
+        });
+    }
+
+    // Runs the oldest job held, as the render thread would.
+    void runJob()
+    {
+        ASSERT_FALSE(_jobs.empty());
+        std::function<void()> job = std::move(_jobs.front());
+        _jobs.erase(_jobs.begin());
+        job();
+    }
+
+    QString hoverText() const
+    {
+        return _viewport->property("natronSceneHover").toString();
+    }
+
+    qulonglong hoverPickWaits() const
+    {
+        return _viewport->property("natronSceneHoverPickWaits").toULongLong();
+    }
+
+    qulonglong hoverPicksPosted() const
+    {
+        return _viewport->property("natronSceneHoverPicksPosted").toULongLong();
+    }
+
+    qulonglong hoverPicksApplied() const
+    {
+        return _viewport->property("natronSceneHoverPicksApplied").toULongLong();
+    }
+
+    int _picks = 0;
+    int _componentPicks = 0;
+    std::vector<std::function<void()>> _jobs;
+};
+
+TEST_F(SceneHoverAsyncTest, PickHoverReturnsBeforeThePickRuns)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    EXPECT_EQ(1u, _jobs.size()) << "one pick is in flight at a time";
+    EXPECT_EQ(0, _picks) << "the job has not run";
+    EXPECT_TRUE(hoverText().isEmpty());
+
+    hover(QPointF(6., 5.));
+    settle(200);
+    EXPECT_EQ(1u, _jobs.size()) << "a move while a pick is in flight posts none";
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, TheResultShowsOnceTheJobRuns)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    runJob();
+    EXPECT_EQ(1, _picks);
+    EXPECT_TRUE(processUntil([this]() {
+        return hoverText() == QString::fromUtf8("/Card");
+    })) << hoverText().toStdString();
+    EXPECT_TRUE(_jobs.empty()) << "the position picked is not picked again";
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, AResultForAPositionLeftIsDropped)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    hover(QPointF(20., 5.));
+    runJob();
+    ASSERT_TRUE(waitForJobs(1)) << "the new position is picked once the stale pick is back";
+    EXPECT_TRUE(hoverText().isEmpty()) << "the stale result is not shown";
+
+    _hit = QString::fromUtf8("/Other");
+    runJob();
+    EXPECT_TRUE(processUntil([this]() {
+        return hoverText() == QString::fromUtf8("/Other");
+    })) << hoverText().toStdString();
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, AResultForAViewChangedInFlightIsPickedAgain)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    const qulonglong posted = hoverPicksPosted();
+    SceneViewportRenderer::FreeCamera camera = _viewport->getRenderer().getFreeCamera();
+    camera.distance *= 2.;
+    _viewport->getRenderer().setFreeCamera(camera);
+    runJob();
+    ASSERT_TRUE(waitForJobs(1)) << "the pointer's position is picked again in the new view";
+    EXPECT_TRUE(hoverText().isEmpty()) << "the old view's result is not shown";
+    EXPECT_EQ(posted + 1, hoverPicksPosted());
+
+    const qulonglong applied = hoverPicksApplied();
+    _hit = QString::fromUtf8("/Other");
+    runJob();
+    EXPECT_TRUE(processUntil([this]() {
+        return hoverText() == QString::fromUtf8("/Other");
+    })) << hoverText().toStdString();
+    EXPECT_EQ(applied + 1, hoverPicksApplied());
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, ComponentHoverReturnsBeforeThePickRuns)
+{
+    _viewport->setGeometryContext(true);
+    _viewport->setGeoPickMode(eGeoComponentPrimitives);
+    _componentsHit.type = eGeoComponentPrimitives;
+    _componentsHit.elements.push_back(1);
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    EXPECT_EQ(1u, _jobs.size()) << "one pick is in flight at a time";
+    EXPECT_EQ(0, _componentPicks) << "the job has not run";
+    EXPECT_EQ(0, _picks) << "a component hover picks no prim";
+    EXPECT_TRUE(hoverText().isEmpty());
+
+    hover(QPointF(6., 5.));
+    settle(200);
+    EXPECT_EQ(1u, _jobs.size()) << "a move while a pick is in flight posts none";
+
+    runJob();
+    EXPECT_EQ(1, _componentPicks);
+    ASSERT_TRUE(waitForJobs(1)) << "the position the pointer moved to is picked once the stale pick is back";
+    runJob();
+    EXPECT_EQ(2, _componentPicks);
+    settle(200);
+    EXPECT_TRUE(_jobs.empty()) << "the position picked is not picked again";
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, AClickDuringAHoverPickWaitsForItThenSelects)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, QPointF(5., 5.), Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, QPointF(5., 5.), Qt::LeftButton, Qt::NoButton);
+    EXPECT_TRUE(_viewport->hasDeferredInput()) << "the click waits for the hover pick";
+    EXPECT_TRUE(_viewport->getSelection().isEmpty());
+    EXPECT_EQ(0, _picks) << "the click did not pick ahead of the hover pick";
+
+    runJob();
+    waitForDeferredInput();
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_TRUE(hoverText().isEmpty()) << "the press dropped the hover result";
+    EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, AClickDeferredBehindAHoverPickRunsBeforeAFrameCanStart)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, QPointF(5., 5.), Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, QPointF(5., 5.), Qt::LeftButton, Qt::NoButton);
+    ASSERT_TRUE(_viewport->hasDeferredInput());
+
+    std::vector<bool> clickWaiting;
+    _viewport->setFrameStartProbeForTests([this, &clickWaiting]() {
+        clickWaiting.push_back(_viewport->hasDeferredInput());
+    });
+    runJob();
+    waitForDeferredInput();
+    _viewport->setFrameStartProbeForTests(std::function<void()>());
+    EXPECT_FALSE(clickWaiting.empty()) << "the hover pick's return lets a frame start";
+    EXPECT_TRUE(std::find(clickWaiting.begin(), clickWaiting.end(), true) == clickWaiting.end())
+        << "a frame could start while the click still waited, and would have held it until the frame ended";
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+}
+
+TEST_F(SceneHoverAsyncTest, ADoubleClickDuringAHoverPickTargetsThePrim)
+{
+    const QPointF corner(5., 5.);
+    _hit = QString::fromUtf8("/Card");
+    hover(corner);
+    ASSERT_TRUE(waitForJobs(1));
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, corner, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, corner, Qt::LeftButton, Qt::NoButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonDblClick, corner, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, corner, Qt::LeftButton, Qt::NoButton);
+    EXPECT_TRUE(_viewport->hasDeferredInput());
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+
+    runJob();
+    waitForDeferredInput();
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getEditTarget());
+    ASSERT_EQ(1u, _told.size());
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _card);
+    EXPECT_TRUE(hoverText().isEmpty());
 }
 
 // In the geometry context a double click targets the picked components for the GeoTransform that

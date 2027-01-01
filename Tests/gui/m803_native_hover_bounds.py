@@ -91,6 +91,19 @@ try:
     def hovered():
         return str(prop("natronSceneHover") or "")
 
+    def hover_waits():
+        return int(prop("natronSceneHoverPickWaits") or 0)
+
+    def hover_posts():
+        return int(prop("natronSceneHoverPicksPosted") or 0)
+
+    def check_no_hover_waits(before, what, posted_before=None):
+        """With a render thread, hover picks are posted to it and the GUI never waits on one."""
+        if bool(prop("natronSceneRenderThread")):
+            check(hover_waits() == before, "%s never waits on the render thread (%d waits)" % (what, hover_waits() - before))
+            if posted_before is not None:
+                check(hover_posts() > posted_before, "%s posts its picks to the render thread (%d posted)" % (what, hover_posts() - posted_before))
+
     def control(bar_name, name):
         tabs = widgets_of("ViewerTab")
         if not tabs:
@@ -174,6 +187,8 @@ try:
             yield settle()
 
             section("hovering a native sphere draws its bounds")
+            waits = hover_waits()
+            posted = hover_posts()
             sphere_bounds = six("natronGeoBounds")
             check(has_radius(sphere_bounds, RADIUS), "the sphere's bounds have its radius (%r)" % (sphere_bounds,))
             hover_centre()
@@ -181,10 +196,13 @@ try:
             require(ok, "resting on the sphere shows a prim path (%r)" % (hovered(),))
             ok = yield ("until", lambda: hover_box_follows(sphere_bounds, TOL), PICK_TIMEOUT_S)
             check(ok, "the hover box equals the geometry's bounds: %r, want %r" % (prop("natronSceneHoverBox"), sphere_bounds))
+            check_no_hover_waits(waits, "hovering the native sphere", posted)
             yield settle()
             shot("m803-native-hover.png")
 
             section("hovering empty space draws no box")
+            waits = hover_waits()
+            posted = hover_posts()
             mouse(view(), QEvent.MouseMove, QPointF(3, 3))
             QApplication.processEvents()
             ok = yield ("until", lambda: hovered() == "" and six("natronSceneHoverBox") is None, PICK_TIMEOUT_S)
@@ -192,8 +210,10 @@ try:
             hover_centre()
             ok = yield ("until", lambda: hovered().startswith("/"), PICK_TIMEOUT_S)
             require(ok, "resting on the sphere again shows a prim path (%r)" % (hovered(),))
+            check_no_hover_waits(waits, "hovering off the sphere and back", posted)
 
             section("the box follows an edit made while hovered")
+            waits = hover_waits()
             ball.getParam("sphereRadius").setValue(NEW_RADIUS)
             ok = yield ("until", lambda: scene_drawn() and has_radius(six("natronGeoBounds"), NEW_RADIUS), POLL_TIMEOUT_S)
             check(ok, "the view shows the larger sphere (%r)" % (prop("natronGeoBounds"),))
@@ -201,6 +221,7 @@ try:
             ok = yield ("until", lambda: hover_box_follows(grown, TOL), PICK_TIMEOUT_S)
             check(ok, "after the radius edit the hover box equals the new bounds: %r, want %r" % (prop("natronSceneHoverBox"), grown))
             check(hovered().startswith("/"), "the sphere is still hovered (%r)" % (hovered(),))
+            check_no_hover_waits(waits, "hovering through the radius edit")
             yield settle()
             shot("m803-native-hover-edited.png")
 
@@ -217,6 +238,8 @@ try:
             yield settle()
             key(Qt.Key_A)
             yield settle()
+            waits = hover_waits()
+            posted = hover_posts()
             mouse(view(), QEvent.MouseMove, QPointF(3, 3))
             QApplication.processEvents()
             ok = yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
@@ -226,6 +249,7 @@ try:
             require(ok, "resting on the staged sphere shows a prim path (%r)" % (hovered(),))
             ok = yield ("until", lambda: hover_box_follows(sphere_bounds, STAGED_TOL), PICK_TIMEOUT_S)
             check(ok, "the staged prim's hover box surrounds the same sphere: %r, want %r" % (prop("natronSceneHoverBox"), sphere_bounds))
+            check_no_hover_waits(waits, "hovering the staged sphere", posted)
             report("NOTE staged hover %r box %r" % (hovered(), prop("natronSceneHoverBox")))
             shot("m803-staged-hover.png")
 

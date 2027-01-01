@@ -234,3 +234,197 @@ TEST(SceneHoverThrottle, ABusyPickIsTriedAgainAfterAnInterval)
     EXPECT_EQ(throttle.retryDelay(0), 50);
     EXPECT_TRUE(throttle.isOwed()) << "the pick stays owed until it runs";
 }
+
+TEST(SceneHoverThrottle, OnlyOnePickIsInFlight)
+{
+    SceneHoverThrottle throttle(50);
+
+    EXPECT_EQ(throttle.moved(5, 5, 0), 0);
+    ASSERT_TRUE(throttle.due(0));
+    const unsigned long long ticket = throttle.sent(0);
+    EXPECT_TRUE(throttle.isInFlight());
+    EXPECT_FALSE(throttle.isOwed());
+    EXPECT_FALSE(throttle.due(500)) << "nothing is owed";
+
+    EXPECT_EQ(throttle.moved(5, 5, 10), -1) << "the position in flight is not asked for again";
+    EXPECT_EQ(throttle.moved(8, 5, 20), -1) << "the arrival schedules the next pick";
+    EXPECT_TRUE(throttle.isOwed());
+    EXPECT_FALSE(throttle.due(500)) << "not while one is in flight";
+    EXPECT_EQ(throttle.untilDue(500), -1);
+
+    EXPECT_FALSE(throttle.arrived(ticket, 30, 30));
+    EXPECT_FALSE(throttle.isInFlight());
+    EXPECT_FALSE(throttle.due(50)) << "twice the pick's cost has not passed";
+    EXPECT_TRUE(throttle.due(60));
+}
+
+TEST(SceneHoverThrottle, AResultForAPositionLeftIsStale)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    unsigned long long ticket = throttle.sent(0);
+    EXPECT_TRUE(throttle.arrived(ticket, 20, 20)) << "the pointer is still where it was picked";
+    EXPECT_FALSE(throttle.isOwed());
+    EXPECT_EQ(throttle.moved(5, 5, 100), -1) << "a current result counts as picked";
+
+    throttle.moved(6, 5, 100);
+    ticket = throttle.sent(100);
+    throttle.moved(7, 5, 110);
+    EXPECT_FALSE(throttle.arrived(ticket, 120, 20)) << "the pointer moved on";
+
+    throttle.moved(7, 5, 200);
+    ticket = throttle.sent(200);
+    throttle.left();
+    EXPECT_FALSE(throttle.arrived(ticket, 220, 20)) << "the pointer left the view";
+    EXPECT_FALSE(throttle.isOwed()) << "nothing is owed for a pointer outside the view";
+}
+
+TEST(SceneHoverThrottle, InvalidatingOrSuspendingMakesTheInFlightPickStale)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    unsigned long long ticket = throttle.sent(0);
+    EXPECT_EQ(throttle.invalidate(10), -1) << "the arrival schedules the pick again";
+    EXPECT_FALSE(throttle.arrived(ticket, 20, 20)) << "the scene changed under the pick";
+    EXPECT_TRUE(throttle.isOwed());
+    EXPECT_TRUE(throttle.due(50));
+
+    ticket = throttle.sent(50);
+    throttle.suspend();
+    EXPECT_FALSE(throttle.arrived(ticket, 60, 10)) << "a press came while the pick ran";
+    EXPECT_FALSE(throttle.isOwed());
+    EXPECT_FALSE(throttle.due(500));
+    EXPECT_EQ(throttle.resume(5, 5, 500), 0) << "the release picks again where it is";
+}
+
+TEST(SceneHoverThrottle, AStaleResultLeavesThePickOwed)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    const unsigned long long ticket = throttle.sent(0);
+    throttle.moved(9, 9, 10);
+    EXPECT_FALSE(throttle.arrived(ticket, 200, 200));
+    EXPECT_TRUE(throttle.isOwed());
+    EXPECT_EQ(throttle.x(), 9);
+    EXPECT_EQ(throttle.interval(), 400) << "the cost still paces the next pick";
+    EXPECT_EQ(throttle.untilDue(300), 100);
+    EXPECT_FALSE(throttle.due(300));
+    EXPECT_TRUE(throttle.due(400)) << "the interval runs from when the pick started";
+
+    const unsigned long long next = throttle.sent(400);
+    EXPECT_NE(next, ticket);
+    EXPECT_TRUE(throttle.arrived(next, 410, 10));
+    EXPECT_FALSE(throttle.isOwed());
+}
+
+TEST(SceneHoverThrottle, ABusyResultInARowWaitsLongerEachTime)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    EXPECT_TRUE(throttle.isOwed()) << "the position is owed again";
+    EXPECT_FALSE(throttle.due(59));
+    EXPECT_TRUE(throttle.due(60));
+
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    EXPECT_FALSE(throttle.due(169));
+    EXPECT_EQ(throttle.retryDelay(70), 100);
+    throttle.moved(6, 6, 80);
+    EXPECT_FALSE(throttle.due(169)) << "a move waits out the back-off too";
+    EXPECT_TRUE(throttle.due(170));
+
+    throttle.sent(170);
+    EXPECT_EQ(throttle.arrivedBusy(180, 10), 200);
+    for (int i = 0; i < 8; ++i) {
+        throttle.sent(10000 * (i + 1));
+        EXPECT_LE(throttle.arrivedBusy(10000 * (i + 1) + 10, 10), 1000) << "the wait is capped";
+    }
+}
+
+TEST(SceneHoverThrottle, APickThatRunsEndsTheBusyStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    const unsigned long long third = throttle.sent(170);
+    EXPECT_TRUE(throttle.arrived(third, 180, 10));
+    EXPECT_FALSE(throttle.isOwed());
+
+    EXPECT_EQ(throttle.moved(9, 9, 180), 40) << "the interval alone paces the next pick";
+    throttle.sent(220);
+    EXPECT_EQ(throttle.arrivedBusy(230, 10), 50) << "a new streak starts at one interval";
+}
+
+TEST(SceneHoverThrottle, ABusyResultOwesNothingOnceThePointerLeft)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    throttle.left();
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), -1);
+    EXPECT_FALSE(throttle.isOwed());
+    EXPECT_FALSE(throttle.isInFlight());
+}
+
+TEST(SceneHoverThrottle, LeavingEndsTheBusyStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    throttle.sent(170);
+    EXPECT_EQ(throttle.arrivedBusy(180, 10), 200);
+    throttle.left();
+
+    EXPECT_EQ(throttle.moved(5, 5, 300), 0) << "coming back waits out no back-off";
+    EXPECT_TRUE(throttle.due(300));
+    throttle.sent(300);
+    EXPECT_EQ(throttle.arrivedBusy(310, 10), 50) << "a new streak starts at one interval";
+}
+
+TEST(SceneHoverThrottle, ABusyResultAfterLeavingStartsNoStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    throttle.left();
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), -1);
+
+    EXPECT_EQ(throttle.moved(5, 5, 200), 0);
+    throttle.sent(200);
+    EXPECT_EQ(throttle.arrivedBusy(210, 10), 50) << "the streak starts again at one interval";
+}
+
+TEST(SceneHoverThrottle, SuspendingEndsTheBusyStreak)
+{
+    SceneHoverThrottle throttle(50);
+
+    throttle.moved(5, 5, 0);
+    throttle.sent(0);
+    EXPECT_EQ(throttle.arrivedBusy(10, 10), 50);
+    throttle.sent(60);
+    EXPECT_EQ(throttle.arrivedBusy(70, 10), 100);
+    throttle.suspend();
+
+    EXPECT_EQ(throttle.resume(5, 5, 130), 0) << "the release picks at once, with no back-off";
+    EXPECT_TRUE(throttle.due(130));
+    throttle.sent(130);
+    EXPECT_EQ(throttle.arrivedBusy(140, 10), 50) << "a new streak starts at one interval";
+}

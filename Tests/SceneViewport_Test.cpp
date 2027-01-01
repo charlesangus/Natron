@@ -688,6 +688,51 @@ TEST_F(SceneViewportStorm, PicksThePrimDrawnAtAPixel)
         << "clearing the selection left the highlight: " << before << " -> " << back;
 }
 
+// A pick runs on the render thread after the pointer's view was taken on the main thread, so it
+// must pick what was under the pixel then, whatever the camera did since.
+TEST_F(SceneViewportStorm, APreparedPickKeepsTheViewItWasPreparedFor)
+{
+    if (_skip) {
+        return;
+    }
+    (void)render();
+    ScenePickRequest request;
+    ASSERT_TRUE(_renderer.preparePick(128, 128, kSize, kSize, &request));
+
+    // Far above the box, which leaves the frame.
+    SceneViewportRenderer::FreeCamera away = _renderer.getFreeCamera();
+    away.pivot[1] = 50.;
+    _renderer.setFreeCamera(away);
+    EXPECT_EQ(std::string(), _renderer.pick(128, 128, kSize, kSize)) << "the camera did not move off the box";
+
+    bool busy = false;
+    EXPECT_EQ(std::string("/World/Box"), _renderer.pickPrepared(request, &busy));
+    EXPECT_FALSE(busy);
+}
+
+TEST_F(SceneViewportStorm, APreparedComponentPickKeepsItsView)
+{
+    if (_skip) {
+        return;
+    }
+    (void)render();
+    const auto hitsBox = [](const std::vector<GeoViewerLayer::ComponentHit>& hits) {
+        return std::any_of(hits.begin(), hits.end(), [](const GeoViewerLayer::ComponentHit& hit) { return hit.primPath == "/World/Box"; });
+    };
+    ASSERT_TRUE(hitsBox(_renderer.pickComponents(eGeoComponentPrimitives, 128, 128, 128, 128, kSize, kSize, true))) << "no face of the box at the centre";
+    ScenePickRequest request;
+    ASSERT_TRUE(_renderer.preparePickComponents(eGeoComponentPrimitives, 128, 128, 128, 128, kSize, kSize, true, &request));
+
+    SceneViewportRenderer::FreeCamera away = _renderer.getFreeCamera();
+    away.pivot[1] = 50.;
+    _renderer.setFreeCamera(away);
+    EXPECT_FALSE(hitsBox(_renderer.pickComponents(eGeoComponentPrimitives, 128, 128, 128, 128, kSize, kSize, true))) << "the camera did not move off the box";
+
+    bool busy = false;
+    EXPECT_TRUE(hitsBox(_renderer.pickComponentsPrepared(request, &busy)));
+    EXPECT_FALSE(busy);
+}
+
 // The projection's material is translucent, drawn in Storm's blended pass, which writes no prim
 // ids; the pick runs its own id pass over every material tag, which applies no alpha threshold
 // to translucent materials, and the projection discards the fragments where it is transparent,

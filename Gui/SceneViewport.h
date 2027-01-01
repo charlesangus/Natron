@@ -151,6 +151,33 @@ struct SceneOverlayPenEvent {
 };
 
 /**
+ * @brief A pick of the scene viewer as it was asked for: the pixel or rectangle, and a snapshot of
+ * what the pick reads of the view at that moment (the camera's frustum, the render settings, the
+ * guides and the camera looked through). SceneViewportRenderer::preparePick() and
+ * preparePickComponents() take it on the thread that owns the view, so that pickPrepared() and
+ * pickComponentsPrepared() can run later on the thread that owns the engine and still pick what
+ * was under the pointer then, whatever the view became meanwhile. Copies share the snapshot.
+ **/
+struct ScenePickRequest {
+    // The pixel picked, or the first corner of the rectangle a component pick covers, counted
+    // from the top left of a width x height view.
+    int x = 0;
+    int y = 0;
+    // The rectangle's other corner.
+    int x1 = 0;
+    int y1 = 0;
+    int width = 0;
+    int height = 0;
+    GeoComponentEnum componentType = eGeoComponentObjects;
+    // Whether a component pick takes only the component nearest the rectangle's centre.
+    bool nearest = true;
+
+    struct View;
+    // Null when there is nothing to pick, as for an empty view.
+    std::shared_ptr<const View> view;
+};
+
+/**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
  * context current when its methods run, with a ground grid and an op's transform handles over it,
  * and picks prims at pixels.
@@ -178,6 +205,8 @@ struct SceneOverlayPenEvent {
  * from any. renderBackgroundFrame() runs in the GL context of render(), with no thread waiting for
  * it; it reads only what prepareBackgroundFrame() copied. Everything else is for one thread at a
  * time, normally the main thread; render() and pick() may run on another while that thread waits.
+ * pickPrepared() and pickComponentsPrepared() read only their request and what render() owns, so
+ * they may run on render()'s thread with no thread waiting.
  **/
 class SceneViewportRenderer {
 public:
@@ -1521,6 +1550,21 @@ public:
     std::string pick(int x, int y, int width, int height, bool* busy = nullptr);
 
     /**
+     * @brief Takes what pick() reads of the view into @p request, for pickPrepared() to pick the
+     * pixel (x, y) of a width x height view later, on any thread. For the thread that owns the
+     * view. Never waits for the viewer lock: false, with nothing to pick, while an edit or a frame
+     * holds it, whose own signal tells the viewport when to try again.
+     **/
+    bool preparePick(int x, int y, int width, int height, ScenePickRequest* request);
+
+    /**
+     * @brief pick() of the view @p request was prepared with. Reads nothing the thread owning the
+     * view writes, so it may run on the thread render() runs on while that one carries on. Needs
+     * the context of render() current.
+     **/
+    std::string pickPrepared(const ScenePickRequest& request, bool* busy = nullptr);
+
+    /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of
      * render() current.
@@ -1536,6 +1580,16 @@ public:
      **/
     std::vector<GeoViewerLayer::ComponentHit> pickComponents(GeoComponentEnum type, int x0, int y0, int x1, int y1, int width, int height,
                                                              bool nearest, bool* busy = nullptr);
+
+    /**
+     * @brief Takes what pickComponents() reads of the view into @p request, as preparePick() does,
+     * for pickComponentsPrepared() to run later on any thread.
+     **/
+    bool preparePickComponents(GeoComponentEnum type, int x0, int y0, int x1, int y1, int width, int height, bool nearest,
+                               ScenePickRequest* request);
+
+    // pickComponents() of the view @p request was prepared with, as pickPrepared() is of pick().
+    std::vector<GeoViewerLayer::ComponentHit> pickComponentsPrepared(const ScenePickRequest& request, bool* busy = nullptr);
 
     /**
      * @brief While @p active, highlights the edges and faces given by prim path and index, as
@@ -2304,6 +2358,19 @@ public:
      **/
     void setPickOverrideForTests(const std::function<QString(const QPoint&)>& prim,
                                  const std::function<GeoComponentSelection(const QPoint&)>& components);
+
+    /**
+     * @brief Takes the job a hover pick would post to the render thread, for tests of a view that
+     * is never shown: the job picks with the prim or components override, and posts its result
+     * back to the view whenever the test runs it. A null function restores the render thread.
+     **/
+    void setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner);
+
+    /**
+     * @brief Called each time startBackgroundFrame() finds nothing holding the render thread, for
+     * tests of a view that has none: there a frame could start. A null function stops the calls.
+     **/
+    void setFrameStartProbeForTests(const std::function<void()>& probe);
 
     /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
@@ -3217,6 +3284,42 @@ private:
     // Schedules the next hover pick in delayMs, none for a negative delay.
     void scheduleHover(int delayMs);
 
+    /**
+     * @brief Posts the hover pick at @p pos to the render thread, which hands its result to
+     * onHoverPicked(). False when it picks on this thread instead, or, with @p busy set, when the
+     * render thread can't take it now.
+     **/
+    bool postHoverPick(const QPoint& pos, bool* busy);
+
+    /**
+     * @brief postHoverPick() for a component pick of the faces or edges at @p pos: the render
+     * thread runs its engine passes, and the main thread maps their hits once they are back.
+     * Points are picked on this thread, as is everything with no render thread.
+     **/
+    bool postComponentHoverPick(const QPoint& pos, bool* busy);
+
+    /**
+     * @brief Sends @p pick to the render thread, or the test runner, as the one hover pick in
+     * flight. It returns what shows its result, which runs on this thread if the result is still
+     * current when it comes back.
+     **/
+    void sendHoverPick(const std::function<std::function<void()>(bool*)>& pick);
+
+    // The hover pick sent with ticket came back from the render thread, having run for costMs.
+    void onHoverPicked(const std::function<void()>& show, bool busy, unsigned long long ticket, int costMs);
+
+    void showHover(const SceneHoverShape& shape, const std::string& prim, const QString& text);
+
+    // Whether a hover pick in flight defers a pick asked for now, which then comes back busy.
+    bool hoverPickDefers(bool* busy) const;
+
+    /**
+     * @brief Whether a hover pick has to wait before it is posted: pickMustWait(), or a finished
+     * frame not yet shown, whose paint the pick would hold. Waiting, it is owed a turn before the
+     * next frame starts.
+     **/
+    bool hoverPickMustWait();
+
     // Writes the change of the op handle drag under way to its node, as one undo step.
     bool commitOpHandleDrag(const SceneTransform::Change& drag);
 
@@ -3534,6 +3637,11 @@ private:
 
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);
+
+    // Main thread: SceneViewportRenderer::pickComponents() of a width x height view, prepared here
+    // and run where the engine's context lives.
+    std::vector<GeoViewerLayer::ComponentHit> pickComponentsOnEngine(GeoComponentEnum type, int x0, int y0, int x1, int y1, int width, int height,
+                                                                     bool nearest, bool* busy);
 
     // Clears the framebuffer to the background if it has no scene, and has the overlays show the
     // composing status alone.

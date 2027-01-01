@@ -885,6 +885,15 @@ public:
         return _seen;
     }
 
+    // Cycles takes a higher sample count without a reset and samples on past the cap the restart
+    // set, which is then no sign of the render of before.
+    void raiseCap(int cap)
+    {
+        if ((_capAtRestart > 0) && (cap > _capAtRestart)) {
+            _capAtRestart = cap;
+        }
+    }
+
     bool seen() const
     {
         return _seen;
@@ -7305,6 +7314,8 @@ struct ProgressiveRender::Implementation {
     // Bumped by each edit; a pass begun under another is not published.
     std::uint64_t generation = 0;
     bool pending = false;
+    // Every edit pending raised the cap and did nothing else.
+    bool pendingCapRaise = false;
     Clock::time_point firstPending;
     Clock::time_point lastPending;
     Status status;
@@ -7433,6 +7444,7 @@ struct ProgressiveRender::Implementation {
     // Under mutex.
     void edited()
     {
+        pendingCapRaise = false;
         ++generation;
         const Clock::time_point now = Clock::now();
         if (!pending) {
@@ -7995,6 +8007,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     std::unique_ptr<MoonRayAovs::LogCapture> log;
 
     while (!quit) {
+        bool capRaised = false;
         if (parkPoint(lock)) {
             done = false;
             continue;
@@ -8250,6 +8263,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 }
                 continue;
             }
+            const int capNow = (maxSamples > 0) ? maxSamples : defaultMaxSamples;
+            capRaised = !needRestart && pendingCapRaise && engine && engineRendered && CyclesAovs::isCycles(engineRenderer) && !samplesKey.IsEmpty() && (appliedCap > 0) && (capNow > appliedCap);
+            pendingCapRaise = false;
             pending = false;
             needRestart = true;
             mismatchRemade = false;
@@ -8259,10 +8275,18 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             done = false;
             ++status.restarts;
             status.converged = false;
-            restartTime = Clock::now();
-            stallSince = restartTime;
-            firstPass = true;
-            restartWatch.restart(engineFresh || !RestartWatch::watches(engineRenderer));
+            if (capRaised) {
+                // Cycles samples on to a raised cap without a reset, so none will show for the watch: it
+                // goes on with the restart before, which a new one here would wait out kRestartUnseen for
+                // and then make the engine again, showing no frame meanwhile.
+                restartWatch.raiseCap((maxSamples > 0) ? maxSamples : defaultMaxSamples);
+                stallSince = Clock::now();
+            } else {
+                restartTime = Clock::now();
+                stallSince = restartTime;
+                firstPass = true;
+                restartWatch.restart(engineFresh || !RestartWatch::watches(engineRenderer));
+            }
             engineFresh = false;
         }
         if (done) {
@@ -8851,9 +8875,13 @@ ProgressiveRender::setMaxSamples(int samples)
     if (samples == _imp->maxSamples) {
         return;
     }
+    const int capBefore = (_imp->maxSamples > 0) ? _imp->maxSamples : _imp->defaultMaxSamples;
+    const bool onlyRaises = !_imp->pending || _imp->pendingCapRaise;
     _imp->maxSamples = samples;
     ++_imp->sceneEdits;
     _imp->edited();
+    const int capAfter = (samples > 0) ? samples : _imp->defaultMaxSamples;
+    _imp->pendingCapRaise = onlyRaises && (capBefore > 0) && (capAfter > capBefore);
 }
 
 void

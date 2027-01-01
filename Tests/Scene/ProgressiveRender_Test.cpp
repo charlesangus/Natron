@@ -1475,6 +1475,34 @@ TEST_F(ProgressiveRenderTest, CoalescesEditsIntoOneRestart)
     EXPECT_EQ(kSamples * 2, after.back()->samples);
 }
 
+// A raised cap renders on from the samples Cycles has, in the same engine: no reset to wait out, and no
+// frame of fewer samples on the way.
+TEST_F(ProgressiveRenderTest, ARaisedCapContinuesTheSamples)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(start());
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(0, &frames));
+    ASSERT_FALSE(frames.empty());
+    ASSERT_EQ(kSamples, frames.back()->samples);
+    const ProgressiveRender::Status before = _render->getStatus();
+
+    const std::size_t mark = publishedCount();
+    _render->setMaxSamples(kSamples * 2);
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> after;
+    ASSERT_TRUE(collectUntilDone(mark, &after));
+    ASSERT_FALSE(after.empty());
+    for (const std::shared_ptr<const ProgressiveRender::Frame>& frame : after) {
+        EXPECT_GE(frame->samples, kSamples) << "frame " << frame->serial;
+    }
+    EXPECT_EQ(kSamples * 2, after.back()->samples);
+    const ProgressiveRender::Status end = _render->getStatus();
+    EXPECT_EQ(before.engines, end.engines);
+    EXPECT_EQ(before.unseenRemakes, end.unseenRemakes);
+}
+
 // Stopping pauses the delegate where it is; resuming continues from its samples, without a
 // restart.
 TEST_F(ProgressiveRenderTest, StopKeepsTheSamplesAndResumeContinues)

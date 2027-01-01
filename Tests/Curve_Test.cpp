@@ -789,21 +789,35 @@ TEST(CurveTest, CubicPerTimeCopyMatchesAFullClone)
     Curve copy;
     copy.clone(source);
 
-    KeyFrame firstBefore;
-    ASSERT_TRUE(source.getKeyFrameWithIndex(1, &firstBefore));
-    const double lastTime = 1. + 2.5 * (count - 1);
-    source.addKeyFrame(KeyFrame(lastTime, 9., 0., 0., eKeyframeTypeCubic));
-    KeyFrame firstAfter;
-    ASSERT_TRUE(source.getKeyFrameWithIndex(1, &firstAfter));
-    // Otherwise the copy below would match without reaching the far end of the run.
-    ASSERT_NE(firstBefore.getRightDerivative(), firstAfter.getRightDerivative());
-
-    copy.copyKeyFrameFrom(source, lastTime);
-    expectSameCurve(source, copy, "after replacing the last keyframe");
-
+    // A cubic slope reads the keyframes before it but at most two after it, so only an edit
+    // near the head of the run reaches the far end.
+    const int nearIndex = 4;
+    KeyFrame nearBefore, lastBefore;
+    ASSERT_TRUE(source.getKeyFrameWithIndex(nearIndex, &nearBefore));
+    ASSERT_TRUE(source.getKeyFrameWithIndex(count - 1, &lastBefore));
     source.addKeyFrame(KeyFrame(1., -4., 0., 0., eKeyframeTypeCubic));
+    KeyFrame nearAfter, lastAfter;
+    ASSERT_TRUE(source.getKeyFrameWithIndex(nearIndex, &nearAfter));
+    ASSERT_TRUE(source.getKeyFrameWithIndex(count - 1, &lastAfter));
+    // Otherwise the copy below would match without reaching past the keyframes beside the edit.
+    ASSERT_GT(std::abs(nearBefore.getRightDerivative() - nearAfter.getRightDerivative()), 1e-6);
+    ASSERT_NE(lastBefore.getLeftDerivative(), lastAfter.getLeftDerivative());
+
     copy.copyKeyFrameFrom(source, 1.);
     expectSameCurve(source, copy, "after replacing the first keyframe");
+    for (int i = 0; i < count; ++i) {
+        KeyFrame e;
+        KeyFrame a;
+        ASSERT_TRUE(source.getKeyFrameWithIndex(i, &e));
+        ASSERT_TRUE(copy.getKeyFrameWithIndex(i, &a));
+        EXPECT_EQ(e.getLeftDerivative(), a.getLeftDerivative()) << "key at " << e.getTime();
+        EXPECT_EQ(e.getRightDerivative(), a.getRightDerivative()) << "key at " << e.getTime();
+    }
+
+    const double lastTime = 1. + 2.5 * (count - 1);
+    source.addKeyFrame(KeyFrame(lastTime, 9., 0., 0., eKeyframeTypeCubic));
+    copy.copyKeyFrameFrom(source, lastTime);
+    expectSameCurve(source, copy, "after replacing the last keyframe");
 
     source.addKeyFrame(KeyFrame(51., 2., 0., 0., eKeyframeTypeCubic));
     copy.copyKeyFrameFrom(source, 51.);

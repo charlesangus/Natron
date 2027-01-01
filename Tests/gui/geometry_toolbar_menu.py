@@ -28,15 +28,17 @@ PROP_GROUPING = "natronGrouping"
 PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 
 GEOMETRY_IDS = [
-    "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribNoise", "GeoAttribPaint", "GeoAttribPromote",
-    "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean",
+    "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribFromMap", "GeoAttribNoise", "GeoAttribPaint", "GeoAttribPromote",
+    "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean", "GeoCluster",
     "GeoConnectivity", "GeoConvert", "GeoCopyToPoints", "GeoCurve", "GeoDelete", "GeoDisplace",
-    "GeoDivide", "GeoEdit", "GeoFile", "GeoFileCache", "GeoFuse", "GeoGroup", "GeoImportOBJ",
-    "GeoKernelGraph", "GeoLattice", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
-    "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
+    "GeoDivide", "GeoEdit", "GeoFile", "GeoFileCache", "GeoFrustumCull", "GeoFuse", "GeoGroup", "GeoImportOBJ",
+    "GeoKernelGraph", "GeoLattice", "GeoMaskBuilder", "GeoMaskByCurve", "GeoMaskByFeature",
+    "GeoMaskByGeometry", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
+    "GeoPin", "GeoPointDeform", "GeoPointTransform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
+    "GeoPrototypes", "GeoPrune",
     "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",
     "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTexturePaint", "GeoToUSD", "GeoTrail",
-    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVLayout", "GeoUVProject", "GeoKernel",
+    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVEdit", "GeoUVLayout", "GeoUVProject", "GeoKernel",
     "USDToGeo",
 ]
 

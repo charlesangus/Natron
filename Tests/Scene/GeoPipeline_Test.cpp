@@ -676,7 +676,7 @@ TEST_F(GeoPipelineTest, ScatteredPackedCopiesExportAsOnePointInstancer)
     const NodePtr scatter = after(surface, PLUGINID_NATRON_GEOSCATTER);
     const NodePtr copy = make(PLUGINID_NATRON_GEOCOPYTOPOINTS);
     ASSERT_TRUE(surface && card && scatter && copy);
-    setInt(scatter, kGeoScatterParamCount, count);
+    setInt(scatter, kGeoScatterParamTotalCount, count);
     setBool(copy, kGeoCopyToPointsParamPackAndInstance, true);
     wire(card, copy, 0);
     wire(scatter, copy, 1);
@@ -826,8 +826,8 @@ TEST_F(GeoPipelineTest, GeoUVProjectWritesPointUVsOnScatteredPointsForGeoDisplac
     const NodePtr constant = make(PLUGINID_NATRON_CONSTANT);
     ASSERT_TRUE(displace != nullptr);
     ASSERT_TRUE(constant != nullptr);
-    setInt(scatter, kGeoScatterParamCount, 50);
-    setBool(scatter, kGeoScatterParamTransferN, true);
+    setInt(scatter, kGeoScatterParamTotalCount, 50);
+    setString(scatter, kGeoScatterParamVertexAttributes, "N");
     setChoice(project, kGeoUVProjectParamAttributeClass, "point");
     wire(constant, displace, 1);
 

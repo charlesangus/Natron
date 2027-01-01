@@ -247,6 +247,12 @@ qt_add_resources(NatronEngine KernelCatalogue
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/Kernel/KernelCatalogue.json"
 )
+# GeoMaskBuilder's bundled noise presets, read as :/GeoMask/GeoMaskBuilderPresets.json.
+qt_add_resources(NatronEngine GeoMaskBuilderPresets
+    PREFIX "/GeoMask"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/GeoMaskBuilderPresets.json"
+)
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
@@ -293,12 +299,18 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoLattice.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPointDeform.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribBlur.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribFromMap.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribRandomize.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskBuilder.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskByCurve.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskByFeature.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMaskByGeometry.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoMeasure.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoConnectivity.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSort.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoConvert.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCurve.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoFrustumCull.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTrail.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyBevel.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyReduce.md
@@ -313,6 +325,11 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSmooth.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoScatter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCluster.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPointTransform.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrototypes.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrune.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBuoyancy.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroDiffuse.md
@@ -332,6 +349,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/VolumeRasterizeAttributes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDFrustumCull.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md

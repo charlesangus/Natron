@@ -1016,7 +1016,7 @@ command, no Docker; each size is one Natron launch per AppImage under a private 
 
 Sizes (`--sizes`, default `box,1m,5m,scatter`): `box` drags GeoTransform translate on a cube; `<N>m`
 (`1m`, `5m`, `2.5m`) the same on a GeoPrimitive grid of about N million points; `scatter` drags
-GeoScatter count. `--reps` drags per launch (2), `--steps` knob changes per drag (10), `--rounds`
+GeoScatter Total Count. `--reps` drags per launch (2), `--steps` knob changes per drag (10), `--rounds`
 repeats of the whole sequence (1), `--budget-min` (30) after which a launch is skipped. The estimated
 runtime is printed first (about 27 min for the defaults on the N100); builds alternate which goes first
 from size to size.

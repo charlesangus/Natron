@@ -89,9 +89,11 @@ set(Tests_SOURCES
     FrameGraphBuild_Test.cpp
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
+    FrustumCullTest_Test.cpp
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
     GeoAttribDelete_Test.cpp
+    GeoAttribFromMap_Test.cpp
     GeoAttribPromote_Test.cpp
     GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
@@ -102,6 +104,7 @@ set(Tests_SOURCES
     GeoBezier_Test.cpp
     GeoBench_Test.cpp
     GeoClean_Test.cpp
+    GeoCluster_Test.cpp
     GeoBoolean_Test.cpp
     GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
@@ -118,6 +121,7 @@ set(Tests_SOURCES
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
     GeoEdit_Test.cpp
+    GeoFrustumCull_Test.cpp
     GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
@@ -126,6 +130,12 @@ set(Tests_SOURCES
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMaskBuilder_Test.cpp
+    GeoMaskByCurve_Test.cpp
+    GeoMaskByFeature_Test.cpp
+    GeoMaskByGeometry_Test.cpp
+    GeoMaskCommon_Test.cpp
+    GeoMaskNoise_Test.cpp
     GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
     GeoMeshArrangement_Test.cpp
@@ -138,7 +148,10 @@ set(Tests_SOURCES
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp
     GeoPolyExtrude_Test.cpp
+    GeoPointTransform_Test.cpp
     GeoPrimitive_Test.cpp
+    GeoPrototypes_Test.cpp
+    GeoPrune_Test.cpp
     GeoPython_Test.cpp
     GeoRay_Test.cpp
     GeoRender_Test.cpp
@@ -154,6 +167,7 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUniformNoise_Test.cpp
     GeoUVEditOps_Test.cpp
     GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp

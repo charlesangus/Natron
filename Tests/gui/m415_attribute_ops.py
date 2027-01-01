@@ -61,8 +61,9 @@ try:
     link(measure, 0, sphere)
 
     scatter = make("GeoScatter")
-    scatter.getParam("generateBy").setValue(0)
-    scatter.getParam("count").setValue(SCATTER_COUNT)
+    scatter.getParam("generate").setValue(0)
+    scatter.getParam("relaxPoints").setValue(False)
+    scatter.getParam("totalCount").setValue(SCATTER_COUNT)
     link(scatter, 0, sphere)
 
     transfer = make("GeoAttribTransfer")

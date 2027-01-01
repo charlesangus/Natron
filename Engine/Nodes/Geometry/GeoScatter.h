@@ -28,11 +28,14 @@
 
 #include "Global/Macros.h"
 
-#include <atomic>
-#include <mutex>
+#include <array>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoImageSampler.h"
+#include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -40,143 +43,167 @@
 #define PLUGINID_NATRON_GEOSCATTER "GeoScatter"
 
 #define kGeoScatterParamGroup "group"
-#define kGeoScatterParamGenerateBy "generateBy"
-#define kGeoScatterParamCount "count"
-#define kGeoScatterParamDensity "density"
-#define kGeoScatterParamSeed "seed"
-#define kGeoScatterParamPscale "pscale"
+#define kGeoScatterParamGenerate "generate"
+#define kGeoScatterParamForceTotalCount "forceTotalCount"
+#define kGeoScatterParamTotalCount "totalCount"
+#define kGeoScatterParamDensityScale "densityScale"
+#define kGeoScatterParamUseDensityAttribute "useDensityAttribute"
+#define kGeoScatterParamDensityAttribute "densityAttribute"
+#define kGeoScatterParamOverridePrimArea "overridePrimArea"
+#define kGeoScatterParamPrimArea "primArea"
+#define kGeoScatterParamDensityTextureChannel "densityTextureChannel"
+#define kGeoScatterParamUVAttribute "UVAttribute"
+#define kGeoScatterParamCountPerPrimAttribute "countPerPrimAttribute"
+#define kGeoScatterParamUseMaxPointLimit "useMaxPointLimit"
+#define kGeoScatterParamMaxPointLimit "maxPointLimit"
+#define kGeoScatterParamGlobalSeed "globalSeed"
+#define kGeoScatterParamUsePrimitiveSeedAttribute "usePrimitiveSeedAttribute"
+#define kGeoScatterParamPrimitiveSeedAttribute "primitiveSeedAttribute"
+#define kGeoScatterParamRandomizePointOrder "randomizePointOrder"
+#define kGeoScatterParamPlaneTranslate "planeTranslate"
+#define kGeoScatterParamPlaneRotate "planeRotate"
+#define kGeoScatterParamPlaneScale "planeScale"
+#define kGeoScatterParamShowProjectionPlane "showProjectionPlane"
 #define kGeoScatterParamRelaxPoints "relaxPoints"
 #define kGeoScatterParamRelaxIterations "relaxIterations"
-#define kGeoScatterParamTransferN "transferN"
-#define kGeoScatterParamTransferUV "transferUV"
-#define kGeoScatterParamTransferCd "transferCd"
-#define kGeoScatterParamOutputSourcePrim "outputSourcePrim"
-#define kGeoScatterParamOutputSourcePrimUV "outputSourcePrimUV"
+#define kGeoScatterParamUseGeometricNormals "useGeometricNormals"
+#define kGeoScatterParamScaleRadiiBy "scaleRadiiBy"
+#define kGeoScatterParamUseMaxRelaxRadius "useMaxRelaxRadius"
+#define kGeoScatterParamMaxRelaxRadius "maxRelaxRadius"
+#define kGeoScatterParamUsePrimNumAttribute "usePrimNumAttribute"
+#define kGeoScatterParamPrimNumAttribute "primNumAttribute"
+#define kGeoScatterParamUsePrimUVWAttribute "usePrimUVWAttribute"
+#define kGeoScatterParamPrimUVWAttribute "primUVWAttribute"
+#define kGeoScatterParamUseOutputDensityAttribute "useOutputDensityAttribute"
+#define kGeoScatterParamOutputDensityAttribute "outputDensityAttribute"
+#define kGeoScatterParamUseOutputRadiusAttribute "useOutputRadiusAttribute"
+#define kGeoScatterParamOutputRadiusAttribute "outputRadiusAttribute"
+#define kGeoScatterParamUseOutputIDAttribute "useOutputIDAttribute"
+#define kGeoScatterParamOutputIDAttribute "outputIDAttribute"
+#define kGeoScatterParamOutputRadiusAndDensityInTextureSpace "outputRadiusAndDensityInTextureSpace"
+#define kGeoScatterParamPointAttributes "pointAttributes"
+#define kGeoScatterParamVertexAttributes "vertexAttributes"
+#define kGeoScatterParamPrimitiveAttributes "primitiveAttributes"
+#define kGeoScatterParamDetailAttributes "detailAttributes"
+#define kGeoScatterParamDetailAsDetail "detailAsDetail"
 
 NATRON_NAMESPACE_ENTER
 
 enum GeoScatterGenerateEnum {
-    eGeoScatterGenerateByCount = 0,
-    eGeoScatterGenerateByDensity,
+    eGeoScatterGenerateByDensity = 0,
+    eGeoScatterGenerateCountPerPrimitive,
+    eGeoScatterGenerateInTextureSpace,
+    eGeoScatterGenerateOnProjectionPlane,
+};
+
+enum GeoScatterTextureChannelEnum {
+    eGeoScatterTextureChannelLuminance = 0,
+    eGeoScatterTextureChannelRed,
+    eGeoScatterTextureChannelGreen,
+    eGeoScatterTextureChannelBlue,
+    eGeoScatterTextureChannelAlpha,
 };
 
 struct GeoScatterParams {
     std::string group;
-    GeoScatterGenerateEnum generateBy = eGeoScatterGenerateByCount;
-    int count = 1000;
-    double density = 10.;
-    int seed = 0;
-    // Written to every point as pscale, so the points draw as small as the geometry they sit on.
-    double pscale = 0.01;
-    bool relaxPoints = false;
+    GeoScatterGenerateEnum generate = eGeoScatterGenerateByDensity;
+    bool forceTotalCount = true;
+    int totalCount = 5000;
+    double densityScale = 10.;
+    bool useDensityAttribute = false;
+    std::string densityAttribute = "density";
+    bool overridePrimArea = false;
+    // A number, or the name of a numeric primitive attribute.
+    std::string primArea = "1";
+    std::string uvAttribute = "uv";
+    // A whole number, or the name of a numeric primitive attribute.
+    std::string countPerPrimAttribute = "10";
+    bool useMaxPointLimit = true;
+    int maxPointLimit = 1000000;
+    int globalSeed = 0;
+    bool usePrimitiveSeedAttribute = false;
+    std::string primitiveSeedAttribute = "primseed";
+    bool randomizePointOrder = true;
+    std::array<double, 3> planeTranslate { 0., 0., 0. };
+    std::array<double, 3> planeRotate { 0., 0., 0. };
+    std::array<double, 3> planeScale { 10., 10., 10. };
+    bool relaxPoints = true;
     int relaxIterations = 10;
-    bool transferN = false;
-    bool transferUV = false;
-    bool transferCd = false;
-    bool outputSourcePrim = false;
-    bool outputSourcePrimUV = false;
+    bool useGeometricNormals = true;
+    double scaleRadiiBy = 1.;
+    bool useMaxRelaxRadius = false;
+    double maxRelaxRadius = 10.;
+    bool usePrimNumAttribute = false;
+    std::string primNumAttribute = "sourceprim";
+    bool usePrimUVWAttribute = false;
+    std::string primUVWAttribute = "sourceprimuv";
+    bool useOutputDensityAttribute = false;
+    std::string outputDensityAttribute = "density";
+    bool useOutputRadiusAttribute = false;
+    std::string outputRadiusAttribute = "pscale";
+    bool useOutputIDAttribute = false;
+    std::string outputIDAttribute = "id";
+    bool outputRadiusAndDensityInTextureSpace = false;
+    std::string pointAttributes;
+    std::string vertexAttributes;
+    std::string primitiveAttributes;
+    std::string detailAttributes;
+    std::string detailAsDetail;
 
     bool operator==(const GeoScatterParams&) const = default;
 };
 
 /**
- * @brief Appends to @p output points scattered over @p input's polygons, area-weighted, with no
- * primitives. The count is exact. Polygons are split into fans of triangles; a point records
- * (when asked) sourceprim, the index of its polygon, and sourceprimuv, its parametric uv as
- * Houdini gives it: on a triangle the barycentric weights of corners 1 and 2, on a quad the
- * bilinear (u, v) with corner 0 at (0, 0), 1 at (1, 0), 2 at (1, 1) and 3 at (0, 1). On larger
- * polygons it holds the barycentric weights of the fan triangle's second and third corners,
- * with the triangle's place in the fan as the third component. No string attribute is copied,
- * so the points never take the surface's path. Relaxing spreads points apart but keeps each on its own triangle. Fails,
- * with *errorMessage set, for a group name that names no primitive group.
+ * @brief The plane-to-world matrix of the On Projection Plane mode: Plane Scale, then Plane
+ * Rotate (degrees, XYZ), then Plane Translate. One tile is the plane's unit square in X and Z,
+ * centred on its origin, and points drop along the plane's -Y.
+ **/
+GeoMatrix4 geoScatterPlaneMatrix(const GeoScatterParams& params);
+
+/**
+ * @brief Appends to @p output points scattered over the polygons and curves (polylines and
+ * Bezier curves) of @p input that params.group selects, by area on polygons and by length on
+ * curves, with no primitives. @p densityTexture, when not null and valid, holds one channel that
+ * scales the density through params.uvAttribute. The prim uvw output is, on a triangle, the
+ * weights of corners 1 and 2; on a quad the bilinear (u, v) with corner 0 at (0, 0), 1 at (1, 0),
+ * 2 at (1, 1) and 3 at (0, 1); on a larger polygon the weights of the second and third corners of
+ * the fan triangle, with the triangle's place in the fan as the third component; on a curve its
+ * parameter from 0 to 1, each segment or Bezier span taking an equal share. In the On Projection
+ * Plane mode the id output is 64-bit, packing the tile and the point's number within it, so a
+ * point keeps its id when the surface changes. Fails, with *errorMessage set, for a group that
+ * names nothing, a missing attribute a parameter names, a Plane Scale component of 0, a tile
+ * asking for more points or a surface reaching more tiles than the 64-bit id holds, or when
+ * @p aborted, polled during the work, turns true. Sets *warning, when given, when Max Point
+ * Limit cut the count, and clears it otherwise.
  **/
 bool scatterGeometry(const GeoDetail& input,
                      const GeoScatterParams& params,
+                     const GeoImageSampler* densityTexture,
                      GeoDetailBuilder& output,
-                     std::string* errorMessage);
+                     std::string* errorMessage,
+                     std::string* warning = nullptr,
+                     const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
- * @brief scatterGeometry() without the pscale attribute: the same points, positions, transfers
- * and source outputs, for the same parameters whatever params.pscale holds. scatterGeometry() is
- * this followed by writeScatterPscale().
- **/
-bool scatterSamples(const GeoDetail& input,
-                    const GeoScatterParams& params,
-                    GeoDetailBuilder& output,
-                    std::string* errorMessage);
-
-/**
- * @brief Adds the float32 point attribute pscale to @p output, or replaces it, with @p pscale on
- * every live point. Does nothing when @p output has no points, as a scatter of no points carries
- * no pscale.
- **/
-void writeScatterPscale(GeoDetailBuilder& output,
-                        double pscale);
-
-/**
- * @brief GeoScatter's last scatterSamples() result, so a change of Pscale alone writes one
- * column over the cached points instead of scattering again. One entry, keyed on the input
- * detail's contentHash() and every parameter but pscale. Thread-safe: two renders may look up
- * and store at once, and the later store wins.
- **/
-class GeoScatterSampleCache {
-public:
-    GeoScatterSampleCache() = default;
-
-    GeoScatterSampleCache(const GeoScatterSampleCache&) = delete;
-    GeoScatterSampleCache& operator=(const GeoScatterSampleCache&) = delete;
-
-    /** @brief The stored samples when the key matches, else nullptr. Counts a hit or a miss. */
-    GeoDetailConstPtr find(U64 inputHash,
-                           const GeoScatterParams& params) const;
-
-    /** @brief Replaces the entry. */
-    void store(U64 inputHash,
-               const GeoScatterParams& params,
-               GeoDetailConstPtr samples);
-
-    void clear();
-
-    U64 hits() const
-    {
-        return _hits.load();
-    }
-
-    U64 misses() const
-    {
-        return _misses.load();
-    }
-
-private:
-    static GeoScatterParams keyParams(const GeoScatterParams& params);
-
-    mutable std::mutex _mutex;
-    U64 _inputHash = 0;
-    GeoScatterParams _params;
-    GeoDetailConstPtr _samples;
-    mutable std::atomic<U64> _hits { 0 };
-    mutable std::atomic<U64> _misses { 0 };
-};
-
-/**
- * @brief Scatters points over the polygons of its input.
+ * @brief Scatters points over the polygons and curves of its input.
  **/
 class GeoScatter
     : public NativeEffectBase {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Source", .kind = eDataKindGeometry },
+        InputSpec { .label = "Density Texture", .kind = eDataKindImage, .optional = true },
     };
 
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOSCATTER,
         .label = "GeoScatter",
-        .description = "Scatter points over the polygons of the input geometry, more where the surface is larger, "
-                       "as a given count or as a density per unit of area. The output is points only. They can "
-                       "carry the surface's normals (N), texture coordinates (uv) and colour (Cd), interpolated at "
-                       "each point, and which polygon each came from (sourceprim, sourceprimuv). They do not "
-                       "take the polygons' path, so written to USD they become a prim of their own. The same seed "
-                       "always gives the same points.",
+        .description = "Scatter points over the polygons and curves of the input geometry: by a density per unit of "
+                       "area or length, an exact count per primitive, in texture space, or dropped from a projection "
+                       "plane so they stay put when the surface changes. Density can come from an attribute and from "
+                       "the Density Texture input. Points are relaxed apart, can record where they came from, their "
+                       "density, radius and id, and can carry any of the input's attributes. The output is points "
+                       "only. The same seed always gives the same points.",
         .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -197,43 +224,81 @@ public:
 
     virtual ~GeoScatter();
 
-    const GeoScatterSampleCache& sampleCache() const
-    {
-        return _sampleCache;
-    }
+    /**
+     * @brief With Show Projection Plane on in the On Projection Plane mode, one handle on Plane
+     * Translate, Rotate and Scale, outlining the tile and a stroke along its down direction.
+     **/
+    virtual bool getGeoNodeHandles(double time,
+                                   std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
-    virtual void purgeCaches() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual StatusEnum getPreferredMetadataAt(double time,
+                                              ViewIdx view,
+                                              NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     GeoScatterParams readParams(double time,
                                 ViewSpec view) const;
+    bool fetchTexture(double time,
+                      ViewIdx view,
+                      GeoImageSampler* texture,
+                      std::string* errorMessage) const;
     void updateEnabled();
 
     GeoGroupKnobs _group;
-    KnobChoiceWPtr _generateBy;
-    KnobIntWPtr _count;
-    KnobDoubleWPtr _density;
-    KnobIntWPtr _seed;
-    KnobDoubleWPtr _pscale;
+    KnobChoiceWPtr _generate;
+    KnobBoolWPtr _forceTotalCount;
+    KnobIntWPtr _totalCount;
+    KnobDoubleWPtr _densityScale;
+    KnobBoolWPtr _useDensityAttribute;
+    KnobStringWPtr _densityAttribute;
+    KnobBoolWPtr _overridePrimArea;
+    KnobStringWPtr _primArea;
+    KnobChoiceWPtr _densityTextureChannel;
+    KnobStringWPtr _uvAttribute;
+    KnobStringWPtr _countPerPrimAttribute;
+    KnobBoolWPtr _useMaxPointLimit;
+    KnobIntWPtr _maxPointLimit;
+    KnobIntWPtr _globalSeed;
+    KnobBoolWPtr _usePrimitiveSeedAttribute;
+    KnobStringWPtr _primitiveSeedAttribute;
+    KnobBoolWPtr _randomizePointOrder;
+    KnobDoubleWPtr _planeTranslate;
+    KnobDoubleWPtr _planeRotate;
+    KnobDoubleWPtr _planeScale;
+    KnobBoolWPtr _showProjectionPlane;
     KnobBoolWPtr _relaxPoints;
     KnobIntWPtr _relaxIterations;
-    KnobBoolWPtr _transferN;
-    KnobBoolWPtr _transferUV;
-    KnobBoolWPtr _transferCd;
-    KnobBoolWPtr _outputSourcePrim;
-    KnobBoolWPtr _outputSourcePrimUV;
-    GeoScatterSampleCache _sampleCache;
+    KnobBoolWPtr _useGeometricNormals;
+    KnobDoubleWPtr _scaleRadiiBy;
+    KnobBoolWPtr _useMaxRelaxRadius;
+    KnobDoubleWPtr _maxRelaxRadius;
+    KnobBoolWPtr _usePrimNumAttribute;
+    KnobStringWPtr _primNumAttribute;
+    KnobBoolWPtr _usePrimUVWAttribute;
+    KnobStringWPtr _primUVWAttribute;
+    KnobBoolWPtr _useOutputDensityAttribute;
+    KnobStringWPtr _outputDensityAttribute;
+    KnobBoolWPtr _useOutputRadiusAttribute;
+    KnobStringWPtr _outputRadiusAttribute;
+    KnobBoolWPtr _useOutputIDAttribute;
+    KnobStringWPtr _outputIDAttribute;
+    KnobBoolWPtr _outputRadiusAndDensityInTextureSpace;
+    KnobStringWPtr _pointAttributes;
+    KnobStringWPtr _vertexAttributes;
+    KnobStringWPtr _primitiveAttributes;
+    KnobStringWPtr _detailAttributes;
+    KnobStringWPtr _detailAsDetail;
 };
 
 NATRON_NAMESPACE_EXIT

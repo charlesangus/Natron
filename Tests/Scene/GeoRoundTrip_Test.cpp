@@ -530,7 +530,7 @@ TEST_F(GeoRoundTripTest, ScatteredPointsGoUnderThePrefixAndLeaveTheirSourceMeshA
     build();
     const NodePtr scatter = make(PLUGINID_NATRON_GEOSCATTER);
     ASSERT_TRUE(scatter != nullptr);
-    KnobInt* count = dynamic_cast<KnobInt*>(scatter->getKnobByName(kGeoScatterParamCount).get());
+    KnobInt* count = dynamic_cast<KnobInt*>(scatter->getKnobByName(kGeoScatterParamTotalCount).get());
     ASSERT_TRUE(count != NULL);
     count->setValue(50);
     disconnectNodes(_toGeo, _toUSD, true);

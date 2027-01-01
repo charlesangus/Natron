@@ -382,8 +382,13 @@ def natron_side():
             source.getParam("type").setValue(cube)
         if size == "scatter":
             edited = make("GeoScatter", 0, 120)
-            edited.getParam("generateBy").setValue(0)
-            knob = edited.getParam("count")
+            # Builds before and after the GeoScatter knob rename are benched against each other.
+            mode = edited.getParam("generate") or edited.getParam("generateBy")
+            mode.setValue(0)
+            relax = edited.getParam("relaxPoints")
+            if relax is not None:
+                relax.setValue(False)
+            knob = edited.getParam("totalCount") or edited.getParam("count")
             knob.setValue(scatter_base)
 
             def apply(k):

@@ -132,7 +132,11 @@ def grid():
 def scatter(count):
     node = make("GeoScatter")
     connect(node, 0, grid())
-    param(node, "count").setValue(count)
+    # Builds before and after the GeoScatter knob rename are benched against each other.
+    (node.getParam("totalCount") or param(node, "count")).setValue(count)
+    relax = node.getParam("relaxPoints")
+    if relax is not None:
+        relax.setValue(False)
     return node
 
 

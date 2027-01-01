@@ -368,7 +368,8 @@ TracedLensKnobs::planningTable(const EffectInstance* effect,
 }
 
 bool
-TracedLensKnobs::focusReach(const KnobReader& reader,
+TracedLensKnobs::focusReach(const EffectInstance* effect,
+                            const KnobReader& reader,
                             const LensTrace::LensTableParams& table,
                             LensTrace::LensFocusReach* reach) const
 {
@@ -382,78 +383,29 @@ TracedLensKnobs::focusReach(const KnobReader& reader,
     if (catalogue.glasses().empty()) {
         return false;
     }
-
-    return LensTrace::LensTable::focusReach(design, catalogue, table, reach, &error);
-}
-
-namespace {
-
-// The Filmback Offset a build holds table's at when it puts the sensor inside design; false when it
-// does not.
-bool
-heldInsideOffsetMm(const Optics::Prescription& design,
-                   const Optics::GlassCatalogue& catalogue,
-                   const LensTrace::LensTableParams& table,
-                   double* heldMm)
-{
-    if (!(table.filmbackOffsetMm < 0.)) {
+    if (!LensTrace::LensTable::focusReach(design, catalogue, table, reach, &error)) {
         return false;
     }
-    LensTrace::LensSensorHold hold;
-    std::string error;
-    if (!LensTrace::LensTableCache::global().sensorHold(design, catalogue, table, &hold, &error) || !(table.filmbackOffsetMm < hold.insideBelowMm)
-        || std::isnan(hold.heldMm)) {
-        return false;
+    if (std::isnan(table.filmbackOffsetMm) || !(table.filmbackOffsetMm < 0.)) {
+        return true;
     }
-    *heldMm = hold.heldMm;
+    LensTrace::LensTableCache& cache = LensTrace::LensTableCache::global();
+    LensTrace::LensSensorLimit limit;
+    if (cache.knownSensorLimit(design, catalogue, table, &limit)) {
+        reach->sensorLimitMm = limit.limitMm;
+
+        return true;
+    }
+    // The limit is a trace of its own, which a user interface's thread must neither run nor wait on.
+    const bool userInterfaceThread = (QThread::currentThread() == qApp->thread()) && !appPTR->isBackground();
+    if (effect && effect->isRenderingTLS() && !userInterfaceThread) {
+        RenderCancellation cancel(effect);
+        if (cache.sensorLimit(design, catalogue, table, &limit, &error, [&cancel]() { return cancel.check(); })) {
+            reach->sensorLimitMm = limit.limitMm;
+        }
+    }
 
     return true;
-}
-
-} // anon namespace
-
-bool
-TracedLensKnobs::sensorHeldFocusMm(const KnobReader& reader,
-                                   const LensTrace::LensTableParams& table,
-                                   double* focusDistanceMm) const
-{
-    if (!(table.filmbackOffsetMm < 0.)) {
-        return false;
-    }
-    Optics::Prescription design;
-    std::string error;
-    if (!_lensKnobs.resolve(reader, &design, &error)) {
-        return false;
-    }
-    std::string catalogueError;
-    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
-    if (catalogue.glasses().empty()) {
-        return false;
-    }
-    double held = 0.;
-    LensTrace::LensFocusReach reach;
-    if (!heldInsideOffsetMm(design, catalogue, table, &held) || !LensTrace::LensTable::focusReach(design, catalogue, table, &reach, &error)) {
-        return false;
-    }
-    *focusDistanceMm = reach.focusDistanceForOffsetMm(held, table.focalLengthMm);
-
-    return std::isfinite(*focusDistanceMm);
-}
-
-bool
-TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
-                                        const LensTrace::LensTableParams& table,
-                                        double offsetMm,
-                                        double* focusDistanceMm) const
-{
-    LensTrace::LensFocusReach reach;
-    if (!focusReach(reader, table, &reach)) {
-        return false;
-    }
-    // Newton's imaging equation: the object sits f^2 / offset in front of the front focal point.
-    *focusDistanceMm = reach.focusDistanceForOffsetMm(offsetMm, table.focalLengthMm);
-
-    return (offsetMm == 0.) || std::isfinite(*focusDistanceMm);
 }
 
 void
@@ -531,13 +483,13 @@ TracedLensKnobs::diagramData(const KnobReader& reader,
     if (catalogue.glasses().empty()) {
         return Optics::LensDiagramData();
     }
-    // Focused at the held offset, which needs no hold, the diagram draws the build's sensor without
-    // tracing the hold again.
+    // The diagram is drawn on the user interface's thread, so it takes the sensor's limit only once a
+    // render has traced it, and until then holds the sensor at the paraxial bound.
     LensTrace::LensTableParams focused = table;
-    double held = 0.;
-    if (heldInsideOffsetMm(prescription, catalogue, table, &held)) {
-        focused.filmbackOffsetMm = held;
-    }
+    focused.fieldCoverage = coverage;
+    LensTrace::LensSensorLimit limit;
+    const bool known = LensTrace::LensTableCache::global().knownSensorLimit(prescription, catalogue, focused, &limit);
+    focused.sensorLimitMm = known ? limit.limitMm : -std::numeric_limits<double>::infinity();
     LensTrace::LensTable::LensFocus focus;
     if (!LensTrace::LensTable::focus(prescription, catalogue, focused, &focus, &error)) {
         return Optics::LensDiagramData();
@@ -622,6 +574,7 @@ TracedLensError::set(const NodePtr& node,
             node->setPersistentMessage(type, message);
         }
         _error = message;
+        _type = type;
 
         return;
     }
@@ -630,6 +583,19 @@ TracedLensError::set(const NodePtr& node,
         node->clearPersistentMessage(false);
     }
     _error.clear();
+}
+
+void
+TracedLensError::clearWarning(const NodePtr& node)
+{
+    bool warning = false;
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        warning = !_error.empty() && (_type == eMessageTypeWarning);
+    }
+    if (warning) {
+        set(node, std::string());
+    }
 }
 
 double
@@ -684,8 +650,9 @@ tracedReachableOffsetMm(const LensTrace::LensFocusReach& reach,
     if (std::isnan(offsetMm) || (offsetMm == 0.)) {
         return offsetMm;
     }
+    const double limit = std::isnan(reach.sensorLimitMm) ? reach.smallestOffsetMm : std::max(reach.smallestOffsetMm, reach.sensorLimitMm);
 
-    return std::min(std::max(offsetMm, reach.smallestOffsetMm), reach.largestOffsetMm);
+    return std::min(std::max(offsetMm, limit), reach.largestOffsetMm);
 }
 
 double

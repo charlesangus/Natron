@@ -3558,15 +3558,18 @@ ZDefocus::getParams(double time,
         _creativeKnobs.apply(reader, &params.traced);
         params.traced.fastKernels = (reader.value(_kernelPrecision) == 1);
         LensTrace::LensTableParams& table = params.traced.table;
-        table.focalLengthMm = dof.focalLength;
+        tracedTableGeometry(dof, diagonal, &table);
+        table.filmbackOffsetMm = offset;
+        const double coverage = params.lens.coverage;
+        table.fieldCoverage = coverage;
         LensTrace::LensFocusReach reach;
-        const bool reachable = _tracedLensKnobs.focusReach(reader, table, &reach);
+        const bool reachable = _tracedLensKnobs.focusReach(this, reader, table, &reach);
         // The depth of field focuses where the table's build does, which holds the focus within
         // the lens's reach; the table itself is keyed by the focus asked for and reports the hold.
         if (filmbackOffset && reachable) {
             dof.focusDistanceMm = reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), dof.focalLength);
+            table.focusDistanceMm = tracedFocusDistanceMm(dof.focusDistanceMm);
         }
-        tracedTableGeometry(dof, diagonal, &table);
         if (!filmbackOffset && reachable) {
             const double reached = tracedReachableFocusMm(reach, table.focusDistanceMm);
             if (reached != table.focusDistanceMm) {
@@ -3574,19 +3577,9 @@ ZDefocus::getParams(double time,
                 dof.focusDistanceMm = reached;
             }
         }
-        table.filmbackOffsetMm = offset;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
-        const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
         params.lens.coverage = coverage;
-        table.fieldCoverage = coverage;
-        // A sensor held clear of the lens is held where the whole table traces, past the paraxial
-        // bound.
-        double held = 0.;
-        if (filmbackOffset && _tracedLensKnobs.sensorHeldFocusMm(reader, table, &held)) {
-            dof.focusDistanceMm = held;
-            table.focusDistanceMm = tracedFocusDistanceMm(held);
-        }
         params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
@@ -3648,8 +3641,20 @@ ZDefocus::lensPreview(const KnobReader& reader) const
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
     _tracedLensKnobs.read(reader, &preview->settings, pixelAspect);
     _creativeKnobs.apply(reader, &preview->settings);
-    tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
-    preview->settings.table.filmbackOffsetMm = filmbackOffsetMm(reader, params.dof.mode);
+    LensTrace::LensTableParams& table = preview->settings.table;
+    if (params.traced.enabled) {
+        // params.dof holds a focus the lens cannot reach at its reach, while the render's table is
+        // keyed by the focus asked for.
+        const LensTrace::LensTableParams& asked = params.traced.table;
+        table.focalLengthMm = asked.focalLengthMm;
+        table.fNumber = asked.fNumber;
+        table.focusDistanceMm = asked.focusDistanceMm;
+        table.fieldRadiusMm = asked.fieldRadiusMm;
+        table.filmbackOffsetMm = asked.filmbackOffsetMm;
+    } else {
+        tracedTableGeometry(params.dof, diagonal, &table);
+        table.filmbackOffsetMm = filmbackOffsetMm(reader, params.dof.mode);
+    }
 
     return preview;
 }
@@ -9659,7 +9664,9 @@ ZDefocus::knobChanged(KnobI* k,
         _tracedLensKnobs.requestDiagramRefresh(this);
         // A focus the lens reaches can render as an identity, which never reaches the side inputs
         // that take the hold's warning back; the next traced render posts it again if it still holds.
-        _lensError.set(getNode(), std::string());
+        if (reason != eValueChangedReasonTimeChanged) {
+            _lensError.clearWarning(getNode());
+        }
     }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {

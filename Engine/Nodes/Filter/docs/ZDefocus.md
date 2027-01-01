@@ -247,9 +247,10 @@ takes the same offset from its entrance pupil rather than from the thin lens's c
 **Traced focus limits.** A traced lens cannot image a focus nearer than unit magnification: an
 object one focal length in front of its front focal point, and never nearer than twice the focal
 length. A Focal Plane or a Filmback Offset asking for a nearer focus renders at that closest focus,
-and the node's status says so. A Filmback Offset that would put the sensor inside the lens renders
-with the sensor just clear of the last surface, also with a warning. Both change only where the lens
-focuses, never the bokeh's traced shape, and the warning clears once the focus is back in reach.
+and the node's status says so. A Filmback Offset that would put the sensor inside the lens, or so
+near the last surface that the outer field or the nearest defocuses no longer trace, renders at the
+nearest offset where the whole table traces, and the warning names that offset. Both change only
+where the lens focuses, never the bokeh's traced shape, and the warning clears once the focus is back in reach.
 
 **Size Scale.** `sizeScale` (default 1, 0 to 10, Lens mode) multiplies the circle of confusion
 the lens gives, before Max Size caps it, and leaves the bokeh's shape unchanged. 0 leaves

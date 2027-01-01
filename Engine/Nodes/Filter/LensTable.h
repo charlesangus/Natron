@@ -362,6 +362,11 @@ namespace LensTrace {
         int meshPasses = 40;
         // For tests: bakes only every so many of the defocuses, for a table too slow to compare whole.
         int defocusStride = 1;
+        // The sensor's limit (see LensSensorLimit) for these params, when already known, so that a
+        // build does not trace it again: every Filmback Offset below it builds at it. NaN traces it
+        // when the offset needs it, and minus infinity holds the sensor at the inside bound alone.
+        // Not part of a table's key, since it follows from the rest.
+        double sensorLimitMm = std::numeric_limits<double>::quiet_NaN();
     };
 
     // p with its focus in the one form a build and a cache key read: a Filmback Offset of 0 is the
@@ -387,6 +392,9 @@ namespace LensTrace {
         // vertex.
         double backFocusZ = 0.;
         double clearZ = 0.;
+        // The traced limit a Filmback Offset is held at (LensSensorLimit::limitMm), when known; NaN
+        // otherwise, where smallestOffsetMm stands in. LensTable::focusReach() leaves it NaN.
+        double sensorLimitMm = std::numeric_limits<double>::quiet_NaN();
 
         // The focus distance Newton's equation gives for offsetMm: +infinity at 0, negative past
         // infinity.
@@ -409,18 +417,16 @@ namespace LensTrace {
         bool clamped() const { return nearFocus || sensorInside; }
     };
 
-    // Where a build holds a sensor that a Filmback Offset puts inside the lens. The paraxial bound
-    // just clear of the last surface can still leave the nearest defocus rows' object points behind
-    // the front vertex and the field corners' rays outside the last rim, so the hold is traced.
-    struct LensSensorHold {
+    // How near the lens a Filmback Offset can bring the sensor: every offset below limitMm builds at
+    // limitMm, as sensorInside, so the focus a build reaches never jumps as the offset moves.
+    struct LensSensorLimit {
         // Offsets below this put the sensor inside the lens, rim included, measured from the best
         // focus for infinity.
         double insideBelowMm = std::numeric_limits<double>::quiet_NaN();
-        // The offset those render at: the one nearest insideBelowMm, towards infinity, at which the
-        // first and last defocus rows trace on the axis and at the corner of the coverage. NaN when
-        // not traced.
-        double heldMm = std::numeric_limits<double>::quiet_NaN();
-        // Entries traced to find heldMm.
+        // The traced limit, at or above insideBelowMm: the offset nearest the lens at which the first
+        // and last defocus rows trace, on the axis and at the corner of the coverage.
+        double limitMm = std::numeric_limits<double>::quiet_NaN();
+        // Entries traced to find limitMm.
         int traces = 0;
     };
 
@@ -745,19 +751,18 @@ namespace LensTrace {
                                LensFocusReach* out,
                                std::string* error);
 
-        // Where build() holds a sensor inside the lens for p's everything but its Filmback Offset,
-        // heldMm traced only when traceHeld; false with *error set when build() would fail before
-        // its sensor plane.
-        static bool sensorHold(const Optics::Prescription& lens,
-                               const Optics::GlassCatalogue& catalogue,
-                               const LensTableParams& p,
-                               bool traceHeld,
-                               LensSensorHold* out,
-                               std::string* error);
+        // The sensor's limit for p, whatever its Filmback Offset and sensorLimitMm, always
+        // traced; false with *error set when build() would fail before its sensor plane, or when
+        // cancelled() stops the trace.
+        static bool sensorLimit(const Optics::Prescription& lens,
+                                const Optics::GlassCatalogue& catalogue,
+                                const LensTableParams& p,
+                                LensSensorLimit* out,
+                                std::string* error,
+                                const std::function<bool()>& cancelled = {});
 
-        // Whether the entries the sensor's hold probes trace at p's negative Filmback Offset, taken as
-        // it is, with the probes that fail next to infinity's focus left out as the hold leaves them
-        // out. For tests.
+        // Whether the entries the sensor's limit probes trace at p's negative Filmback Offset, taken
+        // as it is, less the probes that fail next to infinity's focus. For tests.
         static bool holdProbesTraceForTests(const Optics::Prescription& lens,
                                             const Optics::GlassCatalogue& catalogue,
                                             const LensTableParams& p,
@@ -802,6 +807,9 @@ namespace LensTrace {
         // when they match, else a table sharing its kernels, serial and lobe tables, whose params()
         // hold the given terms. The serial does not tell such views apart. Null for a null baked.
         static std::shared_ptr<const LensTable> withLookupTerms(const std::shared_ptr<const LensTable>& baked, const Optics::PupilTerms& terms);
+        // A table built at the sensor's limit, as asked for by an offset below it: the same kernels,
+        // its focusClamp() marking the sensor held.
+        static std::shared_ptr<const LensTable> withSensorHeld(const std::shared_ptr<const LensTable>& atLimit);
 
         // For tests: one table with every term traced into it, the lobes at lobeAngle in each field
         // direction's own frame as the radial lookups leave them. No lobe tables. The phase image is

@@ -56,6 +56,7 @@
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensStages.h"
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
@@ -83,14 +84,15 @@ const RectI kWindow(0, 0, kParitySourceWidth, kParitySourceHeight);
 bool
 renderRGBA(const NodePtr& node,
            const RectI& window,
-           RenderedPlane* plane)
+           RenderedPlane* plane,
+           double time = kTime)
 {
     std::list<ImageLayerDesc> layers;
     std::vector<RenderedPlane> planes;
     std::string error;
 
     layers.push_back(ImageLayerDesc::getRGBAComponents());
-    const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error);
+    const bool ok = renderNodePlanesDirect(node, time, ViewIdx(0), 0, window, layers, &planes, &error);
     EXPECT_TRUE(ok) << error;
     if (!ok || (planes.size() != 1) || (planes[0].channels.size() != 4)) {
         return false;
@@ -1539,12 +1541,13 @@ TEST_F(NativeDefocusTest, TracedManualSizeIgnoresANegativeFilmbackOffset)
 
 namespace {
 
-// The green channel over kWindow of defocus: every pixel finite, the sum returned.
+// The green channel over kWindow of defocus at time: every pixel finite, the sum returned.
 double
-renderedGreenSum(const NodePtr& defocus)
+renderedGreenSum(const NodePtr& defocus,
+                 double time = kTime)
 {
     RenderedPlane plane;
-    EXPECT_TRUE(renderRGBA(defocus, kWindow, &plane));
+    EXPECT_TRUE(renderRGBA(defocus, kWindow, &plane, time));
     double sum = 0.;
     for (int y = kWindow.y1; y < kWindow.y2; ++y) {
         for (int x = kWindow.x1; x < kWindow.x2; ++x) {
@@ -1557,10 +1560,28 @@ renderedGreenSum(const NodePtr& defocus)
     return sum;
 }
 
+// Animates node's knob name from before at kTime to after a frame later, so that rendering the later
+// frame changes the value with no knob change in between.
+bool
+animateKnob(const NodePtr& node,
+            const char* name,
+            double before,
+            double after)
+{
+    KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+    if (!knob) {
+        return false;
+    }
+    knob->setValueAtTime(kTime, before, ViewSpec::all(), 0);
+    knob->setValueAtTime(kTime + 1., after, ViewSpec::all(), 0);
+
+    return true;
+}
+
 } // namespace
 
 // A Focus Distance nearer than the traced Double-Gauss focuses renders at its closest focus, with a
-// warning that goes once the focus is back in reach.
+// warning the next render takes back once the focus is in reach.
 TEST_F(NativeDefocusTest, TracedFocusNearerThanTheLensReachesRendersAndWarns)
 {
     NodePtr source = makeBoxOverBlack(RectI(28, 20, 36, 28), { 1., 1., 1., 1. });
@@ -1569,8 +1590,8 @@ TEST_F(NativeDefocusTest, TracedFocusNearerThanTheLensReachesRendersAndWarns)
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2.8 }));
-    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 0.03 }));
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 1. }));
+    ASSERT_TRUE(animateKnob(defocus, kDefocusParamFocusDistance, 0.03, 5.));
 
     const DefocusParams params = paramsOf(defocus);
     EXPECT_TRUE(std::isfinite(params.size));
@@ -1579,13 +1600,29 @@ TEST_F(NativeDefocusTest, TracedFocusNearerThanTheLensReachesRendersAndWarns)
     const QString warning = persistentMessage(defocus);
     EXPECT_TRUE(warning.contains(QString::fromUtf8("cannot focus closer than"))) << warning.toStdString();
 
-    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 5. }));
-    EXPECT_GT(renderedGreenSum(defocus), 0.);
+    EXPECT_GT(renderedGreenSum(defocus, kTime + 1.), 0.);
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
 }
 
-// A Filmback Offset that puts the sensor inside the traced Double-Gauss renders with the sensor just
-// clear of it, and warns until the offset is valid again.
+// A manual size racks the real focus, so an offset past the one the traced Double-Gauss reaches
+// renders at the closest focus and warns.
+TEST_F(NativeDefocusTest, TracedManualSizeOffsetNearerThanTheLensReachesWarns)
+{
+    NodePtr source = makeBoxOverBlack(RectI(28, 20, 36, 28), { 1., 1., 1., 1. });
+    NodePtr defocus = makeTracedDefocus(source, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 0. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { 500. }));
+
+    EXPECT_GT(renderedGreenSum(defocus), 0.);
+    const QString warning = persistentMessage(defocus);
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("cannot focus closer than"))) << warning.toStdString();
+}
+
+// A Filmback Offset that puts the sensor inside the traced Double-Gauss renders at the nearest offset
+// where the table traces, warning until a render with a valid offset takes the warning back.
 TEST_F(NativeDefocusTest, TracedFilmbackOffsetInsideTheLensRendersAndWarns)
 {
     NodePtr source = makeBoxOverBlack(RectI(28, 20, 36, 28), { 1., 1., 1., 1. });
@@ -1595,14 +1632,29 @@ TEST_F(NativeDefocusTest, TracedFilmbackOffsetInsideTheLensRendersAndWarns)
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2.8 }));
     ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
-    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { -200. }));
+    ASSERT_TRUE(animateKnob(defocus, kDefocusParamFilmbackOffset, -200., -1.));
 
     EXPECT_GT(renderedGreenSum(defocus), 0.);
     const QString warning = persistentMessage(defocus);
     EXPECT_TRUE(warning.contains(QString::fromUtf8("sensor inside the lens"))) << warning.toStdString();
 
-    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { -1. }));
-    EXPECT_GT(renderedGreenSum(defocus), 0.);
+    // The render traced the limit, which the node's own depth of field now holds the offset at.
+    const DefocusParams held = paramsOf(defocus);
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    LensTrace::LensSensorLimit limit;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_TRUE(LensTrace::LensTableCache::global().knownSensorLimit(lens, catalogue, held.traced.table, &limit));
+    EXPECT_GT(limit.limitMm, -200.);
+    EXPECT_LT(limit.limitMm, 0.);
+    LensTrace::LensFocusClamp atLimit;
+    atLimit.sensorInside = true;
+    atLimit.filmbackOffsetMm = limit.limitMm;
+    EXPECT_TRUE(warning.contains(QString::fromUtf8(tracedFocusWarning(atLimit, 1000., "m").c_str()))) << warning.toStdString();
+
+    EXPECT_GT(renderedGreenSum(defocus, kTime + 1.), 0.);
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
 }
 

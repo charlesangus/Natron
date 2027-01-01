@@ -56,7 +56,7 @@ using Natron::LensTrace::LensFocusClamp;
 using Natron::LensTrace::LensFocusReach;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
-using Natron::LensTrace::LensSensorHold;
+using Natron::LensTrace::LensSensorLimit;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableCache;
 using Natron::LensTrace::LensTableParams;
@@ -700,41 +700,139 @@ TEST(LensTable, SensorInsideTheLensHoldsAtTheNearestOffsetThatTraces)
     p.filmbackOffsetMm = -2. * p.focalLengthMm;
     const LensFocusReach reach = tripletReach(lens, p);
     std::string error;
-    LensSensorHold hold;
-    ASSERT_TRUE(LensTable::sensorHold(lens, catalogue(), p, true, &hold, &error)) << error;
-    ASSERT_TRUE(std::isfinite(hold.insideBelowMm) && std::isfinite(hold.heldMm));
-    EXPECT_GE(hold.insideBelowMm, reach.smallestOffsetMm);
-    EXPECT_GT(hold.heldMm, hold.insideBelowMm) << "just clear of the last surface the extreme entries do not trace";
-    EXPECT_LT(hold.heldMm, 0.);
-    EXPECT_GT(hold.traces, 0);
+    LensSensorLimit limit;
+    ASSERT_TRUE(LensTable::sensorLimit(lens, catalogue(), p, &limit, &error)) << error;
+    ASSERT_TRUE(std::isfinite(limit.insideBelowMm) && std::isfinite(limit.limitMm));
+    EXPECT_GE(limit.insideBelowMm, reach.smallestOffsetMm);
+    EXPECT_GT(limit.limitMm, limit.insideBelowMm) << "just clear of the last surface the extreme entries do not trace";
+    EXPECT_LT(limit.limitMm, 0.);
+    EXPECT_GT(limit.traces, 0);
 
     LensTableParams at = p;
-    at.filmbackOffsetMm = hold.heldMm;
+    at.filmbackOffsetMm = limit.limitMm;
     EXPECT_TRUE(LensTable::holdProbesTraceForTests(lens, catalogue(), at, &error)) << error;
     // The bisection ends within 2^-12 of the inside bound of the last offset that failed, and the
     // bound itself failed, or nothing would have been bisected.
-    at.filmbackOffsetMm = std::max(hold.insideBelowMm, hold.heldMm - std::ldexp(std::fabs(hold.insideBelowMm), -11));
+    at.filmbackOffsetMm = std::max(limit.insideBelowMm, limit.limitMm - std::ldexp(std::fabs(limit.insideBelowMm), -11));
     EXPECT_FALSE(LensTable::holdProbesTraceForTests(lens, catalogue(), at, &error)) << "offset " << at.filmbackOffsetMm;
 
     LensTable::LensFocus focus;
     ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
-    EXPECT_EQ(hold.heldMm, focus.clamp.filmbackOffsetMm);
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_EQ(limit.limitMm, focus.clamp.filmbackOffsetMm);
 
-    // The cache keeps one hold for every offset and pupil term, untraced until an offset is inside.
+    // Between the inside bound and the limit the sensor is outside the lens but the table does not
+    // trace: held at the limit all the same.
+    LensTableParams justPast = p;
+    justPast.filmbackOffsetMm = 0.5 * (limit.insideBelowMm + limit.limitMm);
+    ASSERT_GT(justPast.filmbackOffsetMm, limit.insideBelowMm);
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), justPast, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_TRUE(focus.clamp.clamped());
+    EXPECT_EQ(limit.limitMm, focus.clamp.filmbackOffsetMm);
+
+    // A known limit is taken as given, not traced again.
+    LensTableParams given = p;
+    given.sensorLimitMm = justPast.filmbackOffsetMm;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), given, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_EQ(justPast.filmbackOffsetMm, focus.clamp.filmbackOffsetMm);
+}
+
+// Racking the sensor towards the lens, the focus a build reaches moves one way only and stops at the
+// limit: no offset past it focuses anywhere else.
+TEST(LensTable, HeldFocusIsMonotoneInTheFilmbackOffset)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    std::string error;
+    LensSensorLimit limit;
+    ASSERT_TRUE(LensTable::sensorLimit(lens, catalogue(), p, &limit, &error)) << error;
+    ASSERT_GT(limit.limitMm, limit.insideBelowMm);
+
+    LensTableParams q = p;
+    q.sensorLimitMm = limit.limitMm;
+    q.filmbackOffsetMm = limit.limitMm;
+    LensTable::LensFocus atLimit;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &atLimit, &error)) << error;
+    EXPECT_FALSE(atLimit.clamp.sensorInside);
+
+    double previousOffset = std::numeric_limits<double>::infinity();
+    double previousFocus = -std::numeric_limits<double>::infinity();
+    for (const double offset : { 0.5 * limit.limitMm, 0.99 * limit.limitMm, 1.01 * limit.limitMm, 0.5 * (limit.insideBelowMm + limit.limitMm), limit.insideBelowMm,
+                                 2. * limit.insideBelowMm, 4. * p.filmbackOffsetMm }) {
+        q.filmbackOffsetMm = offset;
+        LensTable::LensFocus focus;
+        ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &focus, &error)) << offset << ": " << error;
+        const LensFocusClamp& clamp = focus.clamp;
+        EXPECT_EQ(offset < limit.limitMm, clamp.sensorInside) << offset;
+        EXPECT_EQ(std::max(offset, limit.limitMm), clamp.filmbackOffsetMm) << offset;
+        EXPECT_LE(clamp.filmbackOffsetMm, previousOffset) << offset;
+        // A more negative offset focuses a virtual object further behind the lens, nearer the pupil.
+        EXPECT_GE(clamp.focusDistanceMm, previousFocus) << offset;
+        if (clamp.sensorInside) {
+            EXPECT_EQ(atLimit.clamp.focusDistanceMm, clamp.focusDistanceMm) << offset;
+            EXPECT_EQ(atLimit.sensorZ, focus.sensorZ) << offset;
+        }
+        previousOffset = clamp.filmbackOffsetMm;
+        previousFocus = clamp.focusDistanceMm;
+    }
+}
+
+// One limit a lens configuration, whatever the offset or pupil terms, and one bake for every offset
+// past it.
+TEST(LensTableCache, SensorLimitIsTracedOnceAndSharesOneBake)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
     LensTableCache cache(4);
-    LensSensorHold cached;
+    std::string error;
+    LensSensorLimit limit;
     LensTableParams outside = p;
     outside.filmbackOffsetMm = -1.;
-    ASSERT_TRUE(cache.sensorHold(lens, catalogue(), outside, &cached, &error)) << error;
-    EXPECT_EQ(hold.insideBelowMm, cached.insideBelowMm);
-    EXPECT_TRUE(std::isnan(cached.heldMm));
-    ASSERT_TRUE(cache.sensorHold(lens, catalogue(), p, &cached, &error)) << error;
-    EXPECT_EQ(hold.heldMm, cached.heldMm);
-    LensTableParams deeper = p;
-    deeper.filmbackOffsetMm = 2. * p.filmbackOffsetMm;
-    deeper.terms.coma = 0.5;
-    ASSERT_TRUE(cache.sensorHold(lens, catalogue(), deeper, &cached, &error)) << error;
-    EXPECT_EQ(hold.heldMm, cached.heldMm);
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), outside, &limit, &error)) << error;
+    EXPECT_EQ(1, cache.sensorLimitTraceCount());
+    LensSensorLimit again;
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), p, &again, &error)) << error;
+    EXPECT_EQ(limit.limitMm, again.limitMm);
+    LensTableParams coma = p;
+    coma.terms.coma = 0.5;
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), coma, &again, &error)) << error;
+    EXPECT_TRUE(cache.knownSensorLimit(lens, catalogue(), coma, &again));
+    EXPECT_EQ(1, cache.sensorLimitTraceCount());
+    ASSERT_GT(limit.limitMm, limit.insideBelowMm);
+
+    LensTableParams justPast = p;
+    justPast.filmbackOffsetMm = 0.5 * (limit.insideBelowMm + limit.limitMm);
+    EXPECT_FALSE(bool(cache.peek(lens, catalogue(), justPast)));
+    const std::shared_ptr<const LensTable> held = cache.get(lens, catalogue(), justPast, &error);
+    ASSERT_NE(held, nullptr) << error;
+    EXPECT_EQ(1, cache.buildCount());
+    EXPECT_TRUE(held->focusClamp().sensorInside);
+    EXPECT_EQ(limit.limitMm, held->focusClamp().filmbackOffsetMm);
+
+    const std::shared_ptr<const LensTable> deeper = cache.get(lens, catalogue(), p, &error);
+    ASSERT_NE(deeper, nullptr) << error;
+    EXPECT_TRUE(deeper->focusClamp().sensorInside);
+    EXPECT_EQ(held->sensorZ(), deeper->sensorZ());
+    const std::shared_ptr<const LensTable> peeked = cache.peek(lens, catalogue(), p);
+    ASSERT_NE(peeked, nullptr);
+    EXPECT_TRUE(peeked->focusClamp().sensorInside);
+    LensTableParams atLimit = p;
+    atLimit.filmbackOffsetMm = limit.limitMm;
+    const std::shared_ptr<const LensTable> unheld = cache.get(lens, catalogue(), atLimit, &error);
+    ASSERT_NE(unheld, nullptr) << error;
+    EXPECT_FALSE(unheld->focusClamp().sensorInside);
+    EXPECT_EQ(1, cache.buildCount()) << "every offset past the limit shares the bake at the limit";
+    EXPECT_EQ(1, cache.sensorLimitTraceCount());
+
+    LensTableParams slower = p;
+    slower.fNumber = 2. * p.fNumber;
+    EXPECT_FALSE(cache.knownSensorLimit(lens, catalogue(), slower, &again));
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), slower, &again, &error)) << error;
+    EXPECT_EQ(2, cache.sensorLimitTraceCount()) << "the limit is kept by the aperture it probes";
 }
 
 TEST(LensTable, FieldCurvatureShiftsTheOffAxisSpotOnly)

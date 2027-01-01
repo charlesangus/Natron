@@ -311,12 +311,16 @@ protected:
                                     std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
 private:
-    /// Reads the traced lens knobs into settings, with the table's geometry for an image of imageWidth x imageHeight, its pixels pixelAspect wide.
-    void readTracedLens(const KnobReader& reader,
+    /// Reads the traced lens knobs into settings, with the table's geometry for an image of imageWidth x imageHeight, its pixels pixelAspect wide,
+    /// and the field coverage when given. The lens's reach, as TracedLensKnobs::focusReach() gives it for the table, goes to reach; false when
+    /// the lens cannot be read, the focus then the thin lens's.
+    bool readTracedLens(const KnobReader& reader,
                         double imageWidth,
                         double imageHeight,
                         double pixelAspect,
-                        TracedLensSettings* settings) const;
+                        const double* coverage,
+                        TracedLensSettings* settings,
+                        LensTrace::LensFocusReach* reach = nullptr) const;
 
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
@@ -403,17 +407,6 @@ private:
     void refreshSizeKnobs();
     // The Focus Distance follows the Focus Method.
     void refreshFocusMethod();
-    // The signed distance in millimetres the Filmback Offset focuses at: the thin lens's, or the traced lens's from its entrance pupil.
-    // The traced lens's focus held within its paraxial reach; getParams() holds a sensor inside the
-    // lens where the table's build does.
-    double offsetFocusDistanceMm(const KnobReader& reader,
-                                 bool traced) const WARN_UNUSED_RETURN;
-    // The Focus Distance in metres, held within the traced lens's reach when traced.
-    double focusDistance(const KnobReader& reader,
-                         bool traced) const WARN_UNUSED_RETURN;
-    // How near the traced lens focuses at the Focal Length; false when it cannot be read.
-    bool tracedFocusReach(const KnobReader& reader,
-                          LensTrace::LensFocusReach* reach) const WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _aspectRatio;

@@ -1039,22 +1039,21 @@ Defocus::getParams(double time,
         return params;
     }
 
+    LensTrace::LensFocusReach reach;
+    bool reachable = false;
     if (traced) {
-        readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.traced);
-        params.traced.table.fieldCoverage = params.lens.coverage;
+        reachable = readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.lens.coverage, &params.traced, &reach);
     }
     const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     if (sizeFromLens) {
-        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance(reader, traced), imageWidth, kMaxSize);
-        if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
+        const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+        const double distance = reader.value(_focusDistance);
+        const double focusMetres = (!byOffset && reachable) ? tracedReachableFocusMm(reach, distance * 1000.) / 1000. : distance;
+        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusMetres, imageWidth, kMaxSize);
+        if (byOffset) {
+            const double offset = reader.value(_filmbackOffset);
             lensParams.useFocusDistanceMm = true;
-            lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
-            // A sensor held clear of the lens is held where the whole table traces, past the
-            // paraxial bound.
-            double held = 0.;
-            if (traced && _tracedLensKnobs.sensorHeldFocusMm(reader, params.traced.table, &held)) {
-                lensParams.focusDistanceMm = held;
-            }
+            lensParams.focusDistanceMm = reachable ? reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), focalLength) : thinLensFocusDistanceMm(focalLength, offset);
         }
         lensParams.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
         const DepthOfField dof(lensParams);
@@ -1069,7 +1068,6 @@ Defocus::getParams(double time,
         const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
         params.lens.coverage = coverage;
-        params.traced.table.fieldCoverage = coverage;
         params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour || params.apertureMap;
@@ -1082,64 +1080,48 @@ Defocus::getParams(double time,
 }
 
 bool
-Defocus::tracedFocusReach(const KnobReader& reader,
-                          LensTrace::LensFocusReach* reach) const
-{
-    TracedLensSettings settings;
-    _tracedLensKnobs.read(reader, &settings, 1.);
-    settings.table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
-
-    return _tracedLensKnobs.focusReach(reader, settings.table, reach);
-}
-
-double
-Defocus::offsetFocusDistanceMm(const KnobReader& reader,
-                               bool traced) const
-{
-    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
-    const double offset = reader.value(_filmbackOffset);
-
-    LensTrace::LensFocusReach reach;
-    if (traced && tracedFocusReach(reader, &reach)) {
-        return reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), focalLength);
-    }
-
-    return thinLensFocusDistanceMm(focalLength, offset);
-}
-
-double
-Defocus::focusDistance(const KnobReader& reader,
-                       bool traced) const
-{
-    const double distance = reader.value(_focusDistance);
-
-    LensTrace::LensFocusReach reach;
-    if (traced && tracedFocusReach(reader, &reach)) {
-        return tracedReachableFocusMm(reach, distance * 1000.) / 1000.;
-    }
-
-    return distance;
-}
-
-void
 Defocus::readTracedLens(const KnobReader& reader,
                         double imageWidth,
                         double imageHeight,
                         double pixelAspect,
-                        TracedLensSettings* settings) const
+                        const double* coverage,
+                        TracedLensSettings* settings,
+                        LensTrace::LensFocusReach* reach) const
 {
     _tracedLensKnobs.read(reader, settings, pixelAspect);
     _creativeKnobs.apply(reader, settings);
     LensTrace::LensTableParams& table = settings->table;
-    table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    table.focalLengthMm = focalLength;
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
-    table.focusDistanceMm = tracedFocusDistanceMm(byOffset ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
-    // A manual size keeps a positive radius at infinity, which only a real focus's table agrees with.
-    if (byOffset && reader.value(_sizeFromLens)) {
-        table.filmbackOffsetMm = reader.value(_filmbackOffset);
-    }
     table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
+    if (coverage) {
+        table.fieldCoverage = *coverage;
+    }
+    const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+    const double offset = reader.value(_filmbackOffset);
+    // A manual size keeps a positive radius at infinity, which only a real focus's table agrees with.
+    const bool realFocus = byOffset && !reader.value(_sizeFromLens);
+    if (byOffset && !realFocus) {
+        table.filmbackOffsetMm = offset;
+    }
+    LensTrace::LensFocusReach found;
+    const bool reachable = _tracedLensKnobs.focusReach(this, reader, table, &found);
+    if (!byOffset) {
+        table.focusDistanceMm = tracedFocusDistanceMm(reader.value(_focusDistance) * 1000.);
+    } else if (!reachable) {
+        table.focusDistanceMm = tracedFocusDistanceMm(thinLensFocusDistanceMm(focalLength, offset));
+    } else if (realFocus && (offset > found.largestOffsetMm)) {
+        // Nearer than the lens focuses, so that the build holds it and reports the hold.
+        table.focusDistanceMm = 0.5 * found.closestFocusMm;
+    } else {
+        table.focusDistanceMm = tracedFocusDistanceMm(found.focusDistanceForOffsetMm(tracedReachableOffsetMm(found, offset), focalLength));
+    }
+    if (reach) {
+        *reach = found;
+    }
+
+    return reachable;
 }
 
 std::shared_ptr<const Optics::LensPreviewSettings>
@@ -1166,7 +1148,7 @@ Defocus::lensPreview(const KnobReader& reader) const
         }
     }
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
-    readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &preview->settings);
+    readTracedLens(reader, imageWidth, imageHeight, pixelAspect, nullptr, &preview->settings);
 
     return preview;
 }
@@ -2197,7 +2179,9 @@ Defocus::knobChanged(KnobI* k,
         _tracedLensKnobs.requestDiagramRefresh(this);
         // A focus the lens reaches can render as an identity, which never reaches the side inputs
         // that take the hold's warning back; the next traced render posts it again if it still holds.
-        _lensError.set(getNode(), std::string());
+        if (reason != eValueChangedReasonTimeChanged) {
+            _lensError.clearWarning(getNode());
+        }
     }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {

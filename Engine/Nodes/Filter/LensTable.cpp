@@ -2489,7 +2489,7 @@ namespace LensTrace {
 
         // Rays from the object point at signed defocus u whose chief ray (through the stop centre)
         // images at (hx, hy) on the sensor, traced in the frame of that position's direction, for a
-        // focus S with the entrance pupil at zEP: LensTable::_sampler.
+        // focus S with the entrance pupil at zEP.
         ObjectSampler
         objectSampler(const Channel (&ch)[3],
                       double zEP,
@@ -2735,8 +2735,8 @@ namespace LensTrace {
             // inside the lens.
             double infinityZ = 0.;
             double insideBelowMm = std::numeric_limits<double>::quiet_NaN();
-            // Entries a hold of the sensor traced.
-            int holdTraces = 0;
+            // Entries a trace of the sensor's limit traced.
+            int limitTraces = 0;
         };
 
         // The lens at p's focal length, asphere setting and green wavelength, as a build focuses
@@ -2864,10 +2864,8 @@ namespace LensTrace {
             }
         }
 
-        // An entry of a table the sensor's hold probes: the first or last defocus row, on the axis or
-        // at the corner of the coverage. A sensor moved towards the lens loses these first: the
-        // nearest rows' object points reach the front element and the corners' rays the rim of the
-        // last surface.
+        // An entry of a table the sensor's limit probes: the first or last defocus row, on the axis or
+        // at the corner of the coverage, the entries a sensor moved towards the lens loses first.
         struct HoldProbe {
             int channel = 1;
             bool lastRow = false;
@@ -2878,7 +2876,9 @@ namespace LensTrace {
         // build's entry traces: a chief ray, a grid of rays reaching the stop, a kernel fitted to them
         // and, with spot meshes, a mesh that draws. The pupil terms are left out, since they only
         // reshape kernels. Stops at the first probe that fails unless passed is given, which gets
-        // every probe's result.
+        // every probe's result. A negative offset whose Newton focus is not virtual fails: past
+        // -f^2 / pupilToFrontFocusMm a retrofocus lens's focus turns real again, and a build there
+        // would take the real focus's rows, which breaks the pass and fail order the limit bisects.
         bool
         probesTrace(const FocusedBuild& f,
                     double offsetMm,
@@ -2892,7 +2892,7 @@ namespace LensTrace {
             }
             const double S = f.reach.focusDistanceForOffsetMm(offsetMm, p.focalLengthMm);
             const double rInfMm = 0.5 * p.focalLengthMm * p.focalLengthMm / (std::max(0.1, p.fNumber) * (S - p.focalLengthMm));
-            if (!std::isfinite(S) || (S == 0.) || !std::isfinite(rInfMm) || (rInfMm == 0.)) {
+            if (!std::isfinite(S) || (S == 0.) || ((offsetMm < 0.) && (S > 0.)) || !std::isfinite(rInfMm) || (rInfMm == 0.)) {
                 return false;
             }
             Channel ch[3];
@@ -2934,13 +2934,20 @@ namespace LensTrace {
             return all;
         }
 
-        // Bisection steps of the sensor's hold: the held offset is at most a 2^-kHoldSteps part of
-        // the inside bound past the nearest offset that traces.
+        // Bisection steps of the sensor's limit: it is at most a 2^-kHoldSteps part of the inside
+        // bound past the nearest offset that traces.
         constexpr int kHoldSteps = 12;
 
-        // The hold's probes that trace next to infinity's focus, the inside bound's 2^-kHoldSteps
-        // part: those that fail even there fail for the lens's own coverage, which no sensor
-        // position brings back.
+        // The nearest offset to infinity's focus the limit can be: the inside bound's 2^-kHoldSteps
+        // part. No offset at or above it is held.
+        double
+        limitCeiling(const FocusedBuild& f)
+        {
+            return std::ldexp(f.insideBelowMm, -kHoldSteps);
+        }
+
+        // The limit's probes that trace at limitCeiling(): those that fail even there fail for the
+        // lens's own coverage, which no sensor position brings back.
         std::vector<HoldProbe>
         heldProbes(const FocusedBuild& f,
                    int* traces)
@@ -2959,7 +2966,7 @@ namespace LensTrace {
                 }
             }
             std::vector<uint8_t> passed;
-            probesTrace(f, std::ldexp(f.insideBelowMm, -kHoldSteps), probes, &passed, traces);
+            probesTrace(f, limitCeiling(f), probes, &passed, traces);
             std::vector<HoldProbe> kept;
             for (size_t i = 0; i < probes.size(); ++i) {
                 if (passed[i]) {
@@ -2970,20 +2977,29 @@ namespace LensTrace {
             return kept;
         }
 
-        // The Filmback Offset nearest f's inside bound, towards infinity, at which the hold's probes
-        // trace. Just clear of the last surface the paraxial bound can leave the nearest rows' object
-        // points behind the front vertex and the corners' rays outside the last rim. The bound itself
-        // when it traces, or when no probe traces at all.
+        // The sensor's limit for f: the offset nearest f's inside bound, towards infinity, at which
+        // the limit's probes trace. The paraxial bound just clear of the last surface can still leave
+        // the nearest rows' object points behind the front vertex and the field corners' rays outside
+        // the last rim, so the limit is traced. The bound itself when it traces, or when no probe
+        // traces at all; NaN when cancelled() stops it.
         double
-        tracedHold(const FocusedBuild& f,
-                   int* traces)
+        tracedLimit(const FocusedBuild& f,
+                    const std::function<bool()>& cancelled,
+                    int* traces)
         {
+            const auto stopped = [&cancelled]() { return cancelled && cancelled(); };
             const std::vector<HoldProbe> probes = heldProbes(f, traces);
+            if (stopped()) {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
             if (probes.empty() || probesTrace(f, f.insideBelowMm, probes, nullptr, traces)) {
                 return f.insideBelowMm;
             }
-            double lo = f.insideBelowMm, hi = std::ldexp(f.insideBelowMm, -kHoldSteps);
+            double lo = f.insideBelowMm, hi = limitCeiling(f);
             for (int it = 0; it < kHoldSteps; ++it) {
+                if (stopped()) {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
                 const double mid = 0.5 * (lo + hi);
                 if (probesTrace(f, mid, probes, nullptr, traces)) {
                     hi = mid;
@@ -2995,15 +3011,13 @@ namespace LensTrace {
             return hi;
         }
 
-        // heldMm, when given, is the offset to hold a sensor inside the lens at in place of tracing
-        // for it, the inside bound itself when lower.
         bool
         focusBuild(const Optics::Prescription& lens,
                    const Optics::GlassCatalogue& catalogue,
                    const LensTableParams& params,
                    FocusedBuild* out,
                    std::string* error,
-                   const double* heldMm = nullptr)
+                   const std::function<bool()>& cancelled = {})
         {
             LensTableParams p = focusedParams(params);
             if (p.terms.chromatic()) {
@@ -3111,9 +3125,6 @@ namespace LensTrace {
                 if (offset > reach.largestOffsetMm) {
                     offset = reach.largestOffsetMm;
                     clamp.nearFocus = true;
-                } else if (offset < reach.smallestOffsetMm) {
-                    offset = reach.smallestOffsetMm;
-                    clamp.sensorInside = true;
                 }
             } else if ((S > 0.) && (S < reach.closestFocusMm)) {
                 S = reach.closestFocusMm;
@@ -3162,23 +3173,26 @@ namespace LensTrace {
                 zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
                 if (byOffset) {
                     const double infinityZ = zBest;
-                    zBest += offset;
+                    out->infinityZ = infinityZ;
                     // The best focus for infinity sits a little in front of the paraxial one that
                     // the smallest offset is measured from.
-                    if (zBest < reach.clearZ) {
-                        zBest = reach.clearZ;
-                        offset = zBest - infinityZ;
-                        clamp.sensorInside = true;
-                    }
-                    out->infinityZ = infinityZ;
                     out->insideBelowMm = std::max(reach.smallestOffsetMm, reach.clearZ - infinityZ);
-                    if (clamp.sensorInside) {
-                        const double held = heldMm ? *heldMm : tracedHold(*out, &out->holdTraces);
-                        if (held > offset) {
-                            offset = held;
-                            zBest = infinityZ + offset;
+                    double limit = out->insideBelowMm;
+                    if ((out->insideBelowMm < 0.) && (offset < limitCeiling(*out))) {
+                        if (std::isnan(p.sensorLimitMm)) {
+                            limit = tracedLimit(*out, cancelled, &out->limitTraces);
+                            if (std::isnan(limit)) {
+                                return fail("cancelled");
+                            }
+                        } else {
+                            limit = std::max(limit, p.sensorLimitMm);
                         }
                     }
+                    if (offset < limit) {
+                        offset = limit;
+                        clamp.sensorInside = true;
+                    }
+                    zBest = infinityZ + offset;
                     S = reach.focusDistanceForOffsetMm(offset, p.focalLengthMm);
                     if (!std::isfinite(S) || (S == 0.)) {
                         return fail("cannot focus at that distance");
@@ -3218,23 +3232,23 @@ namespace LensTrace {
     }
 
     bool
-    LensTable::sensorHold(const Optics::Prescription& lens,
-                          const Optics::GlassCatalogue& catalogue,
-                          const LensTableParams& p,
-                          bool traceHeld,
-                          LensSensorHold* out,
-                          std::string* error)
+    LensTable::sensorLimit(const Optics::Prescription& lens,
+                           const Optics::GlassCatalogue& catalogue,
+                           const LensTableParams& p,
+                           LensSensorLimit* out,
+                           std::string* error,
+                           const std::function<bool()>& cancelled)
     {
         LensTableParams inside = p;
         inside.filmbackOffsetMm = -std::numeric_limits<double>::max();
-        const double bound = -std::numeric_limits<double>::infinity();
+        inside.sensorLimitMm = std::numeric_limits<double>::quiet_NaN();
         FocusedBuild f;
-        if (!focusBuild(lens, catalogue, inside, &f, error, traceHeld ? nullptr : &bound)) {
+        if (!focusBuild(lens, catalogue, inside, &f, error, cancelled)) {
             return false;
         }
         out->insideBelowMm = f.insideBelowMm;
-        out->heldMm = traceHeld ? f.clamp.filmbackOffsetMm : std::numeric_limits<double>::quiet_NaN();
-        out->traces = f.holdTraces;
+        out->limitMm = f.clamp.filmbackOffsetMm;
+        out->traces = f.limitTraces;
 
         return true;
     }
@@ -3245,14 +3259,15 @@ namespace LensTrace {
                                        const LensTableParams& p,
                                        std::string* error)
     {
-        const double bound = -std::numeric_limits<double>::infinity();
+        LensTableParams unheld = p;
+        unheld.sensorLimitMm = -std::numeric_limits<double>::infinity();
         FocusedBuild f;
-        if (!focusBuild(lens, catalogue, p, &f, error, &bound)) {
+        if (!focusBuild(lens, catalogue, unheld, &f, error)) {
             return false;
         }
         if (std::isnan(f.p.filmbackOffsetMm) || !(p.filmbackOffsetMm < 0.)) {
             if (error) {
-                *error = "the sensor's hold probes a negative Filmback Offset";
+                *error = "the sensor's limit probes a negative Filmback Offset";
             }
 
             return false;
@@ -3318,7 +3333,7 @@ namespace LensTrace {
         LensStageLog* const stages = LensStageLog::current();
         LensStageLog::Timer focusTimer(stages, LensStageLog::Focus);
         FocusedBuild focused;
-        if (!focusBuild(lens, catalogue, params, &focused, error)) {
+        if (!focusBuild(lens, catalogue, params, &focused, error, cancelled)) {
             return std::shared_ptr<LensTable>();
         }
         focusTimer.stop();
@@ -3408,12 +3423,10 @@ namespace LensTrace {
         tab->_entryFailed.assign(3 * nU * nR, 0);
         tab->_entryDark.assign(3 * nU * nR, 0);
 
-        // Held by the table so tracePoint() traces with the same optics.
-        const Channel chCopy[3] = { ch[0], ch[1], ch[2] };
         const double focal = p.focalLengthMm;
         const Optics::PupilTerms terms = p.terms;
         const double fieldRadius = std::max(1e-9, p.fieldRadiusMm);
-        tab->_sampler = objectSampler(chCopy, zEP, S, focal, frontSemi, aniso, terms, fieldRadius);
+        tab->_sampler = objectSampler(ch, zEP, S, focal, frontSemi, aniso, terms, fieldRadius);
 
         // Colour off traces green only and copies it to red and blue below.
         const int firstChannel = p.colour ? 0 : 1, lastChannel = p.colour ? 2 : 1;
@@ -3447,7 +3460,7 @@ namespace LensTrace {
             out->frontX = t.frontX;
             out->frontY = t.frontY;
             out->base = t.base;
-            out->channel = chCopy[c];
+            out->channel = ch[c];
             out->channel.cosine = t.cosine;
             out->channel.sine = t.sine;
             if (t.pupil) {
@@ -3664,7 +3677,7 @@ namespace LensTrace {
                 for (size_t iu = 0; iu < nU; ++iu) {
                     for (size_t ir = 0; ir < nR; ++ir) {
                         if (!tab->_fieldGrid) {
-                            LensGridJob::Task t { chCopy[c].wavelength, tab->_u[iu], tab->_rho[ir] * p.fieldRadiusMm, true };
+                            LensGridJob::Task t { ch[c].wavelength, tab->_u[iu], tab->_rho[ir] * p.fieldRadiusMm, true };
                             t.pupil = !p.terms.neutral();
                             t.channel = c;
                             t.symmetric = !oddPattern(p.terms);
@@ -3674,7 +3687,7 @@ namespace LensTrace {
                             continue;
                         }
                         const double hx = tab->_field[ir % nF] * p.fieldRadiusMm, hy = tab->_field[ir / nF] * p.fieldRadiusMm;
-                        LensGridJob::Task t { chCopy[c].wavelength, tab->_u[iu], hy != 0. ? std::hypot(hx, hy) : hx, true };
+                        LensGridJob::Task t { ch[c].wavelength, tab->_u[iu], hy != 0. ? std::hypot(hx, hy) : hx, true };
                         if (hy != 0.) {
                             t.cosine = hx / t.heightMm;
                             t.sine = hy / t.heightMm;
@@ -4324,6 +4337,19 @@ namespace LensTrace {
             view->_p.terms.phase = terms.phase;
             view->widenReachForPhase();
         }
+
+        return view;
+    }
+
+    std::shared_ptr<const LensTable>
+    LensTable::withSensorHeld(const std::shared_ptr<const LensTable>& atLimit)
+    {
+        if (!atLimit) {
+            return atLimit;
+        }
+        // Keeps atLimit's GPU layout: the kernels are the same, so one upload serves both.
+        std::shared_ptr<LensTable> view = std::make_shared<LensTable>(*atLimit);
+        view->_focusClamp.sensorInside = true;
 
         return view;
     }

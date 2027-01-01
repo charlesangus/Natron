@@ -183,31 +183,13 @@ public:
     bool knobChanged(KnobI* k) const;
 
     /**
-     * @brief The distance from the entrance pupil, in millimetres, the selected lens focuses at with
-     * its sensor offsetMm beyond the back focus, scaled to table's focal length and measured at the
-     * green wavelength like the table's own focusing. It is signed: +infinity at offset 0 and
-     * negative where the focus is virtual, past infinity. False when the lens cannot be read or
-     * has no paraxial focus.
-     **/
-    bool focusDistanceForOffset(const KnobReader& reader,
-                                const LensTrace::LensTableParams& table,
-                                double offsetMm,
-                                double* focusDistanceMm) const WARN_UNUSED_RETURN;
-
-    /**
-     * @brief The focus distance, in mm from the entrance pupil, a table's build renders table's
-     * Filmback Offset at when the offset puts the sensor inside the selected lens: the traced hold's,
-     * kept by the table cache. False when the offset does not, or the lens cannot be read.
-     **/
-    bool sensorHeldFocusMm(const KnobReader& reader,
-                           const LensTrace::LensTableParams& table,
-                           double* focusDistanceMm) const WARN_UNUSED_RETURN;
-
-    /**
      * @brief How near the selected lens focuses at table's focal length, as a table's build
-     * focuses it. False when the lens cannot be read or has no paraxial focus.
+     * focuses it. For a negative Filmback Offset in table, reach's sensorLimitMm is the table
+     * cache's traced limit: traced here when effect is rendering off the user interface's thread,
+     * else only when already known. False when the lens cannot be read or has no paraxial focus.
      **/
-    bool focusReach(const KnobReader& reader,
+    bool focusReach(const EffectInstance* effect,
+                    const KnobReader& reader,
                     const LensTrace::LensTableParams& table,
                     LensTrace::LensFocusReach* reach) const WARN_UNUSED_RETURN;
 
@@ -269,9 +251,13 @@ public:
              const std::string& message,
              MessageTypeEnum type = eMessageTypeError);
 
+    /// Takes back the last message posted only when it was a warning.
+    void clearWarning(const NodePtr& node);
+
 private:
     std::mutex _mutex;
     std::string _error;
+    MessageTypeEnum _type = eMessageTypeError;
 };
 
 /**
@@ -350,7 +336,8 @@ std::string tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
 
 /**
  * @brief offsetMm held within reach: the Filmback Offset a table's build focuses at, by the
- * paraxial focus the node's own depth of field reads.
+ * paraxial focus the node's own depth of field reads. A negative offset is held at reach's
+ * sensorLimitMm when known, else at its paraxial smallestOffsetMm.
  **/
 double tracedReachableOffsetMm(const LensTrace::LensFocusReach& reach,
                                double offsetMm) WARN_UNUSED_RETURN;

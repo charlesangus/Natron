@@ -594,7 +594,7 @@ TEST_F(PersistentMessageTest, ClearedMessageReportsNoType)
     EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearPersistentMessageForPreview kept the type";
 
     node->setPersistentMessage(eMessageTypeWarning, "scripted warning");
-    NATRON_PYTHON_NAMESPACE::Effect effect(node);
+    Natron::Python::Effect effect(node);
     EXPECT_EQ(eMessageTypeWarning, effect.getPersistentMessageType());
     node->clearPersistentMessage(false);
     EXPECT_EQ(eMessageTypeInfo, effect.getPersistentMessageType()) << "the Python reader kept the type";

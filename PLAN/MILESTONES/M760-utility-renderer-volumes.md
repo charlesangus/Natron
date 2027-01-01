@@ -116,6 +116,12 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - Lights with shadows off get no self-shadowing, and volumes don't shadow each other.
   - The 128³ build cost is unmeasured; the P8 bench should report it.
 
+- 2027-01-01 — P2.T4 (code 26f2d705ad):
+  - The ambient adds albedo × the linked domes' mean radiance (weighted by solid angle) × the step's opacity, dimmed by the first self-shadow grid in light order.
+  - Volume Dome Ambient (default on) restarts the progressive render without rebuilding the scene.
+  - A UDIM or unloadable dome texture contributes its plain radiance.
+  - P3.T1 must upload the per-light dome radiance list.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -162,7 +168,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - verify: `NatronUtilityVolumeTest.*`: a sphere VDB lit from one side is darker on its far side than its near side by a margin; a uniform box's in-scatter matches the analytic single-scatter value for a distant light within 3%; a second pass with no edits rebuilds no grid (a build counter); a light move rebuilds only that light's grids.
   - size: L
 
-- [ ] M760.P2.T4 — Dome ambient term and its setting
+- [x] M760.P2.T4 — Dome ambient term and its setting
   - files: `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Wavefront.cpp` (dome light average colour), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h/.cpp` (`volumeDomeAmbient` setting, default on)
   - approach: when the setting is on, each step adds the dome lights' average radiance (computed once per frame from the dome texture or colour) × the volume's albedo, dimmed by the self-shadow grid's value at the sample when a grid already exists for some light (no grid is built for it). No rays.
   - verify: `NatronUtilityVolumeTest.*`: under a dome-only rig a volume is lit with the setting on and unlit (emission only) with it off; turning it off leaves a spot-lit render unchanged.

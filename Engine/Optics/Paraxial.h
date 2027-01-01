@@ -85,6 +85,40 @@ namespace Optics {
                  std::string* error,
                  const std::vector<double>& mediumIndex = {});
 
+    // The spacings the air gap after surface gap can take: closed until the two surfaces bounding it
+    // come within 0.05 mm, comparing their sags height by height in each meridian out to the paraxial
+    // beam's footprint there (capped by the semi-diameters), and opened to its design spacing plus
+    // focalLengthMm. The design spacing is always inside. False for a gap index with no surface
+    // behind it.
+    bool frontGroupTravel(const Prescription& lens,
+                          int gap,
+                          double focalLengthMm,
+                          const std::vector<double>& mediumIndex,
+                          double* minSpacing,
+                          double* maxSpacing);
+
+    // The spacing of the air gap after surface gap that brings the paraxial x-z and y-z images of
+    // one axial object together. The object sits distanceMm in front of the y-z entrance pupil, as
+    // focusTo places it, and may be negative. The lens's own spacing is kept when its split is
+    // already under 1e-6 of the y-z focal length. Past frontGroupTravel, with the y-z focal length,
+    // the spacing stops at the nearer end of travel and *limited is set. False with *error set for a
+    // gap index out of range or a lens with no paraxial focus in either meridian.
+    bool focusFrontGroup(const Prescription& lens,
+                         double distanceMm,
+                         int gap,
+                         const std::vector<double>& mediumIndex,
+                         double* spacing,
+                         bool* limited,
+                         std::string* error);
+
+    // The surface index of the air gap a front anamorphic group focuses by, or -1 for a lens that
+    // focuses by the sensor alone. The candidates are the air gaps between anamorphic surfaces ahead
+    // of the stop; with every anamorphic surface behind the stop, the gaps between all of them, but
+    // only when no surface ahead of the first has power. Of several, the one whose travel focuses
+    // nearest wins, then the one that moves the x-z image against the y-z one fastest.
+    int frontFocusGap(const Prescription& lens,
+                      const std::vector<double>& mediumIndex = {});
+
 } // namespace Optics
 } // namespace Natron
 

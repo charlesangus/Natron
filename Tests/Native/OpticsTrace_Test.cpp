@@ -1591,3 +1591,248 @@ TEST(OpticsParaxial, BiconicAndToroidHavePowerPerMeridian)
     lens.surfaces.push_back(biconic(50., 100.));
     EXPECT_TRUE(lens.isAnamorphic());
 }
+
+namespace {
+
+const char* const kAnamorphicFixture = NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx";
+// The front cylinder group's air gap in anamorphic_2x.zmx: its 36.238854 mm spacing.
+const int kFixtureGap = 2;
+
+// Each surface's index at 550 nm with Schott glass, as the lens table focuses.
+std::vector<double>
+greenIndex(const Prescription& lens)
+{
+    static GlassCatalogue catalogue;
+    static const bool loaded = [] {
+        std::string error;
+
+        return catalogue.load(NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json", &error);
+    }();
+    EXPECT_TRUE(loaded);
+    const TraceSystem media(lens, catalogue, "Schott", 0., { 550. });
+    std::vector<double> out;
+    for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+        out.push_back(media.ior((int)i, 0));
+    }
+
+    return out;
+}
+
+// The x-z image less the y-z image of the object distanceMm in front of the y-z entrance pupil.
+double
+splitAt(const Prescription& lens,
+        double distanceMm,
+        const std::vector<double>& ior)
+{
+    ParaxialFacts y, x;
+    std::string error;
+    EXPECT_TRUE(paraxialFacts(lens, &y, &error, ior, Meridian::YZ)) << error;
+    EXPECT_TRUE(paraxialFacts(lens, &x, &error, ior, Meridian::XZ)) << error;
+    double zY = 0., zX = 0.;
+    EXPECT_TRUE(focusTo(lens, distanceMm, &zY, &error, ior, Meridian::YZ)) << error;
+    EXPECT_TRUE(focusTo(lens, distanceMm + x.entrancePupilZ - y.entrancePupilZ, &zX, &error, ior, Meridian::XZ)) << error;
+
+    return zX - zY;
+}
+
+} // namespace
+
+TEST(OpticsFrontFocus, FixtureAtItsDesignDistanceKeepsItsGap)
+{
+    const Prescription lens = load(kAnamorphicFixture);
+    ASSERT_NEAR(lens.surfaces[kFixtureGap].spacing, 36.238854, 1e-9);
+    const std::vector<double> ior = greenIndex(lens);
+    double spacing = 0.;
+    bool limited = true;
+    std::string error;
+    ASSERT_TRUE(focusFrontGroup(lens, 5000., kFixtureGap, ior, &spacing, &limited, &error)) << error;
+    EXPECT_NEAR(spacing, 36.238854, 1e-3);
+    EXPECT_FALSE(limited);
+}
+
+TEST(OpticsFrontFocus, ASolvedGapIsKeptExactly)
+{
+    Prescription lens = load(kAnamorphicFixture);
+    const std::vector<double> ior = greenIndex(lens);
+    double spacing = 0.;
+    bool limited = true;
+    std::string error;
+    ASSERT_TRUE(focusFrontGroup(lens, 3000., kFixtureGap, ior, &spacing, &limited, &error)) << error;
+    lens.surfaces[kFixtureGap].spacing = spacing;
+    double again = 0.;
+    ASSERT_TRUE(focusFrontGroup(lens, 3000., kFixtureGap, ior, &again, &limited, &error)) << error;
+    EXPECT_EQ(again, spacing);
+    EXPECT_FALSE(limited);
+}
+
+TEST(OpticsFrontFocus, SolvedGapBringsXAndYTogether)
+{
+    const Prescription lens = load(kAnamorphicFixture);
+    const std::vector<double> ior = greenIndex(lens);
+    for (const double S : { 2000., 12000., -5000. }) {
+        double spacing = 0.;
+        bool limited = true;
+        std::string error;
+        ASSERT_TRUE(focusFrontGroup(lens, S, kFixtureGap, ior, &spacing, &limited, &error)) << error;
+        EXPECT_FALSE(limited) << S;
+        EXPECT_GT(std::fabs(splitAt(lens, S, ior)), 0.1) << S;
+        Prescription moved = lens;
+        moved.surfaces[kFixtureGap].spacing = spacing;
+        EXPECT_LT(std::fabs(splitAt(moved, S, ior)), 1e-4) << S;
+    }
+}
+
+// Nearer focus closes the gap, as a Galilean front group focuses.
+TEST(OpticsFrontFocus, GapIsMonotoneInDistance)
+{
+    const Prescription lens = load(kAnamorphicFixture);
+    const std::vector<double> ior = greenIndex(lens);
+    double previous = 0.;
+    for (const double S : { 500., 1000., 2000., 5000., 12000., 1e5, 1e7 }) {
+        double spacing = 0.;
+        bool limited = true;
+        std::string error;
+        ASSERT_TRUE(focusFrontGroup(lens, S, kFixtureGap, ior, &spacing, &limited, &error)) << error;
+        EXPECT_FALSE(limited) << S;
+        EXPECT_GT(spacing, previous) << S;
+        previous = spacing;
+    }
+}
+
+TEST(OpticsFrontFocus, TravelRunsFromTheSurfacesMeetingToOneFocalLengthOpen)
+{
+    const Prescription lens = load(kAnamorphicFixture);
+    const std::vector<double> ior = greenIndex(lens);
+    double lo = 0., hi = 0.;
+    ASSERT_TRUE(frontGroupTravel(lens, kFixtureGap, 50., ior, &lo, &hi));
+    EXPECT_NEAR(lo, 0.05, 1e-12);
+    EXPECT_NEAR(hi, 36.238854 + 50., 1e-9);
+    EXPECT_FALSE(frontGroupTravel(lens, (int)lens.surfaces.size() - 1, 50., ior, &lo, &hi));
+    EXPECT_FALSE(frontGroupTravel(lens, -1, 50., ior, &lo, &hi));
+}
+
+namespace {
+
+// The fixture with both surfaces of its focus gap 1 mm across, narrower than the beam there, so the
+// travel compares them out to their rims. Each sag is a polynomial term with no paraxial power,
+// reaching rimSag behind its vertex at the rim: an r^4 term, or a y^4 one on a toroid flat in x.
+Prescription
+fixtureWithGapSags(double frontSag,
+                   bool frontInYOnly,
+                   double backSag,
+                   bool backInYOnly)
+{
+    Prescription lens = load(kAnamorphicFixture);
+    const auto shape = [](Surface& s, double rimSag, bool inYOnly) {
+        s.semiDiameter = 1.;
+        s.type = inYOnly ? SurfaceType::Toroidal : SurfaceType::EvenAsphere;
+        s.rotationRadius = 0.;
+        s.coefficients = { 0., rimSag };
+    };
+    shape(lens.surfaces[kFixtureGap], frontSag, frontInYOnly);
+    shape(lens.surfaces[kFixtureGap + 1], backSag, backInYOnly);
+
+    return lens;
+}
+
+double
+closedSpacing(const Prescription& lens)
+{
+    double lo = 0., hi = 0.;
+    EXPECT_TRUE(frontGroupTravel(lens, kFixtureGap, 50., greenIndex(lens), &lo, &hi));
+
+    return lo;
+}
+
+} // namespace
+
+TEST(OpticsFrontFocus, TravelStopsWhereTheSurfacesMeetInEitherMeridian)
+{
+    // The front surface reaching back 2 mm at its rim closes the gap to 2.05 mm.
+    EXPECT_NEAR(closedSpacing(fixtureWithGapSags(2., false, 0., false)), 2.05, 1e-9);
+    // A back surface curving away just as far leaves the full travel: heights are compared one by
+    // one, not the two rims' worst sags summed.
+    EXPECT_NEAR(closedSpacing(fixtureWithGapSags(2., false, 2., false)), 0.05, 1e-9);
+    // The back surface curving away in y only still meets the front one in x.
+    EXPECT_NEAR(closedSpacing(fixtureWithGapSags(2., false, 2., true)), 2.05, 1e-9);
+    // The front surface reaching back in y only clears a back surface curving away in both.
+    EXPECT_NEAR(closedSpacing(fixtureWithGapSags(2., true, 2., false)), 0.05, 1e-9);
+}
+
+// Past the beam's footprint the surfaces may meet: the travel looks only as far out as light goes.
+TEST(OpticsFrontFocus, TravelIgnoresTheRimOutsideTheBeam)
+{
+    Prescription lens = load(kAnamorphicFixture);
+    Surface& front = lens.surfaces[kFixtureGap];
+    const double beam = front.semiDiameter;
+    front.semiDiameter = 10. * beam;
+    front.type = SurfaceType::EvenAsphere;
+    front.coefficients = { 0., 2. / std::pow(front.semiDiameter, 4.) };
+    const double lo = closedSpacing(lens);
+    EXPECT_GT(lo, 0.05);
+    EXPECT_LT(lo, 0.05 + 2. * std::pow(0.1, 4.) + 1e-12);
+}
+
+// The travel is a physical limit: past it the gap stops there and the solve says so.
+TEST(OpticsFrontFocus, ShortTravelStopsAtItsLimit)
+{
+    const Prescription lens = fixtureWithGapSags(35.5 - 0.05, false, 0., false);
+    const std::vector<double> ior = greenIndex(lens);
+    double spacing = 0.;
+    bool limited = false;
+    std::string error;
+    ASSERT_TRUE(focusFrontGroup(lens, 2000., kFixtureGap, ior, &spacing, &limited, &error)) << error;
+    EXPECT_TRUE(limited);
+    EXPECT_NEAR(spacing, 35.5, 1e-9);
+    ASSERT_TRUE(focusFrontGroup(lens, 12000., kFixtureGap, ior, &spacing, &limited, &error)) << error;
+    EXPECT_FALSE(limited);
+}
+
+TEST(OpticsFrontFocus, FixtureFocusesByItsCylinderGroupsAirGap)
+{
+    const Prescription lens = load(kAnamorphicFixture);
+    EXPECT_EQ(frontFocusGap(lens, greenIndex(lens)), kFixtureGap);
+    EXPECT_EQ(frontFocusGap(lens), kFixtureGap);
+}
+
+TEST(OpticsFrontFocus, SphericalLensHasNoFocusGap)
+{
+    Prescription lens;
+    ASSERT_TRUE(builtinLens("dgauss50", &lens));
+    EXPECT_EQ(frontFocusGap(lens), -1);
+}
+
+// A cylinder pair behind a powered spherical group is a rear anamorphic: the sensor focuses it.
+TEST(OpticsFrontFocus, RearCylinderGroupHasNoFocusGap)
+{
+    Prescription lens;
+    ASSERT_TRUE(builtinLens("dgauss50", &lens));
+    const double back = lens.surfaces.back().spacing;
+    lens.surfaces.back().spacing = 2.;
+    const auto cylinder = [](double curvature, double spacing, double nd) {
+        Surface s;
+        s.type = SurfaceType::CylinderX;
+        s.curvature = curvature;
+        s.spacing = spacing;
+        s.semiDiameter = 8.;
+        s.nd = nd;
+
+        return s;
+    };
+    lens.surfaces.push_back(cylinder(-1. / 60., 2., 1.5168));
+    lens.surfaces.push_back(cylinder(0., 4., 1.));
+    lens.surfaces.push_back(cylinder(1. / 40., 2., 1.5168));
+    lens.surfaces.push_back(cylinder(0., back, 1.));
+    ASSERT_TRUE(lens.isAnamorphic());
+    EXPECT_EQ(frontFocusGap(lens), -1);
+}
+
+TEST(OpticsFrontFocus, AGapWithNoSurfaceBehindItFails)
+{
+    const Prescription lens = load(kAnamorphicFixture);
+    double spacing = 0.;
+    bool limited = false;
+    std::string error;
+    EXPECT_FALSE(focusFrontGroup(lens, 2000., (int)lens.surfaces.size() - 1, {}, &spacing, &limited, &error));
+    EXPECT_FALSE(error.empty());
+}

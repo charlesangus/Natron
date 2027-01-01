@@ -303,9 +303,8 @@ float4 cardPixel(CardParams c, int2 p)
     const bool jacobian = (c.flags & kCardJacobian) != 0;
     const bool clampOn = (c.flags & kCardClamp) != 0;
     const ResampleSource src = cardSource(c);
-    // cardCoord has one call site, in a loop over the centre and its four neighbours, with no
-    // array the loop indexes: lavapipe compiles the pipeline inside the first submit, and five
-    // inlined copies of cardCoord and its two lens models take longer than the device wait.
+    // Keep cardCoord at one call site: lavapipe compiles the pipeline inside the first submit, and
+    // five inlined copies took long enough to approach the device fence wait.
     const uint taps = (src.valid && jacobian) ? 5u : 1u;
     float4 acc = zero;
     for (uint s = 0; s < c.samples; ++s)

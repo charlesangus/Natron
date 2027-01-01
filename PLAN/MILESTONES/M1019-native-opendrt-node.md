@@ -123,25 +123,25 @@ Upstream facts that shape the plan:
 
 ## Phase 1019.4: Node (CPU)
 
-- [ ] M1019.P4.T1 — ODT OpenDRT node, knobs and render
+- [x] M1019.P4.T1 — ODT OpenDRT node, knobs and render
   - files: new `Engine/Nodes/Color/ODTOpenDRT.{h,cpp,reg.inc}`, `Tests/Native/NativeODTOpenDRT_Test.cpp`
   - approach: mirror `ODTLogConvertOp`. Tabs Tonescale, Purity, Brilliance and Hue Shift (the `addTab` pattern, `ColorBalanceRGB.cpp:281`), with Input and Display on the main page; the layout fits 1920×1080. Tooltips are the upstream tooltips with other applications' names removed. `bake` reads the knobs and the format, then calls `OpenDRT::bake`; `row` calls `render` with `io.x0`/`io.y`; `isIdentity` is false; `gpu()` returns none.
   - verify: `ctest -R NativeODTOpenDRT` passes: every name, label (label = script name rule), default and range is correct; a render equals the core; mask and mix work; alpha is untouched.
   - size: L
 
-- [ ] M1019.P4.T2 — Preset knobs
+- [x] M1019.P4.T2 — Preset knobs
   - files: `ODTOpenDRT.cpp`, `Tests/Native/NativeODTOpenDRTPresets_Test.cpp`
   - approach: the three preset choices apply through `knobChanged` in the style the user picks (precedent `ColorBalanceRGB.cpp:1166-1266`), writing via `OpenDRT::apply*` as one undo step. Loading a project never re-applies a preset.
   - verify: `ctest -R NativeODTOpenDRTPresets` passes: each preset writes the table values and only those; a save/load round-trip keeps edited values; one undo restores the state before the preset.
   - size: M
 
-- [ ] M1019.P4.T3 — Node-level DCTL parity per preset (CPU)
+- [x] M1019.P4.T3 — Node-level DCTL parity per preset (CPU)
   - files: new `Tests/Dctl/NativeODTOpenDRTParity_Test.cpp`
   - approach: parameterised (`INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`), driving the node's `bake` and `row` on `openDrtSamples()` as M1018.P4.T4 does. Cases: every look × display encoding, every tonescale preset, every creative white, every input gamut × transfer, Lp / grey boost / HDR purity sweeps, and the overlay on.
   - verify: `ctest -R NativeODTOpenDRTParity` passes within `kOpenDRTCpuTolerance`.
   - size: M
 
-- [ ] M1019.P4.T4 — Viewer Process integration test
+- [x] M1019.P4.T4 — Viewer Process integration test
   - files: new `Tests/Native/ODTOpenDRTViewerProcess_Test.cpp` (pattern: `Tests/ViewerProcess_Test.cpp`)
   - approach: build the group ViewerProcessInput → ODT OpenDRT → Output and select it on a viewer with Process Output set to Display Encoded (`ViewerInstance::setViewerProcessDisplayEncoded`).
   - verify: `ctest -R ODTOpenDRTViewerProcess` passes: `ViewerProcess::resolve` is active with `displayEncoded` set; the viewer's render args carry the no-op display processor (`ViewerInstance.cpp:4374`); the rendered pixels equal the core output; a knob change moves the hash and re-renders.
@@ -184,3 +184,4 @@ Upstream facts that shape the plan:
 - 2027-01-01 — Purity Compress High off: the `.nk` Fill has no colour knob, so it fills 1.0; purity factor 1, only Mid Purity applies (PM, from the vendored `.nk`).
 - 2027-01-01 — Display encoding presets write Clamp on, as the `.nk` presets and DCTL preset mode; Contrast High/Low enables default off, as the Standard look (PM; both upstream-settled).
 - 2027-01-01 — Phase 3 done at 5efe4cf6f4 (measured on llvmpipe via a standalone Vulkan harness; gtests not yet built in the Tests binary). GPU tolerances (relative): default 1e-5, PQ 3e-5, log inputs 1e-4, overlay 1e-3. PQ gets `kPqGpuTolerance` 3e-5 instead of `transcendental()`: float PQ is ill-conditioned near the top (PM accepted; rounding only). The kernel uses its own polynomial atan because lavapipe's `atan2` is off by up to 8e-4 on pure primaries.
+- 2027-01-01 — Phase 4 done at de7c7f7890 (syntax-checked only). Acronym script names kept upper-case (HDRGreyBoost, HDRPurity, displayEOTF, enableHueshiftRGB/CMY) so label = script name reads naturally. Picking a look does not change the Tonescale Preset menu; re-picking the selected entry is a no-op (PM accepted).

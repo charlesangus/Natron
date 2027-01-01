@@ -76,5 +76,7 @@ if(NATRON_GPU)
                      FLAGS -fp-mode precise -I ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels)
     slang_add_kernel(utility_volume_composite ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/VolumeComposite.slang
                      ENTRY utilityVolumeComposite FLAGS -fp-mode precise)
-    target_link_libraries(NatronEngine PRIVATE utility_volume_march utility_volume_composite)
+    slang_add_kernel(utility_volume_shadow ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/VolumeShadow.slang
+                     ENTRY utilityVolumeShadowBuild FLAGS -fp-mode precise -I ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels)
+    target_link_libraries(NatronEngine PRIVATE utility_volume_march utility_volume_composite utility_volume_shadow)
 endif()

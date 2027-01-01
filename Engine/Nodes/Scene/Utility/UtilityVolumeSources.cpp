@@ -88,16 +88,18 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
                            const KernelShadeBuffers& tables,
                            const std::atomic<bool>& stop,
                            int threads,
-                           UtilityVolumeFrameSources* state)
+                           UtilityVolumeFrameSources* state,
+                           bool buildShadows)
 {
     const utilityProfile::Scope timed(utilityProfile::Stage::VolumeGrids);
 
     state->sources.clear();
     state->lights.clear();
+    state->shadowRequests.clear();
     if (snapshot.volumeInstances.empty()) {
         state->grids.clear();
         state->gridsRead = false;
-        if (snapshot.volumeShadows) {
+        if (snapshot.volumeShadows && buildShadows) {
             snapshot.volumeShadows->retainOnly(std::set<UtilityVolumeShadowCache::Key>());
         }
 
@@ -227,8 +229,10 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
         for (std::size_t l = 0; l < lightLinks.size(); ++l) {
             source.lit[l] = inCategory(lightLinks[l].first) ? 1u : 0u;
         }
-        if ((source.grid || utilityVolumeIsNoisyBox(source)) && snapshot.volumeShadows) {
-            source.shadows.resize(state->lights.size());
+        if ((source.grid || utilityVolumeIsNoisyBox(source)) && (snapshot.volumeShadows || !buildShadows)) {
+            if (buildShadows) {
+                source.shadows.resize(state->lights.size());
+            }
             for (std::size_t l = 0; l < state->lights.size(); ++l) {
                 const KernelLightRecord& light = state->lights[l];
 
@@ -241,6 +245,15 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
                 key.volume = instance.volume;
                 key.instance = instance.instanceIndex;
                 key.light = lightNames[l];
+                if (!buildShadows) {
+                    UtilityVolumeShadowRequest request;
+
+                    request.source = state->sources.size();
+                    request.light = l;
+                    request.key = key;
+                    state->shadowRequests.push_back(request);
+                    continue;
+                }
                 shadowKeys.insert(key);
                 if (!snapshot.volumeShadows->acquire(key, source, light, parallel, &stop, &source.shadows[l])) {
                     return false;
@@ -249,7 +262,7 @@ utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
         }
         state->sources.push_back(std::move(source));
     }
-    if (snapshot.volumeShadows) {
+    if (snapshot.volumeShadows && buildShadows) {
         snapshot.volumeShadows->retainOnly(shadowKeys);
     }
 

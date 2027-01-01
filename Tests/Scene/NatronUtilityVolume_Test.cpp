@@ -2896,4 +2896,44 @@ TEST(NatronUtilityVolumeTest, GpuMatchesCpuInWhatTheMaterialControlsChange)
     expectColourChangesTheScatteredColourOnly(kUtilityDeviceGpu);
     expectEmissionLightsAnUnlitScene(kUtilityDeviceGpu);
 }
+
+// The sphere light's grid marches toward a point, the sun's along a direction.
+TEST(NatronUtilityVolumeTest, GpuMatchesCpuUnderADistantAndASphereLight)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+    expectSameImage(renderOnBothDevices(kTwoLights), "distant and sphere light");
+}
+
+TEST(NatronUtilityVolumeTest, GpuRenderPassesReuseShadowGridsUntilALightMoves)
+{
+    UtilityGpuRuntime runtime;
+
+    VOLUME_GPU_OR_SKIP(runtime);
+
+    CameraRender render(kTwoLights);
+
+    render.setDevice(kUtilityDeviceGpu);
+    render.render(1.);
+    ASSERT_EQ(0u, render.textStat(kUtilityStatDevice).rfind("GPU", 0)) << render.textStat(kUtilityStatDevice) << ": " << render.textStat(kUtilityStatWarning);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene != nullptr);
+    ASSERT_TRUE(scene->volumeShadows() != nullptr);
+    EXPECT_EQ(2u, scene->volumeShadows()->gpuBuildCount());
+    EXPECT_EQ(0u, scene->volumeShadows()->buildCount());
+
+    render.render(1.);
+    EXPECT_EQ(2u, scene->volumeShadows()->gpuBuildCount());
+
+    const UsdAttribute rotate = render.stage()->GetPrimAtPath(SdfPath("/World/Sun")).GetAttribute(TfToken("xformOp:rotateXYZ"));
+
+    ASSERT_TRUE(rotate.IsValid());
+    ASSERT_TRUE(rotate.Set(GfVec3f(0.f, 45.f, 0.f)));
+    render.render(1.);
+    EXPECT_EQ(3u, scene->volumeShadows()->gpuBuildCount());
+    EXPECT_EQ(0u, scene->volumeShadows()->buildCount());
+}
 #endif // NATRON_HAVE_GPU

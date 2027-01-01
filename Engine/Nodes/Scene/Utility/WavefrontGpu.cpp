@@ -83,6 +83,7 @@
 #include "utility_texture_mip_spirv.h"
 #include "utility_volume_composite_spirv.h"
 #include "utility_volume_march_spirv.h"
+#include "utility_volume_shadow_spirv.h"
 
 #endif // NATRON_HAVE_GPU
 
@@ -337,6 +338,14 @@ volumeCompositeDesc()
     };
 }
 
+gpu::GpuKernelDesc
+volumeShadowDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_volume_shadow_spirv, utility_volume_shadow_spirv_words, utility_volume_shadow_entry, utility_volume_shadow_storage_buffers, utility_volume_shadow_push_bytes, { utility_volume_shadow_group_size[0], utility_volume_shadow_group_size[1], utility_volume_shadow_group_size[2] }
+    };
+}
+
 // The words of Kernels/Volume.slang's tables.
 const std::uint32_t kVolumeSourceRows = 12;
 const std::uint32_t kVolumeNoGrid = 0xffffffffu;
@@ -363,10 +372,94 @@ floatBits(float value)
     return bits;
 }
 
+// A shadow grid the device holds: what it was built from, and where its values start in the buffer of them.
+struct VolumeShadowEntry {
+    UtilityVolumeShadowCache::Signature signature;
+    UtilityVolumeShadowLayout layout;
+    std::uint64_t offset = 0;
+};
+
+const std::uint64_t kVolumeShadowUnheld = ~std::uint64_t(0);
+
+// One shadow grid of the frame: its source, where its values go, and where the held buffer has them already.
+struct VolumeShadowGrid {
+    UtilityVolumeShadowLayout layout;
+    std::uint32_t source = 0;
+    std::uint64_t offset = 0;
+    std::uint64_t held = kVolumeShadowUnheld;
+};
+
+/**
+ * @brief The frame's shadow grids, their values one after the other: gridOf[s * lightCount + l] is the grid of
+ * source s toward light l in grids, or -1 for none, and entries what the device holds once they are built.
+ **/
+struct VolumeShadowPlan {
+    std::map<UtilityVolumeShadowCache::Key, VolumeShadowEntry> entries;
+    std::vector<VolumeShadowGrid> grids;
+    std::vector<std::int64_t> gridOf;
+    std::uint64_t values = 0;
+
+    // Whether the held buffer of heldValues values is these grids' as it stands.
+    bool heldAsIs(std::uint64_t heldValues) const
+    {
+        if (heldValues != values) {
+            return false;
+        }
+        for (const VolumeShadowGrid& grid : grids) {
+            if (grid.held != grid.offset) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+};
+
+// A grid held under a request's key is kept where it was built from the same source and light, as the CPU's cache
+// keeps one.
+VolumeShadowPlan
+planVolumeShadows(const UtilityVolumeFrameSources& frame,
+                  const std::map<UtilityVolumeShadowCache::Key, VolumeShadowEntry>& held)
+{
+    VolumeShadowPlan out;
+    const std::size_t lightCount = frame.lights.size();
+
+    out.gridOf.assign(frame.sources.size() * lightCount, -1);
+    for (const UtilityVolumeShadowRequest& request : frame.shadowRequests) {
+        const UtilityVolumeSource& source = frame.sources[request.source];
+        const KernelLightRecord& light = frame.lights[request.light];
+        VolumeShadowEntry entry;
+
+        if ((source.grid && !utilityVolumeIsFloatGrid(*source.grid)) || out.entries.count(request.key) || !utilityVolumeShadowLayout(source, light, &entry.layout)) {
+            continue;
+        }
+        entry.signature = UtilityVolumeShadowCache::signatureOf(source, light);
+        entry.offset = out.values;
+
+        VolumeShadowGrid grid;
+
+        grid.layout = entry.layout;
+        grid.source = static_cast<std::uint32_t>(request.source);
+        grid.offset = entry.offset;
+
+        const auto found = held.find(request.key);
+
+        if (found != held.end() && found->second.signature.matches(entry.signature) && found->second.layout.nodes() == entry.layout.nodes()) {
+            grid.held = found->second.offset;
+        }
+        out.gridOf[request.source * lightCount + request.light] = static_cast<std::int64_t>(out.grids.size());
+        out.grids.push_back(grid);
+        out.values += entry.layout.nodes();
+        out.entries.emplace(request.key, entry);
+    }
+
+    return out;
+}
+
 /**
  * @brief The frame's volume sources as Kernels/Volume.slang reads them: per source its rows, words and, per light,
- * whether the light reaches it and through which shadow grid; the float grids, each once, at the byte offsets
- * gridOffsets gives; and the shadow grids, each once, their values one after the other.
+ * whether the light reaches it and through which of shadows' grids; and the float grids, each once, at the byte
+ * offsets gridOffsets gives.
  **/
 struct VolumeTables {
     std::vector<float> rows;
@@ -375,20 +468,18 @@ struct VolumeTables {
     std::vector<std::shared_ptr<const NanoVdbGrid>> grids;
     std::vector<std::uint64_t> gridOffsets;
     std::uint64_t gridBytes = 0;
-    std::vector<std::shared_ptr<const UtilityVolumeShadowGrid>> shadows;
     std::vector<std::uint32_t> shadowHeaders;
-    std::uint64_t shadowValues = 0;
 };
 
 VolumeTables
 packVolumeTables(const UtilityVolumeFrameSources& frame,
-                 const std::vector<float>& domeMeanRadiance)
+                 const std::vector<float>& domeMeanRadiance,
+                 const VolumeShadowPlan& shadows)
 {
     VolumeTables out;
     const std::size_t lightCount = frame.lights.size();
     const bool domes = domeMeanRadiance.size() == 3 * lightCount;
     std::map<const NanoVdbGrid*, std::uint32_t> gridIndex;
-    std::map<const UtilityVolumeShadowGrid*, std::uint32_t> shadowIndex;
     const auto gridOf = [&](const std::shared_ptr<const NanoVdbGrid>& grid) -> std::uint32_t {
         const auto found = gridIndex.find(grid.get());
 
@@ -406,27 +497,16 @@ packVolumeTables(const UtilityVolumeFrameSources& frame,
 
         return index;
     };
-    const auto shadowOf = [&](const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow) -> std::uint32_t {
-        const auto found = shadowIndex.find(shadow.get());
 
-        if (found != shadowIndex.end()) {
-            return found->second;
-        }
+    for (const VolumeShadowGrid& shadow : shadows.grids) {
+        const UtilityVolumeShadowLayout& layout = shadow.layout;
 
-        const std::uint32_t index = static_cast<std::uint32_t>(out.shadows.size());
-        const std::uint64_t nodes = std::uint64_t(shadow->resolution[0]) * shadow->resolution[1] * shadow->resolution[2];
-        // utilityVolumeShadowAt() lets everything through a grid whose values do not fill its nodes.
-        const bool whole = nodes == shadow->values.size();
+        out.shadowHeaders.insert(out.shadowHeaders.end(), { floatBits(layout.boundsMin[0]), floatBits(layout.boundsMin[1]), floatBits(layout.boundsMin[2]), static_cast<std::uint32_t>(shadow.offset), floatBits(layout.boundsMax[0]), floatBits(layout.boundsMax[1]), floatBits(layout.boundsMax[2]), 0u, layout.resolution[0], layout.resolution[1], layout.resolution[2], 0u });
+    }
+    for (std::size_t s = 0; s < frame.sources.size(); ++s) {
+        const UtilityVolumeSource& source = frame.sources[s];
+        const std::int64_t* shadowOf = shadows.gridOf.data() + s * lightCount;
 
-        out.shadows.push_back(shadow);
-        out.shadowHeaders.insert(out.shadowHeaders.end(), { floatBits(shadow->boundsMin[0]), floatBits(shadow->boundsMin[1]), floatBits(shadow->boundsMin[2]), static_cast<std::uint32_t>(out.shadowValues), floatBits(shadow->boundsMax[0]), floatBits(shadow->boundsMax[1]), floatBits(shadow->boundsMax[2]), 0u, whole ? shadow->resolution[0] : 0u, whole ? shadow->resolution[1] : 0u, whole ? shadow->resolution[2] : 0u, 0u });
-        out.shadowValues += shadow->values.size();
-        shadowIndex.emplace(shadow.get(), index);
-
-        return index;
-    };
-
-    for (const UtilityVolumeSource& source : frame.sources) {
         std::uint32_t flags = 0;
         std::uint32_t density = kVolumeNoGrid;
         std::uint32_t emission = kVolumeNoGrid;
@@ -464,17 +544,17 @@ packVolumeTables(const UtilityVolumeFrameSources& frame,
                 ambient[c] = ambient[c] + domeMeanRadiance[3 * l + c];
             }
         }
-        for (const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow : source.shadows) {
-            if (shadow) {
-                ambientShadow = shadowOf(shadow);
+        for (std::size_t l = 0; l < lightCount; ++l) {
+            if (shadowOf[l] >= 0) {
+                ambientShadow = static_cast<std::uint32_t>(shadowOf[l]);
                 break;
             }
         }
         for (std::size_t l = 0; l < lightCount; ++l) {
             if (!reaches(l)) {
                 out.lit.push_back(kVolumeUnlit);
-            } else if (l < source.shadows.size() && source.shadows[l]) {
-                out.lit.push_back(shadowOf(source.shadows[l]));
+            } else if (shadowOf[l] >= 0) {
+                out.lit.push_back(static_cast<std::uint32_t>(shadowOf[l]));
             } else {
                 out.lit.push_back(kVolumeNoShadowGrid);
             }
@@ -1167,6 +1247,11 @@ struct WavefrontGpu::Implementation {
     bool uploadVolumes(const UtilityScene::Snapshot& snapshot,
                        int threads,
                        const std::atomic<bool>& stop);
+    // Builds planned's grids on the device into a buffer for its values, into which it copies the ones it keeps of
+    // volumeShadowValues, and holds that buffer for them once every build is done.
+    bool buildVolumeShadows(const VolumeShadowPlan& planned,
+                            UtilityVolumeShadowCache* cache,
+                            const std::atomic<bool>& stop);
     bool uploadChunked(const void* data,
                        std::size_t bytes,
                        const char* what,
@@ -1381,6 +1466,7 @@ struct WavefrontGpu::Implementation {
     // Null when the device could not make them, which leaves a frame with volumes to the CPU.
     std::shared_ptr<gpu::GpuKernel> volumeMarchKernel;
     std::shared_ptr<gpu::GpuKernel> volumeCompositeKernel;
+    std::shared_ptr<gpu::GpuKernel> volumeShadowKernel;
     // Null when the device cannot draw visibility buffers.
     std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
     // Null with rasterHitsKernel, or when the device could not make it, which leaves every frame unfused.
@@ -1463,7 +1549,9 @@ struct WavefrontGpu::Implementation {
     std::uint32_t volumeSourceCount = 0;
     std::uint32_t volumeLightCount = 0;
     std::vector<std::shared_ptr<const NanoVdbGrid>> volumeGridsHeld;
-    std::vector<std::shared_ptr<const UtilityVolumeShadowGrid>> volumeShadowsHeld;
+    // The shadow grids volumeShadowValues holds, by the keys the CPU's cache holds them under.
+    std::map<UtilityVolumeShadowCache::Key, VolumeShadowEntry> volumeShadowEntries;
+    std::uint64_t volumeShadowValuesHeld = 0;
     std::uint64_t volumeTablesKey = 0;
     gpu::GpuBufferHandle volumeGrids;
     gpu::GpuBufferHandle volumeShadowValues;
@@ -1640,7 +1728,7 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
 {
     volumeSourceCount = 0;
     volumeLightCount = 0;
-    if (!utilityVolumeUpdateSources(snapshot, shadeTables.buffers(), stop, threads, &volumes)) {
+    if (!utilityVolumeUpdateSources(snapshot, shadeTables.buffers(), stop, threads, &volumes, false)) {
         if (stop.load(std::memory_order_relaxed)) {
             return stopped();
         }
@@ -1651,13 +1739,15 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
     if (volumes.sources.empty()) {
         return true;
     }
-    if (!volumeMarchKernel || !volumeCompositeKernel) {
+    if (!volumeMarchKernel || !volumeCompositeKernel || !volumeShadowKernel) {
         outcome = Outcome { Status::Unsupported, "WavefrontGpu could not create its volume kernels" };
 
         return false;
     }
 
-    VolumeTables packed = packVolumeTables(volumes, shadeTables.domeMeanRadiance());
+    const VolumeShadowPlan shadowPlan = planVolumeShadows(volumes, volumeShadowEntries);
+    VolumeTables packed = packVolumeTables(volumes, shadeTables.domeMeanRadiance(), shadowPlan);
+    const std::uint64_t shadowBytes = shadowPlan.values * sizeof(float);
     const std::uint64_t range = device.info().maxStorageBufferRange;
     const std::uint64_t scratchLimit = gpu::GpuRecordContext::maxScratchBytesFor(range);
     const std::uint64_t bindLimit = scratchLimit ? scratchLimit : range;
@@ -1668,10 +1758,15 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
 
         return false;
     }
+    if (packed.gridBytes + shadowBytes > gridBudget) {
+        outcome = Outcome { Status::OverStorageRange, "WavefrontGpu: the " + std::to_string(packed.gridBytes) + " bytes of volume grids and the " + std::to_string(shadowBytes) + " bytes of their shadow grids exceed the " + std::to_string(gridBudget) + " bytes the GPU can hold of them" };
+
+        return false;
+    }
 
     const std::pair<std::uint64_t, const char*> bound[] = {
         { packed.gridBytes, "volume grids" },
-        { packed.shadowValues * sizeof(float), "volume shadow grids" },
+        { shadowBytes, "volume shadow grids" },
         { packed.rows.size() * sizeof(float), "volume sources" },
         { packed.lit.size() * sizeof(std::uint32_t), "volume lights" },
     };
@@ -1685,7 +1780,7 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
     }
 
     const bool gridsKept = volumeGrids && packed.grids == volumeGridsHeld;
-    const bool shadowsKept = volumeShadowValues && packed.shadows == volumeShadowsHeld;
+    const bool shadowsKept = volumeShadowValues && shadowPlan.heldAsIs(volumeShadowValuesHeld);
     std::uint64_t key = contentKey(packed.rows.data(), packed.rows.size() * sizeof(float));
 
     const std::array<std::pair<const void*, std::size_t>, 4> keyed = {
@@ -1726,26 +1821,6 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
         volumeGrids = std::move(buffer);
         volumeGridsHeld = packed.grids;
     }
-    if (!shadowsKept) {
-        std::vector<HostPiece> pieces;
-        gpu::GpuBufferHandle buffer;
-        VkDeviceSize offset = 0;
-
-        volumeShadowValues = gpu::GpuBufferHandle();
-        volumeShadowsHeld.clear();
-        for (const std::shared_ptr<const UtilityVolumeShadowGrid>& shadow : packed.shadows) {
-            pieces.push_back(HostPiece { reinterpret_cast<const unsigned char*>(shadow->values.data()), shadow->values.size() * sizeof(float), offset });
-            offset += shadow->values.size() * sizeof(float);
-        }
-        if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(offset, kMinTableBytes), buffer); !s) {
-            return fail("WavefrontGpu could not hold the " + std::to_string(offset) + " bytes of volume shadow grids", s);
-        }
-        if (!streamPieces(pieces, buffer.buffer(), "volume shadow grids", utilityProfile::Stage::Uploads, std::function<bool(gpu::GpuRecordContext&)>(), stop)) {
-            return false;
-        }
-        volumeShadowValues = std::move(buffer);
-        volumeShadowsHeld = packed.shadows;
-    }
     if (!tablesKept) {
         volumeTablesKey = 0;
         if (packed.shadowHeaders.empty()) {
@@ -1771,8 +1846,111 @@ WavefrontGpu::Implementation::uploadVolumes(const UtilityScene::Snapshot& snapsh
         }
         volumeTablesKey = key;
     }
+    if (!shadowsKept && !buildVolumeShadows(shadowPlan, snapshot.volumeShadows.get(), stop)) {
+        return false;
+    }
     volumeSourceCount = static_cast<std::uint32_t>(volumes.sources.size());
     volumeLightCount = static_cast<std::uint32_t>(volumes.lights.size());
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::buildVolumeShadows(const VolumeShadowPlan& planned,
+                                                 UtilityVolumeShadowCache* cache,
+                                                 const std::atomic<bool>& stop)
+{
+    // Nodes per dispatch, each dispatch its own submission: few enough that the slowest device ends one well within
+    // the submission timeout and a stop waits little, many enough that a 128-node grid takes a few dozen.
+    const std::uint32_t cellsPerDispatch = 1u << 16;
+    gpu::GpuBufferHandle buffer;
+    const std::uint64_t bytes = planned.values * sizeof(float);
+
+    if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(bytes, kMinTableBytes), buffer); !s) {
+        return fail("WavefrontGpu could not hold the " + std::to_string(bytes) + " bytes of volume shadow grids", s);
+    }
+
+    std::vector<VkBufferCopy> kept;
+    std::vector<KernelVolumeShadowParams> dispatches;
+    std::size_t built = 0;
+
+    for (const VolumeShadowGrid& grid : planned.grids) {
+        const UtilityVolumeShadowLayout& layout = grid.layout;
+        const std::uint64_t nodes = layout.nodes();
+
+        if (grid.held != kVolumeShadowUnheld && volumeShadowValues) {
+            kept.push_back(VkBufferCopy { grid.held * sizeof(float), grid.offset * sizeof(float), nodes * sizeof(float) });
+            continue;
+        }
+        ++built;
+
+        KernelVolumeShadowParams params {};
+
+        params.source = grid.source;
+        params.valueOffset = static_cast<std::uint32_t>(grid.offset);
+        params.nx = layout.resolution[0];
+        params.ny = layout.resolution[1];
+        params.nz = layout.resolution[2];
+        params.distant = layout.distant ? 1u : 0u;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                params.localToWorld[r][c] = static_cast<float>(layout.localToWorld[r][c]);
+            }
+            params.lightStep[r] = static_cast<float>(layout.light[r]);
+            params.spacingLimit[r] = static_cast<float>(layout.spacing[r]);
+        }
+        params.lightStep[3] = static_cast<float>(layout.step);
+        params.spacingLimit[3] = static_cast<float>(kUtilityVolumeShadowDepthLimit);
+        for (std::uint64_t first = 0; first < nodes; first += cellsPerDispatch) {
+            params.firstCell = static_cast<std::uint32_t>(first);
+            params.cellCount = static_cast<std::uint32_t>(std::min<std::uint64_t>(cellsPerDispatch, nodes - first));
+            dispatches.push_back(params);
+        }
+    }
+
+    const std::array<gpu::GpuBinding, 4> bindings = {
+        gpu::GpuBinding::storage(0, volumeRows.buffer()),
+        gpu::GpuBinding::storage(1, volumeWords.buffer()),
+        gpu::GpuBinding::storage(2, volumeGrids.buffer()),
+        gpu::GpuBinding::storage(3, buffer.buffer()),
+    };
+    const std::function<bool()> aborted = [&stop]() { return stop.load(std::memory_order_relaxed); };
+
+    for (std::size_t next = 0; next < dispatches.size() || !kept.empty();) {
+        if (stop.load(std::memory_order_relaxed)) {
+            return stopped();
+        }
+
+        std::unique_ptr<gpu::GpuRecordContext> ctx;
+
+        if (gpu::GpuStatus s = gpu::GpuRecordContext::create(registry, ctx, &pool); !s) {
+            return fail("WavefrontGpu could not create a record context", s);
+        }
+        ctx->setAbortCheck(aborted);
+        if (!kept.empty()) {
+            if (gpu::GpuStatus s = ctx->copyBuffer(volumeShadowValues.buffer(), buffer.buffer(), kept); !s) {
+                return fail("WavefrontGpu could not keep its volume shadow grids", s);
+            }
+            kept.clear();
+        }
+        if (next < dispatches.size()) {
+            const KernelVolumeShadowParams& params = dispatches[next++];
+
+            if (gpu::GpuStatus s = ctx->dispatchBindings(volumeShadowKernel, bindings, std::as_bytes(std::span(&params, 1)), { params.cellCount, 1, 1 }); !s) {
+                return s.aborted ? stopped() : fail("WavefrontGpu could not build its volume shadow grids", s);
+            }
+        }
+        if (gpu::GpuStatus s = ctx->submitAndWait(kSubmitTimeoutNs); !s) {
+            return s.aborted ? stopped() : fail("WavefrontGpu could not build its volume shadow grids", s);
+        }
+        stepPhase();
+    }
+    volumeShadowValues = std::move(buffer);
+    volumeShadowEntries = planned.entries;
+    volumeShadowValuesHeld = planned.values;
+    for (std::size_t g = 0; cache && g < built; ++g) {
+        cache->countGpuBuild();
+    }
 
     return true;
 }
@@ -5098,6 +5276,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         imp.volumeMarchKernel = std::move(kernel);
         if (imp.makeKernel(volumeCompositeDesc(), kernel)) {
             imp.volumeCompositeKernel = std::move(kernel);
+            if (imp.makeKernel(volumeShadowDesc(), kernel)) {
+                imp.volumeShadowKernel = std::move(kernel);
+            }
         }
     }
     imp.shadeTables.setTexelsOnDevice(true);

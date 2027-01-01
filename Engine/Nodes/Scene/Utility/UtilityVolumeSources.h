@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -38,8 +39,16 @@
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeGrid.h"
 #include "Engine/Nodes/Scene/Utility/UtilityVolumeMarch.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolumeShadow.h"
 
 NATRON_NAMESPACE_ENTER
+
+// A shadow grid a source needs toward a light of the table, left for the executor to build and hold.
+struct UtilityVolumeShadowRequest {
+    std::size_t source = 0;
+    std::size_t light = 0;
+    UtilityVolumeShadowCache::Key key;
+};
 
 /**
  * @brief What a wavefront executor keeps of a snapshot's volumes from pass to pass: the grids it read, and the
@@ -52,18 +61,22 @@ struct UtilityVolumeFrameSources {
     std::vector<UtilityVolumeSource> sources;
     // The shade tables' lights, those that move with the camera marked as casting no shadows.
     std::vector<KernelLightRecord> lights;
+    // The shadow grids the sources need, where the caller builds them; the sources then hold none.
+    std::vector<UtilityVolumeShadowRequest> shadowRequests;
 };
 
 /**
  * @brief Reads the grids of the snapshot's volumes into state, unless they were read for this snapshot, places them
  * as the march's sources over the lights of tables and gives them the shadow grids of the lights that reach them,
- * built on up to threads threads where the snapshot's cache holds none. Returns false when stop ended it.
+ * built on up to threads threads where the snapshot's cache holds none. With buildShadows false it builds none and
+ * lists them in state->shadowRequests instead, leaving the snapshot's cache alone. Returns false when stop ended it.
  **/
 bool utilityVolumeUpdateSources(const UtilityScene::Snapshot& snapshot,
                                 const KernelShadeBuffers& tables,
                                 const std::atomic<bool>& stop,
                                 int threads,
-                                UtilityVolumeFrameSources* state);
+                                UtilityVolumeFrameSources* state,
+                                bool buildShadows = true);
 
 NATRON_NAMESPACE_EXIT
 

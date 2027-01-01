@@ -387,6 +387,23 @@ struct KernelVolumeMarchParams {
 };
 static_assert(sizeof(KernelVolumeMarchParams) == 64, "KernelVolumeMarchParams must match VolumeMarchParams");
 
+// Mirrors VolumeShadowParams in Kernels/VolumeShadow.slang: cellCount nodes from firstCell on of the nx x ny x nz
+// shadow grid of source toward a light, written from valueOffset on.
+struct KernelVolumeShadowParams {
+    std::uint32_t source;
+    std::uint32_t firstCell;
+    std::uint32_t cellCount;
+    std::uint32_t valueOffset;
+    std::uint32_t nx;
+    std::uint32_t ny;
+    std::uint32_t nz;
+    std::uint32_t distant;
+    float localToWorld[3][4];
+    float lightStep[4];
+    float spacingLimit[4];
+};
+static_assert(sizeof(KernelVolumeShadowParams) == 112, "KernelVolumeShadowParams must match VolumeShadowParams");
+
 // Mirrors VolumeCompositeParams in Kernels/VolumeComposite.slang.
 struct KernelVolumeCompositeParams {
     std::uint32_t count;

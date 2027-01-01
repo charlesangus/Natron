@@ -35,8 +35,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 // As Kernels/Lights.slang has it.
 const std::uint32_t kLightTypeDistant = 0;
-// Past this optical depth a node is as dark as the march can tell, so its march stops.
-const double kDepthLimit = 16.;
 // Density voxels per lattice cell along each axis.
 const double kVoxelsPerCell = 4.;
 
@@ -44,27 +42,6 @@ bool
 stopped(const std::atomic<bool>* stop)
 {
     return stop && stop->load(std::memory_order_relaxed);
-}
-
-UtilityVolumeShadowCache::Signature
-signatureOf(const UtilityVolumeSource& source,
-            const KernelLightRecord& light)
-{
-    UtilityVolumeShadowCache::Signature signature;
-
-    signature.grid = source.grid;
-    std::copy(&source.worldToLocal[0][0], &source.worldToLocal[0][0] + 12, &signature.worldToLocal[0][0]);
-    std::copy(source.boundsMin, source.boundsMin + 3, signature.boundsMin);
-    std::copy(source.boundsMax, source.boundsMax + 3, signature.boundsMax);
-    signature.density = source.shading.density;
-    signature.uniformDensity = source.uniformDensity;
-    signature.noise = source.noise;
-    signature.stepUnit = source.stepUnit;
-    signature.stepInWorld = source.stepInWorld;
-    signature.distant = light.kind[0] == kLightTypeDistant;
-    std::copy(signature.distant ? light.axisZ : light.position, (signature.distant ? light.axisZ : light.position) + 3, signature.light);
-
-    return signature;
 }
 } // anon namespace
 
@@ -111,61 +88,93 @@ utilityVolumeShadowAt(const UtilityVolumeShadowGrid& grid,
     return lerp(lerp(x00, x01, w[1]), lerp(x10, x11, w[1]), w[2]);
 }
 
-UtilityVolumeShadowGridConstPtr
-utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
-                             const KernelLightRecord& light,
-                             const UtilityVolumeParallelFor& parallel,
-                             const std::atomic<bool>* stop)
+std::size_t
+UtilityVolumeShadowLayout::nodes() const
 {
-    double localToWorld[3][4];
+    return static_cast<std::size_t>(resolution[0]) * resolution[1] * resolution[2];
+}
 
-    if ((!source.grid && !utilityVolumeIsNoisyBox(source)) || !(source.stepUnit > 0.f) || !utilityVolumeInvertAffine(source.worldToLocal, localToWorld)) {
-        return UtilityVolumeShadowGridConstPtr();
+bool
+utilityVolumeShadowLayout(const UtilityVolumeSource& source,
+                          const KernelLightRecord& light,
+                          UtilityVolumeShadowLayout* layout)
+{
+    UtilityVolumeShadowLayout out;
+
+    if ((!source.grid && !utilityVolumeIsNoisyBox(source)) || !(source.stepUnit > 0.f) || !utilityVolumeInvertAffine(source.worldToLocal, out.localToWorld)) {
+        return false;
     }
 
     // A box has no voxels, so its march step, in local units, stands in for one.
     const double localStep = source.stepInWorld ? source.stepUnit * utilityVolumeLocalPerWorld(source) : source.stepUnit;
 
     if (!(localStep > 0.) || !std::isfinite(localStep)) {
-        return UtilityVolumeShadowGridConstPtr();
+        return false;
     }
-
-    std::shared_ptr<UtilityVolumeShadowGrid> grid = std::make_shared<UtilityVolumeShadowGrid>();
-    double spacing[3];
-
     for (int axis = 0; axis < 3; ++axis) {
         const double extent = static_cast<double>(source.boundsMax[axis]) - source.boundsMin[axis];
 
         if (!(extent > 0.)) {
-            return UtilityVolumeShadowGridConstPtr();
+            return false;
         }
 
         const double cells = std::ceil(extent / (kVoxelsPerCell * localStep));
         const double nodes = std::min<double>(kUtilityVolumeShadowMaxResolution, std::max(2., cells + 1.));
 
-        grid->boundsMin[axis] = source.boundsMin[axis];
-        grid->boundsMax[axis] = source.boundsMax[axis];
-        grid->resolution[axis] = static_cast<std::uint32_t>(nodes);
-        spacing[axis] = extent / (nodes - 1.);
+        out.boundsMin[axis] = source.boundsMin[axis];
+        out.boundsMax[axis] = source.boundsMax[axis];
+        out.resolution[axis] = static_cast<std::uint32_t>(nodes);
+        out.spacing[axis] = extent / (nodes - 1.);
     }
+    // The lattice holds nothing finer than a cell, so a finer march would only cost more.
+    out.step = std::min({ out.spacing[0], out.spacing[1], out.spacing[2] });
+    out.distant = light.kind[0] == kLightTypeDistant;
+    if (out.distant) {
+        const double toward[3] = { light.axisZ[0], light.axisZ[1], light.axisZ[2] };
+        const double towardLength = std::sqrt(toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]);
+
+        if (!(towardLength > 0.)) {
+            return false;
+        }
+        for (int c = 0; c < 3; ++c) {
+            out.light[c] = toward[c] / towardLength;
+        }
+    } else {
+        for (int c = 0; c < 3; ++c) {
+            out.light[c] = light.position[c];
+        }
+    }
+    *layout = out;
+
+    return true;
+}
+
+UtilityVolumeShadowGridConstPtr
+utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
+                             const KernelLightRecord& light,
+                             const UtilityVolumeParallelFor& parallel,
+                             const std::atomic<bool>* stop)
+{
+    UtilityVolumeShadowLayout layout;
+
+    if (!utilityVolumeShadowLayout(source, light, &layout)) {
+        return UtilityVolumeShadowGridConstPtr();
+    }
+
+    std::shared_ptr<UtilityVolumeShadowGrid> grid = std::make_shared<UtilityVolumeShadowGrid>();
+
+    std::copy(layout.boundsMin, layout.boundsMin + 3, grid->boundsMin);
+    std::copy(layout.boundsMax, layout.boundsMax + 3, grid->boundsMax);
+    std::copy(layout.resolution, layout.resolution + 3, grid->resolution);
 
     const std::size_t nx = grid->resolution[0];
     const std::size_t ny = grid->resolution[1];
     const std::size_t nz = grid->resolution[2];
-    // The lattice holds nothing finer than a cell, so a finer march would only cost more.
-    const double step = std::min({ spacing[0], spacing[1], spacing[2] });
-    const bool distant = light.kind[0] == kLightTypeDistant;
-    double toward[3] = { light.axisZ[0], light.axisZ[1], light.axisZ[2] };
-    const double towardLength = std::sqrt(toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]);
+    const double (&spacing)[3] = layout.spacing;
+    const double (&localToWorld)[3][4] = layout.localToWorld;
+    const double step = layout.step;
+    const bool distant = layout.distant;
 
-    if (distant) {
-        if (!(towardLength > 0.)) {
-            return UtilityVolumeShadowGridConstPtr();
-        }
-        for (double& c : toward) {
-            c /= towardLength;
-        }
-    }
     grid->values.assign(nx * ny * nz, 1.f);
 
     float* values = grid->values.data();
@@ -192,12 +201,12 @@ utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
                 world[r] = localToWorld[r][0] * local[0] + localToWorld[r][1] * local[1] + localToWorld[r][2] * local[2] + localToWorld[r][3];
             }
 
-            double direction[3] = { toward[0], toward[1], toward[2] };
+            double direction[3] = { layout.light[0], layout.light[1], layout.light[2] };
             double distance = std::numeric_limits<double>::infinity();
 
             if (!distant) {
                 for (int r = 0; r < 3; ++r) {
-                    direction[r] = light.position[r] - world[r];
+                    direction[r] = layout.light[r] - world[r];
                 }
                 distance = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
                 if (!(distance > 0.)) {
@@ -208,7 +217,7 @@ utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
                 }
             }
 
-            const double depth = utilityVolumeOpticalDepth(source, world, direction, distance, step, kDepthLimit);
+            const double depth = utilityVolumeOpticalDepth(source, world, direction, distance, step, kUtilityVolumeShadowDepthLimit);
 
             values[(k * ny + j) * nx + i] = static_cast<float>(std::exp(-depth));
         }
@@ -229,6 +238,26 @@ utilityVolumeBuildShadowGrid(const UtilityVolumeSource& source,
     return grid;
 }
 
+UtilityVolumeShadowCache::Signature
+UtilityVolumeShadowCache::signatureOf(const UtilityVolumeSource& source,
+                                      const KernelLightRecord& light)
+{
+    Signature signature;
+
+    signature.grid = source.grid;
+    std::copy(&source.worldToLocal[0][0], &source.worldToLocal[0][0] + 12, &signature.worldToLocal[0][0]);
+    std::copy(source.boundsMin, source.boundsMin + 3, signature.boundsMin);
+    std::copy(source.boundsMax, source.boundsMax + 3, signature.boundsMax);
+    signature.density = source.shading.density;
+    signature.uniformDensity = source.uniformDensity;
+    signature.noise = source.noise;
+    signature.stepUnit = source.stepUnit;
+    signature.stepInWorld = source.stepInWorld;
+    signature.distant = light.kind[0] == kLightTypeDistant;
+    std::copy(signature.distant ? light.axisZ : light.position, (signature.distant ? light.axisZ : light.position) + 3, signature.light);
+
+    return signature;
+}
 bool
 UtilityVolumeShadowCache::Key::operator<(const Key& other) const
 {
@@ -348,6 +377,18 @@ std::size_t
 UtilityVolumeShadowCache::buildCount() const
 {
     return _builds.load(std::memory_order_relaxed);
+}
+
+std::size_t
+UtilityVolumeShadowCache::gpuBuildCount() const
+{
+    return _gpuBuilds.load(std::memory_order_relaxed);
+}
+
+void
+UtilityVolumeShadowCache::countGpuBuild()
+{
+    _gpuBuilds.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::size_t

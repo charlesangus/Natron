@@ -71,6 +71,35 @@ typedef std::function<void(int count, const std::function<void(int)>& body)> Uti
 const std::uint32_t kUtilityVolumeShadowMaxResolution = 128;
 
 /**
+ * @brief Where a source's shadow grid toward a light puts its nodes and how it marches from them: the nodes from
+ * boundsMin to boundsMax, spacing apart in local units, marched step local units at a time toward light, the unit
+ * direction toward a distant light or the position of another, in world space.
+ **/
+struct UtilityVolumeShadowLayout {
+    float boundsMin[3] = { 0.f, 0.f, 0.f };
+    float boundsMax[3] = { 0.f, 0.f, 0.f };
+    std::uint32_t resolution[3] = { 0, 0, 0 };
+    double spacing[3] = { 0., 0., 0. };
+    double step = 0.;
+    double localToWorld[3][4] = { { 1., 0., 0., 0. }, { 0., 1., 0., 0. }, { 0., 0., 1., 0. } };
+    bool distant = false;
+    double light[3] = { 0., 0., 0. };
+
+    std::size_t nodes() const;
+};
+
+// Past this optical depth a node is as dark as the march can tell, so its march stops.
+const double kUtilityVolumeShadowDepthLimit = 16.;
+
+/**
+ * @brief The layout of the shadow grid of source toward light; false where utilityVolumeBuildShadowGrid() would give
+ * no grid whatever stop says.
+ **/
+bool utilityVolumeShadowLayout(const UtilityVolumeSource& source,
+                               const KernelLightRecord& light,
+                               UtilityVolumeShadowLayout* layout);
+
+/**
  * @brief The transmittance of the source's density grid, or its box's noisy density, toward light, marched from every
  * node along the light's direction for a distant light and toward its position for the others, a lattice cell at a
  * time. A box's lattice counts its march step as a voxel. Null for a source with neither, a singular placement, or
@@ -123,6 +152,9 @@ public:
 
     // The grids built so far, whether held since or not.
     std::size_t buildCount() const;
+    // The grids a GPU executor has built so far on its device, which it holds itself under the same keys.
+    std::size_t gpuBuildCount() const;
+    void countGpuBuild();
     std::size_t size() const;
     std::uint64_t byteSize() const;
 
@@ -144,6 +176,9 @@ public:
         bool matches(const Signature& other) const;
     };
 
+    static Signature signatureOf(const UtilityVolumeSource& source,
+                                 const KernelLightRecord& light);
+
 private:
     struct Slot {
         Signature signature;
@@ -156,6 +191,7 @@ private:
     std::condition_variable _buildEnded;
     std::map<Key, Slot> _slots;
     std::atomic<std::size_t> _builds { 0 };
+    std::atomic<std::size_t> _gpuBuilds { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

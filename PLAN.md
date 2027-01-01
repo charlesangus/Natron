@@ -998,7 +998,7 @@ future core work has solid ground to build on.
 | M921 | Empty Prim Pattern Warning | todo | M664 |  | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
 | M922 | NetworkBuilder Panels Open On Controls | done | M482 | natron-executor-2 | E10 | F51 |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
 | M923 | Pyro Ground Plane And Collider Fixes | done | M545 | natron-executor-8 | E22 | F35 |  | [M923-pyro-ground-plane-and-collider-fixes.md](PLAN/MILESTONES/M923-pyro-ground-plane-and-collider-fixes.md) |
-| M924 | Dicing Camera Motion Samples | todo | - |  | E19 | F57 |  | [M924-dicing-camera-motion-samples.md](PLAN/MILESTONES/M924-dicing-camera-motion-samples.md) |
+| M924 | Dicing Camera Motion Samples | doing | - | natron-executor-4 | E19 | F57 |  | [M924-dicing-camera-motion-samples.md](PLAN/MILESTONES/M924-dicing-camera-motion-samples.md) |
 | M925 | UDIM Files In Every Delegate | todo | M426 |  | E9 | F56 |  | [M925-udim-files-in-every-delegate.md](PLAN/MILESTONES/M925-udim-files-in-every-delegate.md) |
 | M926 | Geometry Display Review Follow-ups | todo | - |  | E9 |  |  | [M926-geometry-display-review-follow-ups.md](PLAN/MILESTONES/M926-geometry-display-review-follow-ups.md) |
 | M927 | Asynchronous Viewer Hover Picks | todo | - |  | E9 | F59 |  | [M927-asynchronous-viewer-hover-picks.md](PLAN/MILESTONES/M927-asynchronous-viewer-hover-picks.md) |

@@ -1070,7 +1070,7 @@ future core work has solid ground to build on.
 | M994 | MoonRay Deep Matches Beauty Behind Fog | todo | M958 |  | E8 | F55 |  | [M994-moonray-deep-matches-beauty-behind-fog.md](PLAN/MILESTONES/M994-moonray-deep-matches-beauty-behind-fog.md) |
 | M995 | Indirect Clamp Off By Default | done | - | natron-executor-7 | E9 | F56 |  | [M995-indirect-clamp-off-by-default.md](PLAN/MILESTONES/M995-indirect-clamp-off-by-default.md) |
 | M996 | Storm Non-Finite Pixels | done | - | natron-executor-7 | E9 | F56 |  | [M996-storm-non-finite-pixels.md](PLAN/MILESTONES/M996-storm-non-finite-pixels.md) |
-| M997 | Persistent Message And Layer Plan Fixes | doing | - | natron-executor-2 | E14 |  |  | [M997-persistent-message-and-layer-plan-fixes.md](PLAN/MILESTONES/M997-persistent-message-and-layer-plan-fixes.md) |
+| M997 | Persistent Message And Layer Plan Fixes | done | - | natron-executor-2 | E14 |  |  | [M997-persistent-message-and-layer-plan-fixes.md](PLAN/MILESTONES/M997-persistent-message-and-layer-plan-fixes.md) |
 | M998 | Warp Coordinates Stay On The GPU | todo | M492 |  | E5 |  |  | [M998-warp-coordinates-stay-on-the-gpu.md](PLAN/MILESTONES/M998-warp-coordinates-stay-on-the-gpu.md) |
 | M999 | USDRender First Render Format | done | - | natron-executor-7 | E9 | F56 |  | [M999-usdrender-first-render-format.md](PLAN/MILESTONES/M999-usdrender-first-render-format.md) |
 | M1000 | Utility Staging Readback Invalidate | done | - | natron-executor-4 | E19 | F57 |  | [M1000-utility-staging-readback-invalidate.md](PLAN/MILESTONES/M1000-utility-staging-readback-invalidate.md) |

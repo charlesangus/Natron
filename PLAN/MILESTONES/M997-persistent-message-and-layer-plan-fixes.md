@@ -52,3 +52,5 @@ Two engine bugs, each fixed behind a test that fails first. (1) `Node::clearPers
 
 - 2026-12-31 — All tasks landed as ebbb2f70e8 on milestone/m997-persistent-message-and-layer-plan-fixes. SplineWarp is affected (default plan, `addProducedPlanes` declares `SplineWarpMask`, `getInputLayersRead` false on Source), so the test uses it, not a test effect. There were five clear sites, not four (`clearPersistentMessageForPreview` too). Inputs whose `getInputLayersRead` returns true keep the old behaviour.
 - 2026-12-31 — Review round 1 on PR #938 (Claude; Codex exec failed): 1 medium, 2 low, all fixed in c0453c7523. Deviation from P2.T2: the `getInputLayersRead` exemption is dropped, so a produced plane is skipped on every input that lacks it (SplineWarp Map input too); an input that has the layer still gets it planned.
+
+- 2027-01-01: PR #938 squash-merged into main as 3e4c017564. PR CI 53097577937 green on d747e3eb14 after re-running jobs lost to a runner disconnect.

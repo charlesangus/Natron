@@ -493,6 +493,8 @@ private:
         // What the instancer draws, admitted with it.
         std::vector<PXR_NS::SdfPath> prototypes;
         bool pending = false;
+        // Changes with hidden and waiting, so a composed mask of an earlier one is never reused.
+        unsigned long long maskSerial = 0;
     };
 
     using InstanceAdmission = std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash>;
@@ -636,6 +638,7 @@ private:
     struct ComposedMask {
         PXR_NS::VtArray<bool> authored;
         PXR_NS::VtArray<bool> mask;
+        unsigned long long maskSerial = 0;
     };
     mutable std::mutex _composedMasksMutex;
     mutable std::unordered_map<PXR_NS::SdfPath, ComposedMask, PXR_NS::SdfPath::Hash> _composedMasks;

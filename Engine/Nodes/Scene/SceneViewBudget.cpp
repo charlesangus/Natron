@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -473,6 +474,7 @@ struct Evaluation {
     std::vector<Tally> tallies;
     std::vector<std::size_t> culledOf;
     std::vector<std::size_t> fractionedOf;
+    bool finished = false;
 };
 
 void
@@ -612,18 +614,26 @@ evaluateAll(std::vector<Evaluation>& evaluations,
             chunks.emplace_back(at, chunk);
         }
     }
+    // Per evaluation, its chunks not yet done: a halt still finishes those with none left.
+    const std::unique_ptr<std::atomic<std::size_t>[]> left(new std::atomic<std::size_t>[evaluations.size()]);
+    for (std::size_t at = 0; at < evaluations.size(); ++at) {
+        left[at].store(evaluations[at].tallies.size(), std::memory_order_relaxed);
+    }
     forEachChunk(chunks.size(), [&](std::size_t at) {
         if (halted()) {
             return;
         }
         evaluateChunk(evaluations[chunks[at].first], chunks[at].second, frustum, camera, settings, fraction);
+        left[chunks[at].first].fetch_sub(1, std::memory_order_acq_rel);
     });
-    if (halted()) {
-        return false;
-    }
-    forEachChunk(evaluations.size(), [&](std::size_t at) { finishEvaluation(evaluations[at]); });
+    forEachChunk(evaluations.size(), [&](std::size_t at) {
+        if (left[at].load(std::memory_order_acquire) == 0) {
+            finishEvaluation(evaluations[at]);
+            evaluations[at].finished = true;
+        }
+    });
 
-    return true;
+    return !halted();
 }
 
 // The counted faces nearer than distance, for an instancer evaluated against another.
@@ -891,6 +901,8 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
     std::vector<Evaluated> evaluations;
     // Per slot: whether its instancer is evaluated by this solve rather than reused.
     std::vector<bool> fresh;
+    // Per slot, once halted: whether its fresh evaluation finished all the same.
+    std::vector<bool> finished;
     Work work;
     // Whatever stops the solve, what was evaluated stays for the next one.
     const auto keep = [&]() {
@@ -899,7 +911,7 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
         }
         for (std::size_t slot = 0; slot < work.instancers.size(); ++slot) {
             // A halted evaluation may have left its chunks half done.
-            if (fresh[slot] && stopped.load()) {
+            if (fresh[slot] && stopped.load() && !((slot < finished.size()) && finished[slot])) {
                 continue;
             }
             Evaluated& evaluated = evaluations[slot];
@@ -1057,6 +1069,14 @@ SceneViewBudget::solve(const std::vector<Unit>& units,
         (void)evaluateAll(pending, frustum, camera, settings, fraction, halted);
     }
     if (halted()) {
+        finished.assign(work.instancers.size(), false);
+        for (std::size_t at = 0; at < pending.size(); ++at) {
+            if (pending[at].finished) {
+                const std::size_t slot = pendingSlots[at];
+                finished[slot] = true;
+                work.instancers[slot].at = std::move(evaluations[slot].at);
+            }
+        }
         keep();
 
         return Result();

@@ -91,6 +91,8 @@ const std::chrono::milliseconds kPassGap(1);
 // Instances settled between checks for a dropped pass, off the lock.
 const std::size_t kInstanceChunk = 1 << 16;
 const std::size_t kBudgetBoxRowFloats = 12;
+// In the prototype's units: a box flat on every axis has no extent to take a sliver of.
+const float kFlatBoxSliver = 1e-6f;
 
 // The scene graph's rows, so every row it lists can be boxed.
 Usd_PrimFlagsPredicate
@@ -1662,9 +1664,29 @@ rowCopiesByContent(const std::vector<float>& previousRows,
 {
     const std::size_t previousCount = previousRows.size() / kBudgetBoxRowFloats;
     const std::size_t count = rows.size() / kBudgetBoxRowFloats;
+    std::size_t covered = 0;
+    for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : known) {
+        covered += copy.count;
+    }
     if ((previousCount == 0) || (count == 0)) {
         return known;
     }
+    if (covered >= count) {
+        std::vector<SceneDrawBoxes::BudgetBoxRowCopy> copies;
+        for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : known) {
+            pushRowCopy(copy, &copies);
+        }
+
+        return copies;
+    }
+    // Hashed at once, then inserted in order, so each content still maps to its first previous row.
+    std::vector<std::size_t> hashes(previousCount);
+    SceneViewBudget::forEachAtOnce((previousCount + kInstanceChunk - 1) / kInstanceChunk, [&](std::size_t chunk) {
+        const std::size_t end = (std::min)(previousCount, (chunk + 1) * kInstanceChunk);
+        for (std::size_t at = chunk * kInstanceChunk; at < end; ++at) {
+            hashes[at] = rowHash(previousRows.data() + at * kBudgetBoxRowFloats);
+        }
+    });
     std::size_t capacity = 1;
     while (capacity < previousCount * 2) {
         capacity <<= 1;
@@ -1675,7 +1697,7 @@ rowCopiesByContent(const std::vector<float>& previousRows,
     const float* previous = previousRows.data();
     for (std::size_t at = 0; at < previousCount; ++at) {
         const float* row = previous + at * kBudgetBoxRowFloats;
-        std::size_t slot = rowHash(row) & mask;
+        std::size_t slot = hashes[at] & mask;
         while ((table[slot] != 0) && !sameRow(previous + (table[slot] - 1) * kBudgetBoxRowFloats, row)) {
             slot = (slot + 1) & mask;
         }
@@ -2231,13 +2253,14 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
     const std::size_t groupsFirst = ranges.size() - budgetBoxSet->groups.size();
     rows.resize(rowCount * kBudgetBoxRowFloats);
     // Each group's prototype box is folded into its rows, so that every range maps the unit cube and
-    // one draw takes them all. A flat axis keeps a sliver of thickness, as a pick inverts the rows.
+    // one draw takes them all. A flat axis keeps a sliver of thickness, as a pick inverts the rows;
+    // a box flat on every axis keeps one too, or its zero rows would draw it as a marker.
     std::vector<GfVec3f> foldMin(budgetBoxSet->groups.size());
     std::vector<GfVec3f> foldSize(budgetBoxSet->groups.size());
     for (std::size_t at = 0; at < budgetBoxSet->groups.size(); ++at) {
         BudgetBoxRange& range = ranges[groupsFirst + at];
         GfVec3f size = range.max - range.min;
-        const float sliver = (std::max)({ size[0], size[1], size[2] }) * 1e-6f;
+        const float sliver = (std::max)((std::max)({ size[0], size[1], size[2] }) * 1e-6f, kFlatBoxSliver);
         for (int axis = 0; axis < 3; ++axis) {
             size[axis] = (std::max)(size[axis], sliver);
         }

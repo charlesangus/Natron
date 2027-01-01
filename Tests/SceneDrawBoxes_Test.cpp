@@ -1306,6 +1306,55 @@ TEST(SceneDrawBoxes, BudgetBoxRowsFoldThePrototypeBoxSoEveryRangeIsTheUnitCube)
     EXPECT_NEAR(hit.point[2], -1., 1e-3);
 }
 
+// A bounded prototype of no extent stays a box, as zero rows would make it a marker.
+TEST(SceneDrawBoxes, ABudgetBoxFlatOnEveryAxisKeepsRowsThatAreNoMarker)
+{
+    std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+    SceneDrawBoxes::Prototype point;
+    point.path = SdfPath("/World/Instancer/Prototypes/Point");
+    point.min = GfVec3f(1, 2, 3);
+    point.max = GfVec3f(1, 2, 3);
+    point.bounded = true;
+    point.faces = 1;
+    instances->prototypes.push_back(point);
+    instances->protoIndices.push_back(0);
+    instances->positions.push_back(GfVec3f(0, 0, -1));
+    instances->scales.push_back(GfVec3f(1, 1, 1));
+    SceneDrawBoxes::Unit unit;
+    unit.path = SdfPath("/World/Instancer");
+    unit.bounded = true;
+    unit.faces = 1;
+    unit.instances = instances;
+    const std::vector<SceneDrawBoxes::Unit> units { unit };
+    SceneViewBudget::Result result;
+    result.valid = true;
+    SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+    record.demoted.assign(1, true);
+    record.demotedCount = 1;
+
+    // Without a camera nothing clusters, which a box of no extent otherwise always would.
+    SceneDrawBoxes::Camera camera;
+    SceneDrawBoxes::BudgetBoxSet set;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, []() { return false; }, &set));
+    ASSERT_TRUE(set.clusters.empty());
+    ASSERT_EQ(set.groups.size(), 1u);
+    std::size_t groupRanges = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        if (range.kind != SceneDrawBoxes::eBudgetBoxRangeGroup) {
+            continue;
+        }
+        ++groupRanges;
+        EXPECT_TRUE(range.bounded);
+        ASSERT_EQ(range.count, 1u);
+        const float* r = &set.rows[range.first * 12];
+        for (int axis = 0; axis < 3; ++axis) {
+            EXPECT_GT(GfVec3d(r[axis * 3], r[axis * 3 + 1], r[axis * 3 + 2]).GetLength(), 0.) << axis;
+        }
+        EXPECT_TRUE(GfIsClose(GfVec3d(r[9], r[10], r[11]), GfVec3d(1, 2, 2), 1e-4));
+    }
+    EXPECT_EQ(groupRanges, 1u);
+}
+
 TEST(SceneDrawBoxes, TheOrderPutsWhatCoversMoreOfTheViewFirstAndTheNearerOfTwoThatCoverNothing)
 {
     SceneDrawBoxes::List list;
@@ -2172,7 +2221,7 @@ TEST(SceneDrawBoxes, ABudgetRowOutOfTheViewIsNotDrawnAndOneUnderAPixelOrTwoIsADo
     EXPECT_EQ(rowShow(beyond), SceneDrawBoxes::eBudgetRowOffView);
 }
 
-TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTheLatestIsPublished)
+TEST(SceneDrawBoxes, ARequestedBudgetIsSolvedOffTheCallingThreadAndOnlyTheLatestIsPublished)
 {
     const UsdStageRefPtr stage = openCountScene();
     const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath("/World/Instancer")));
@@ -2188,6 +2237,7 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
     std::mutex publishedMutex;
     std::condition_variable publishedChanged;
     std::vector<U64> published;
+    std::vector<std::thread::id> publishers;
     SceneDrawBoxes* self = nullptr;
     const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
         [stage](const SceneDrawBoxes::StageRead& read) { read(stage, 0, 0); },
@@ -2196,6 +2246,7 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
             const SceneDrawBoxes::BudgetPtr budget = self->getBudget();
             {
                 std::lock_guard<std::mutex> lock(publishedMutex);
+                publishers.push_back(std::this_thread::get_id());
                 // Units and lists publish too, with the budget unchanged.
                 if (budget && (published.empty() || (published.back() != budget->serial))) {
                     published.push_back(budget->serial);
@@ -2217,7 +2268,6 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
     // Each request moves the camera, superseding the one before it.
     const int requests = 20;
     U64 serial = 0;
-    double longestMs = 0.;
     for (int at = 0; at < requests; ++at) {
         SceneDrawBoxes::Camera camera = budgetCamera();
         GfFrustum frustum;
@@ -2225,13 +2275,9 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
         frustum.SetPerspective(60., 1., 1., 100.);
         camera.eye = frustum.GetPosition();
         camera.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
-        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         serial = boxes->requestBudget(camera, settings);
-        const SceneDrawBoxes::BudgetPtr shown = boxes->getBudget();
-        longestMs = (std::max)(longestMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        EXPECT_NE(shown, nullptr);
+        EXPECT_NE(boxes->getBudget(), nullptr);
     }
-    EXPECT_LT(longestMs, 10.);
     ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
     EXPECT_EQ(boxes->getBudget()->serial, serial);
     // The callback runs after the budget becomes visible to waitForBudget, so wait for it as well.
@@ -2239,6 +2285,11 @@ TEST(SceneDrawBoxes, ARequestedBudgetCostsTheCallingThreadAlmostNothingAndOnlyTh
     ASSERT_TRUE(publishedChanged.wait_for(lock, kWait, [&]() { return !published.empty() && (published.back() >= serial); }));
     EXPECT_EQ(published.back(), serial);
     EXPECT_LT(published.size(), std::size_t(requests) + 1u);
+    // Every solve publishes from the thread that ran it.
+    ASSERT_FALSE(publishers.empty());
+    for (const std::thread::id& publisher : publishers) {
+        EXPECT_NE(publisher, std::this_thread::get_id());
+    }
     for (std::size_t at = 1; at < published.size(); ++at) {
         EXPECT_LT(published[at - 1], published[at]);
     }

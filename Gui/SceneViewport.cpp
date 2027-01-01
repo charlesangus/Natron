@@ -1123,15 +1123,10 @@ const int kComponentPeakHandle = SceneGizmo::kNumAllHandles;
 const double kComponentPeakDistance = 1.3;
 const double kComponentPeakSize = 0.08;
 
-// A budget box is the unit cube mapped by its instance's rows, row vectors on the left as
-// SceneDrawBoxes::BudgetBoxSet::rows has them; a row whose linear part is zero is a marker, at its
-// translation. One draw takes every row of a set whatever it is, so a vertex a pass leaves out is
-// sent beyond the right and top planes, which clip its whole primitive even under depth clamping. Passes: 0 boxes as edges and markers,
-// 1 boxes as faces, 2 markers alone, 3 everything as markers at the boxes' centres.
-// Most rows of a large budget are far instances' boxes, and rasterising their twelve edges or
-// thirty-six face vertices is what the draw costs: a row wholly out of the view is sent off
-// entirely, and a box under kDotPixels across keeps a single primitive of about a pixel at its
-// centre, which covers what its edges would have. SceneDrawBoxes::budgetRowShow() decides alike.
+// One draw takes every row of a set, so a vertex a pass leaves out is sent beyond the right and
+// top planes, which clip its whole primitive even under depth clamping. Rasterising far boxes is
+// what the draw costs, so one under kDotPixels across collapses to a primitive of about a pixel,
+// as SceneDrawBoxes::budgetRowShow() decides alike.
 const char* const kBudgetBoxVertexShader = "#version 330 core\n"
                                            "uniform mat4 viewProjection;\n"
                                            "uniform int drawPass;\n"
@@ -1449,6 +1444,17 @@ public:
     {
     }
 
+    ~GpuSpanTimer()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (const std::pair<const QOpenGLContext* const, QMetaObject::Connection>& watched : _watched) {
+            QObject::disconnect(watched.second);
+        }
+    }
+
+    GpuSpanTimer(const GpuSpanTimer&) = delete;
+    GpuSpanTimer& operator=(const GpuSpanTimer&) = delete;
+
     class Scope {
     public:
         Scope(GpuSpanTimer* timer,
@@ -1483,7 +1489,7 @@ public:
     private:
         GpuSpanTimer* _timer;
         const char* _name;
-        const void* _context = nullptr;
+        QOpenGLContext* _context = nullptr;
         GLuint _first = 0;
         GLuint _second = 0;
     };
@@ -1525,10 +1531,14 @@ private:
         GLuint second;
     };
 
-    GLuint acquire(const void* context)
+    GLuint acquire(QOpenGLContext* context)
     {
         {
             std::lock_guard<std::mutex> lock(_mutex);
+            if (context && (_watched.count(context) == 0)) {
+                // Query names die with their context, and a later context may reuse its address.
+                _watched[context] = QObject::connect(context, &QOpenGLContext::aboutToBeDestroyed, [this, context]() { forget(context); });
+            }
             std::vector<GLuint>& spare = _free[context];
             if (!spare.empty()) {
                 const GLuint id = spare.back();
@@ -1582,10 +1592,23 @@ private:
         }
     }
 
+    void forget(const QOpenGLContext* context)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _free.erase(context);
+        _pending.erase(std::remove_if(_pending.begin(), _pending.end(), [context](const Pending& pending) { return pending.context == context; }), _pending.end());
+        const auto watched = _watched.find(context);
+        if (watched != _watched.end()) {
+            QObject::disconnect(watched->second);
+            _watched.erase(watched);
+        }
+    }
+
     Sink _sink;
     std::mutex _mutex;
     std::vector<Pending> _pending;
     std::map<const void*, std::vector<GLuint>> _free;
+    std::map<const QOpenGLContext*, QMetaObject::Connection> _watched;
 };
 
 /**
@@ -2404,6 +2427,18 @@ struct SceneViewportRenderer::Implementation {
         span.maxMs = (std::max)(span.maxMs, ms);
         span.totalMs += ms;
         ++span.count;
+    }
+
+    // Around each engine Render() of a frame.
+    void noteExecute(quint64 executeNs)
+    {
+        // Only the long renders, which a stall needs to be read by.
+        const double kSlowRenderMs = 1000.;
+        const double executeMs = double(executeNs) * 1e-6;
+        if (executeMs > kSlowRenderMs) {
+            noteSpan("slowRender", executeMs);
+        }
+        frameNow.executeNs += executeNs;
     }
 
     std::atomic<bool> zUp;
@@ -9636,14 +9671,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
                 const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
                 _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
             }
-            const quint64 executeNs = Implementation::steadyNs() - executeStart;
-            // Only the long renders, which a stall needs to be read by.
-            const double kSlowRenderMs = 1000.;
-            const double executeMs = double(executeNs) * 1e-6;
-            if (executeMs > kSlowRenderMs) {
-                _imp->noteSpan("slowRender", executeMs);
-            }
-            _imp->frameNow.executeNs += executeNs;
+            _imp->noteExecute(Implementation::steadyNs() - executeStart);
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
             _imp->refreshLightsHidden();
@@ -12043,7 +12071,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                 const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
                 const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
-                _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
+                _imp->noteExecute(Implementation::steadyNs() - executeStart);
             } catch (const std::exception& e) {
                 failed = true;
                 what = e.what();

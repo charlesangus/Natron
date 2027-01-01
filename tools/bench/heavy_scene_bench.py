@@ -1843,15 +1843,16 @@ try:
     COUNT_PREFIX = "count_"
 
     def split_counts(spans):
-        """spans without the count_* entries, and those as {name: per-frame mean, last, max}: the viewer
+        """spans without the count_* entries, and those as {name: per-frame mean, last, max_ever}: the viewer
         keeps per-frame counts (Hydra draw items and batches, masked and resident instances) as spans whose
-        values are counts rather than ms."""
+        values are counts rather than ms. max_ever is the viewer's largest since the process started, loads
+        and earlier runs included, not the window's."""
         times = {name: value for name, value in spans.items() if not name.startswith(COUNT_PREFIX)}
         counts = {}
         for name, value in spans.items():
             if name.startswith(COUNT_PREFIX) and value["count"] > 0:
                 counts[name[len(COUNT_PREFIX):]] = {"frames": value["count"], "mean": round(value["total_ms"] / value["count"], 1),
-                                                    "last": round(value["last_ms"], 1), "max": round(value["max_ever_ms"], 1)}
+                                                    "last": round(value["last_ms"], 1), "max_ever": round(value["max_ever_ms"], 1)}
         return times, counts
 
     def span_deltas(before, after):
@@ -2071,7 +2072,7 @@ try:
         asks for to reach the screen, BENCH_BUDGET_STOPS times. Per stop it records the main thread's longest
         gap from the mouse release (stall_ms, which takes in the frames drawn before the camera goes idle)
         and from the moment the camera went idle (idle_stall_ms: a heartbeat gap over 100 ms begun then,
-        else the longest wait between the bench's own polls), each up to the first frame presented after
+        else the longest wait between the bench's own polls beyond its POLL_MS sleep), each up to the first frame presented after
         the budget is applied or 3 s after it, and the longest gap between presented frames from the idle;
         over the run, the frame rate of the orbit segments. The interaction stand-in is Off while it runs, as in orbit10k,
         so that moving frames are counted; the previous mode is restored on every exit."""
@@ -2162,7 +2163,7 @@ try:
                     total["count"] += value["count"]
                     total["total_ms"] += value["total_ms"]
                     total["last_ms"] = value["last_ms"]
-                    total["max_ever_ms"] = value["max_ever_ms"]
+                    total["max_ever_ms"] = max(total.get("max_ever_ms", 0.0), value["max_ever_ms"])
                 _, segment_counts = split_counts(orbit_spans)
 
                 heartbeat.start()
@@ -2181,7 +2182,7 @@ try:
                     yield ("sleep", POLL_MS)
                     polled = time.perf_counter()
                     if idle_seen:
-                        idle_poll_gap = max(idle_poll_gap, (polled - last_poll) * 1000.0)
+                        idle_poll_gap = max(idle_poll_gap, (polled - last_poll) * 1000.0 - POLL_MS)
                     last_poll = polled
                     state = budget_state()
                     if not idle_seen and not state.get("idlePending", False) and int(state.get("requested", 0)) > requested_before:

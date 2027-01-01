@@ -239,8 +239,7 @@ SceneDrawTiming::noteHydraFrame()
     if (!profileEnabled()) {
         return;
     }
-    // Kept enabled for the process: counters are only kept while it is, and a draw state trace's
-    // stop leaves it so when profiling.
+    // HdPerfLog counters only accumulate while enabled; stopTrace leaves it on under profiling.
     static std::once_flag enabled;
     std::call_once(enabled, []() { HdPerfLog::GetInstance().Enable(); });
 

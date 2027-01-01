@@ -253,7 +253,7 @@ public:
     };
 
     // An invalid camera gives an invalid result, which changes nothing. When cancelled turns true
-    // part way the result is invalid too; the cache then keeps only what was done before.
+    // part way the result is invalid too; the cache then keeps what it held and the instancers evaluated in full.
     static Result solve(const std::vector<Unit>& units,
                         const Camera& camera,
                         const Settings& settings,
@@ -261,10 +261,10 @@ public:
                         Cache* cache = nullptr,
                         const std::function<bool()>& cancelled = std::function<bool()>());
 
-    // Whether a fraction keeps the instance, or the mesh's face. The same for any camera.
     // Runs body for each of 0 to count - 1, as many at once as there are threads for.
     static void forEachAtOnce(std::size_t count, const std::function<void(std::size_t)>& body);
 
+    // Whether a fraction keeps the instance, or the mesh's face. The same for any camera.
     static bool keepsInstance(const PXR_NS::SdfPath& instancer, std::size_t index, double percent);
     static bool keepsFace(const PXR_NS::SdfPath& mesh, std::size_t face, double fraction);
     // What those two compute, with the path's seed taken once for a loop over its indices.

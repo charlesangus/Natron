@@ -946,7 +946,7 @@ SceneDrawFilter::setInstanceHidden(const SdfPath& instancer,
         --record.hiddenCount;
         --_maskedCount;
     }
-    forgetComposedMask(instancer);
+    ++record.maskSerial;
     queueMaskChange(instancer, record);
 
     return true;
@@ -974,7 +974,7 @@ SceneDrawFilter::setInstanceWaiting(const SdfPath& instancer,
         --record.waitingCount;
         --_waitingCount;
     }
-    forgetComposedMask(instancer);
+    ++record.maskSerial;
     queueMaskChange(instancer, record);
 }
 
@@ -1263,6 +1263,7 @@ SceneDrawFilter::withMask(const SdfPath& primPath,
     if (!hidden && !waiting && !budget) {
         return prim;
     }
+    const unsigned long long maskSerial = (found != _instancers.end()) ? found->second.maskSerial : 0;
     VtArray<bool> authored;
     if (const HdBoolArrayDataSourceHandle source = HdInstancerTopologySchema::GetFromParent(prim.dataSource).GetMask()) {
         authored = source->GetTypedValue(0.f);
@@ -1272,7 +1273,8 @@ SceneDrawFilter::withMask(const SdfPath& primPath,
         std::lock_guard<std::mutex> lock(_composedMasksMutex);
         const auto composed = _composedMasks.find(primPath);
         // The entry holds the authored array, so the same data means the same mask.
-        if ((composed != _composedMasks.end()) && (composed->second.authored.cdata() == authored.cdata()) && (composed->second.authored.size() == authored.size())) {
+        if ((composed != _composedMasks.end()) && (composed->second.maskSerial == maskSerial) && (composed->second.authored.cdata() == authored.cdata())
+            && (composed->second.authored.size() == authored.size())) {
             mask = composed->second.mask;
         }
     }
@@ -1302,6 +1304,7 @@ SceneDrawFilter::withMask(const SdfPath& primPath,
         ComposedMask& composed = _composedMasks[primPath];
         composed.authored = authored;
         composed.mask = mask;
+        composed.maskSerial = maskSerial;
     }
     const HdContainerDataSourceHandle overlay = HdRetainedContainerDataSource::New(
         HdInstancerTopologySchema::GetSchemaToken(),

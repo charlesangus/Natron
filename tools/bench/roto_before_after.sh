@@ -51,7 +51,7 @@ OPS=${ROTO_BA_OPS:-stroke_5px,stroke_50px,stroke_300px,pen_up}
 export BENCH_ROTO_STROKES=${BENCH_ROTO_STROKES-}
 export BENCH_ROTO_NODES=$NODES BENCH_ROTO_FEATHERS=$FEATHERS BENCH_ROTO_MOTIONS=$MOTIONS BENCH_ROTO_RES=$RES
 
-words() { set -- $1; echo $#; }
+words() { local -a a; read -ra a <<< "$1"; echo "${#a[@]}"; }
 commas() { local v=$1; v=${v//,/ }; words "$v"; }
 
 # One roto_render_bench.sh pass per scenario, in that script's order; each entry of envs narrows
@@ -155,7 +155,7 @@ if [ "${ROTO_BA_SKIP_GUI:-0}" != 1 ]; then
     gui_s=$(( SECONDS - t0 ))
 fi
 
-latest() { ls -t "$OUT/$1"/gui/*-roto.jsonl 2> /dev/null | head -n 1; }
+latest() { find "$OUT/$1/gui" -maxdepth 1 -name '*-roto.jsonl' -printf '%T@ %p\n' 2> /dev/null | sort -rn | head -n 1 | cut -d' ' -f2-; }
 
 {
     if [ "${ROTO_BA_SKIP_RENDER:-0}" != 1 ]; then

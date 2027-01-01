@@ -34,3 +34,7 @@ A Scene node's `renderScene` failure message reaches the `error` out-parameter o
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests`, PR CI green. M577's `USDConstraint` failing case, once merged, shows its message through `evaluateScene`. Not applicable: GUI bench.
+
+## Decisions
+
+- 2026-12-31 — Trace (natron-executor-4): the message was lost only when a failing node also flags abort. `EffectInstanceRenderScene.cpp` returned `eRenderRoIRetCodeAborted` before copying `renderError`. Cases (a)-(c) already passed on main; `SceneAction_Test.FailureReachesTheConsumerWithItsMessage` covers (a)/(b). Fix: copy a non-empty `renderError` in that abort branch. The return code stays `Aborted`, so callers treating abort as a quiet cancel are unchanged. The test reuses `SceneTestSource` (`Tests/SceneTestEffect.h`). Code 7313dfa087.

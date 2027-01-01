@@ -25,6 +25,7 @@
 
 #include "PyRoto.h"
 
+#include <algorithm>
 #include <cassert>
 #include <stdexcept>
 
@@ -46,6 +47,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/VectorFollowBake.h"
 #include "Engine/VectorFollowKnobs.h"
+#include "Engine/VectorFollowLayer.h"
 #include "Engine/VectorSampler.h"
 
 NATRON_NAMESPACE_ENTER
@@ -204,6 +206,8 @@ Layer::removeItem(ItemBase* item)
     if (!context || !internalItem || (internalItem->getParentLayer() != _layer)) {
         return;
     }
+    // Nothing undoes this removal, so the layers removed with the item are destroyed with the command.
+    const UndoCommandPtr followLayers = VectorFollowLayer::removeLayersOf(std::list<RotoItemPtr>(1, internalItem));
     // Through the context, so the item leaves the selection and the panel, and its host data goes with it.
     context->removeItem(internalItem);
 }
@@ -980,7 +984,8 @@ PyObject*
 Roto::reduceKeyframes(const std::list<ItemBase*>& items,
                       int first,
                       int last,
-                      double tolerance)
+                      double tolerance,
+                      const QString& target)
 {
     if (refusesShapeEdit(_ctx)) {
         return nullptr;
@@ -1007,8 +1012,16 @@ Roto::reduceKeyframes(const std::list<ItemBase*>& items,
     if (!(tolerance >= 0.)) {
         return raiseValueError("tolerance must not be negative.");
     }
+    RotoReduceTarget reduceTarget;
+    if (target.isEmpty() || (target == QString::fromUtf8("layer"))) {
+        reduceTarget = RotoReduceTarget::eFollowLayer;
+    } else if (target == QString::fromUtf8("shape")) {
+        reduceTarget = RotoReduceTarget::eShapeKeys;
+    } else {
+        return raiseValueError("target must be \"layer\" or \"shape\", not \"" + target.toStdString() + "\".");
+    }
 
-    const std::vector<RotoReducedItem> reduced = reduceRotoKeyframes(_ctx, drawables, first, last, tolerance);
+    const std::vector<RotoReducedItem> reduced = reduceRotoKeyframes(_ctx, drawables, first, last, tolerance, reduceTarget);
     PyObject* result = PyDict_New();
     for (const RotoReducedItem& item : reduced) {
         PyObject* frames = PyList_New((Py_ssize_t)item.removed.size());
@@ -1021,6 +1034,125 @@ Roto::reduceKeyframes(const std::list<ItemBase*>& items,
     }
 
     return result;
+}
+
+namespace {
+
+PyObject*
+namesToPython(const std::list<RotoDrawableItemPtr>& items)
+{
+    std::vector<std::string> names;
+    for (const RotoDrawableItemPtr& item : items) {
+        names.push_back(item->getScriptName());
+    }
+    std::sort(names.begin(), names.end());
+    PyObject* list = PyList_New((Py_ssize_t)names.size());
+    Py_ssize_t index = 0;
+    for (const std::string& name : names) {
+        PyList_SetItem(list, index++, PyUnicode_FromString(name.c_str()));
+    }
+
+    return list;
+}
+
+} // anonymous namespace
+
+RotoDrawableItemPtr
+Roto::ownDrawable(ItemBase* item,
+                  const char* function) const
+{
+    const RotoDrawableItemPtr drawable = item ? std::dynamic_pointer_cast<RotoDrawableItem>(item->getInternalItem()) : RotoDrawableItemPtr();
+    if (!drawable || (drawable->getContext() != _ctx)) {
+        (void)raiseValueError(std::string(function) + " needs a shape or stroke of this node.");
+
+        return RotoDrawableItemPtr();
+    }
+
+    return drawable;
+}
+
+bool
+Roto::layerItems(const std::list<ItemBase*>& items,
+                 const char* function,
+                 std::list<RotoDrawableItemPtr>* drawables) const
+{
+    if (refusesShapeEdit(_ctx)) {
+        return false;
+    }
+    const VectorFollowControls* running = followHost(_ctx);
+    if (running && running->isFollowing()) {
+        PyErr_SetString(PyExc_RuntimeError, "A follow is running on this node.");
+
+        return false;
+    }
+    for (ItemBase* item : items) {
+        const RotoDrawableItemPtr drawable = ownDrawable(item, function);
+        if (!drawable) {
+            return false;
+        }
+        drawables->push_back(drawable);
+    }
+    if (drawables->empty()) {
+        (void)raiseValueError(std::string(function) + " needs at least one shape or stroke.");
+
+        return false;
+    }
+
+    return true;
+}
+
+Effect*
+Roto::getFollowLayer(ItemBase* item) const
+{
+    const RotoDrawableItemPtr drawable = ownDrawable(item, "getFollowLayer");
+    if (!drawable) {
+        return nullptr;
+    }
+    const NodePtr layer = VectorFollowLayer::hasCurves(drawable) ? VectorFollowLayer::layerOf(drawable) : NodePtr();
+
+    return layer ? new Effect(layer) : nullptr;
+}
+
+PyObject*
+Roto::clearFollowLayer(const std::list<ItemBase*>& items)
+{
+    std::list<RotoDrawableItemPtr> drawables;
+    if (!layerItems(items, "clearFollowLayer", &drawables)) {
+        return nullptr;
+    }
+
+    return namesToPython(VectorFollowLayer::clearLayers(_ctx, drawables));
+}
+
+PyObject*
+Roto::bakeFollowLayer(const std::list<ItemBase*>& items)
+{
+    std::list<RotoDrawableItemPtr> drawables;
+    if (!layerItems(items, "bakeFollowLayer", &drawables)) {
+        return nullptr;
+    }
+
+    return namesToPython(VectorFollowLayer::bakeLayers(_ctx, drawables));
+}
+
+PyObject*
+Roto::setFollowLayerEnabled(const std::list<ItemBase*>& items,
+                            bool enabled)
+{
+    std::list<RotoDrawableItemPtr> drawables;
+    if (!layerItems(items, "setFollowLayerEnabled", &drawables)) {
+        return nullptr;
+    }
+
+    return namesToPython(VectorFollowLayer::setLayersEnabled(_ctx, drawables, enabled));
+}
+
+bool
+Roto::isFollowLayerEnabled(ItemBase* item) const
+{
+    const RotoDrawableItemPtr drawable = ownDrawable(item, "isFollowLayerEnabled");
+
+    return drawable && VectorFollowLayer::isEnabled(drawable);
 }
 
 namespace {

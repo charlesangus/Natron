@@ -60,6 +60,8 @@
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
@@ -231,6 +233,7 @@ struct GuiAppInstancePrivate
     std::list<SequenceTime> timelineKeyframes, timelineUserKeys;
     // One sorted, duplicate-free set per owning panel.
     std::map<const void*, std::vector<SequenceTime>> panelKeys;
+    std::map<const void*, std::vector<std::pair<double, double>>> panelDrivenFrames;
     std::map<Node*, NodeWPtr> nodesShownOnTimeline;
     // Sorted, without duplicates, derived from nodesShownOnTimeline.
     std::vector<SequenceTime> nodeKeys;
@@ -239,6 +242,11 @@ struct GuiAppInstancePrivate
     bool nodeKeysChangedSinceSignal;
     bool panelForegroundRefreshQueued;
     KnobDnDData knobDnd;
+    CurveNetExports::Subscription curveExportsSubscription;
+    CurveNetKnobDrivers::Subscription curveDriversSubscription;
+    // The nodes holding the knobs exports drove at the last refresh of their lines.
+    std::vector<NodeGuiWPtr> curveExportLineNodes;
+    bool curveExportLinesRefreshQueued;
 
     GuiAppInstancePrivate()
         : _gui(NULL)
@@ -256,6 +264,7 @@ struct GuiAppInstancePrivate
         , timelineKeyframes()
         , timelineUserKeys()
         , panelKeys()
+        , panelDrivenFrames()
         , nodesShownOnTimeline()
         , nodeKeys()
         , nodeKeysDirty(false)
@@ -263,6 +272,10 @@ struct GuiAppInstancePrivate
         , nodeKeysChangedSinceSignal(false)
         , panelForegroundRefreshQueued(false)
         , knobDnd()
+        , curveExportsSubscription()
+        , curveDriversSubscription()
+        , curveExportLineNodes()
+        , curveExportLinesRefreshQueued(false)
     {
         _previewProvider = std::make_shared<FileDialogPreviewProvider>();
         rotoData.turboAlreadyActiveBeforePainting = false;
@@ -346,6 +359,56 @@ GuiAppInstance::GuiAppInstance(int appID)
 #ifdef DEBUG
     qDebug() << "GuiAppInstance()" << (void*)(this);
 #endif
+    // Both registries: an export's override and its declared driver each change on their own
+    // turn of the event loop, and a node's line needs both.
+    if (CurveNetExports* exports = getCurveNetExports()) {
+        _imp->curveExportsSubscription = exports->subscribe([this]() { scheduleCurveExportLinesRefresh(); });
+    }
+    if (CurveNetKnobDrivers* drivers = getCurveNetKnobDrivers()) {
+        _imp->curveDriversSubscription = drivers->subscribe([this](const std::vector<CurveNetKnobDrivers::Dimension>&) { scheduleCurveExportLinesRefresh(); });
+    }
+}
+
+void
+GuiAppInstance::scheduleCurveExportLinesRefresh()
+{
+    if (_imp->curveExportLinesRefreshQueued) {
+        return;
+    }
+    _imp->curveExportLinesRefreshQueued = true;
+    QTimer::singleShot(0, this, [this]() {
+        _imp->curveExportLinesRefreshQueued = false;
+        if (_imp->_isClosing) {
+            return;
+        }
+        Q_EMIT curveNetDrivesChanged();
+        std::vector<NodeGuiWPtr> previous;
+        previous.swap(_imp->curveExportLineNodes);
+        std::set<const NodeGui*> refreshed;
+        for (std::vector<NodeGuiWPtr>::const_iterator it = previous.begin(); it != previous.end(); ++it) {
+            NodeGuiPtr nodeGui = it->lock();
+            if (nodeGui && refreshed.insert(nodeGui.get()).second) {
+                nodeGui->scheduleLinkLinesRefresh();
+            }
+        }
+        CurveNetExports* exports = getCurveNetExports();
+        const std::vector<CurveNetExports::Driven> driven = exports ? exports->getDriven() : std::vector<CurveNetExports::Driven>();
+        std::set<const NodeGui*> kept;
+        for (std::vector<CurveNetExports::Driven>::const_iterator it = driven.begin(); it != driven.end(); ++it) {
+            // The Groups enclosing the owner draw its line when the export is outside them.
+            for (NodePtr node = it->owner; node;) {
+                NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+                if (nodeGui && kept.insert(nodeGui.get()).second) {
+                    _imp->curveExportLineNodes.push_back(nodeGui);
+                    if (refreshed.insert(nodeGui.get()).second) {
+                        nodeGui->scheduleLinkLinesRefresh();
+                    }
+                }
+                NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+                node = enclosing ? enclosing->getNode() : NodePtr();
+            }
+        }
+    });
 }
 
 ViewerInstance*
@@ -2152,6 +2215,46 @@ GuiAppInstance::clearPanelKeyframeIndicators(const void* owner)
     if (_imp->panelKeys.erase(owner) > 0) {
         Q_EMIT keyframeIndicatorsChanged();
     }
+}
+
+void
+GuiAppInstance::setPanelDrivenFrames(const void* owner,
+                                     const std::vector<std::pair<double, double>>& spans)
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    if (spans.empty()) {
+        clearPanelDrivenFrames(owner);
+
+        return;
+    }
+    std::vector<std::pair<double, double>>& stored = _imp->panelDrivenFrames[owner];
+    if (stored == spans) {
+        return;
+    }
+    stored = spans;
+    Q_EMIT drivenFramesChanged();
+}
+
+void
+GuiAppInstance::clearPanelDrivenFrames(const void* owner)
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    if (_imp->panelDrivenFrames.erase(owner) > 0) {
+        Q_EMIT drivenFramesChanged();
+    }
+}
+
+std::vector<std::pair<double, double>>
+GuiAppInstance::getDrivenFrames() const
+{
+    std::vector<std::pair<double, double>> spans;
+    for (std::map<const void*, std::vector<std::pair<double, double>>>::const_iterator it = _imp->panelDrivenFrames.begin(); it != _imp->panelDrivenFrames.end(); ++it) {
+        spans.insert(spans.end(), it->second.begin(), it->second.end());
+    }
+
+    return spans;
 }
 
 void

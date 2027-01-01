@@ -62,7 +62,7 @@ try:
         state = {"aborted_at": None, "keys_at_abort": 0, "keys_seen": len(keys_before), "started": mono_ms()}
 
         def on_tick():
-            keys = len(keys_of(bez))
+            keys = len(followed_keys(bez, scene.roto))
             if keys != state["keys_seen"]:
                 state["keys_seen"] = keys
                 report("NOTE abort: %d keys %.0f ms after the first press" % (keys, mono_ms() - state["started"]))
@@ -84,7 +84,8 @@ try:
         require(state["aborted_at"] is not None, "abort: the follow was still running when %d keys had been baked; it finished first (report %r)"
                 % (ABORT_AFTER_KEYS, outcome["message"]))
         text = outcome["message"]
-        keys = keys_of(bez)
+        keys = followed_keys(bez, scene.roto)
+        check(keys_of(bez) == keys_before, "abort: the shape's own keys are untouched (%r -> %r)" % (keys_before, keys_of(bez)))
         last_key = max(keys)
         report("NOTE abort: pressed at %d keys, ended with keys %r, %d ticks, worst GUI tick gap %.0f ms; report %r"
                % (state["keys_at_abort"], keys, stats["ticks"], stats["max_gap"], text))
@@ -113,8 +114,8 @@ try:
         check(rg.trigger("undo"), "Edit > Undo is available after the aborted follow")
         yield ("sleep", SEEK_MS)
         after = snapshot(bez, frames)
-        check(keys_of(bez) == keys_before and all(after[t] == before[t] for t in frames),
-              "abort: one undo removes the partial follow (keys %r -> %r)" % (keys, keys_of(bez)))
+        check(keys_of(bez) == keys_before and all(after[t] == before[t] for t in frames) and follow_layer(bez, scene.roto) is None,
+              "abort: one undo removes the partial follow and its follow layer (keys %r -> %r)" % (keys, followed_keys(bez, scene.roto)))
         set_project_range(START, MAIN_LAST)
 
 

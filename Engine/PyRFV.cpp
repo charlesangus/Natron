@@ -607,6 +607,24 @@ getProjectExpressionContext()
     return t_evaluatingVariables.empty() ? RenderContextPtr() : t_evaluatingVariables.back().context;
 }
 
+bool
+getEvaluatingExpression(const KnobI** knob,
+                        bool* hasTime,
+                        double* time,
+                        ViewIdx* view)
+{
+    if (t_expressions.empty()) {
+        return false;
+    }
+    const ExpressionEntry& entry = t_expressions.back();
+    *knob = entry.knob;
+    *hasTime = entry.hasTime;
+    *time = entry.time;
+    *view = entry.view;
+
+    return true;
+}
+
 ExpressionScope::ExpressionScope(const KnobI* knob,
                                  ViewIdx view)
 {

@@ -28,6 +28,8 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cfloat>
+#include <climits>
 #include <cmath>
 #include <iterator>
 #include <set>
@@ -51,6 +53,7 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -86,6 +89,8 @@
 #include "Gui/GuiDensity.h"
 #include "Gui/InfoViewerWidget.h"
 #include "Gui/Label.h"
+#include "Gui/LineEdit.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
@@ -98,12 +103,15 @@
 #include "Gui/SceneTopBar.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneViewport.h"
+#include "Gui/SequenceFileDialog.h"
 #include "Gui/SpinBox.h"
 #include "Gui/ThemedIcon.h"
 #include "Gui/TimeLineGui.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerZoomLadder.h"
+
+#include <SequenceParsing.h>
 
 NATRON_NAMESPACE_ENTER
 
@@ -163,6 +171,16 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamPlateInput,
     kViewerParamPlateOpacity,
     kViewerParamSdfAdaptivity,
+    kViewerParamShaderShape,
+    kViewerParamShaderRenderer,
+    kViewerParamShaderResolution,
+    kViewerParamShaderSamples,
+    kViewerParamShaderUdimTile,
+    kViewerParamShaderUdimAll,
+    kViewerParamShaderSize,
+    kViewerParamShaderEnvironment,
+    kViewerParamShaderLightRotation,
+    kViewerParamShaderLightTilt,
 };
 
 bool
@@ -1166,6 +1184,8 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     secondBar->addButton(_imp->pickerButton, tr("Info Bar"));
 
+    createShaderViewRow();
+
     /*3D view top bar*/
     _imp->sceneTopBar = new SceneTopBar(this);
     _imp->mainLayout->addWidget(_imp->sceneTopBar);
@@ -1660,6 +1680,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect( wrapperNode.get(), SIGNAL(inputLabelChanged(int,QString)), this, SLOT(onInputNameChanged(int,QString)) );
     QObject::connect( _imp->viewerNode, SIGNAL(clipPreferencesChanged()), this, SLOT(onClipPreferencesChanged()) );
     QObject::connect(_imp->viewerNode, &ViewerInstance::activeInputDataKindChanged, this, &ViewerTab::onActiveInputDataKindChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::shaderViewInfoChanged, this, [this]() { refreshShaderViewRow(); });
     // The scene viewport syncs its stage on its own worker thread, off the main thread.
     QObject::connect(_imp->viewerNode, &ViewerInstance::sceneEvaluated, this, &ViewerTab::onSceneEvaluated, Qt::QueuedConnection);
     QObject::connect( _imp->viewerNode, SIGNAL(availableComponentsChanged()), this, SLOT(onAvailableComponentsChanged()) );
@@ -2455,6 +2476,10 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshView3DButton();
     } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput) || (name == kViewerParamPlateOpacity)) {
         refreshPlateControls();
+    } else if ((name == kViewerParamShaderShape) || (name == kViewerParamShaderRenderer) || (name == kViewerParamShaderResolution) || (name == kViewerParamShaderSamples)
+               || (name == kViewerParamShaderUdimTile) || (name == kViewerParamShaderUdimAll) || (name == kViewerParamShaderSize) || (name == kViewerParamShaderEnvironment)
+               || (name == kViewerParamShaderLightRotation) || (name == kViewerParamShaderLightTilt)) {
+        refreshShaderViewRow();
     }
 }
 
@@ -2479,7 +2504,277 @@ ViewerTab::refreshAllFromViewerKnobs()
     refreshMapSiblingOverlaysFromKnob();
     refreshView3DButton();
     refreshPlateControls();
+    refreshShaderViewRow();
     refreshViewerProcessButton();
+}
+
+void
+ViewerTab::createShaderViewRow()
+{
+    QWidget* row = new QWidget(this);
+    row->setObjectName(QString::fromUtf8("shaderViewRow"));
+    QHBoxLayout* layout = new QHBoxLayout(row);
+    layout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
+                               TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    _imp->shaderViewRow = row;
+    _imp->mainLayout->addWidget(row);
+
+    const auto addLabel = [row, layout](const QString& text, const char* knob) {
+        Label* label = new Label(text, row);
+        label->setObjectName(QString::fromUtf8(knob) + QString::fromUtf8("Label"));
+        layout->addWidget(label);
+
+        return label;
+    };
+    const auto hintOf = [this](const char* knob) {
+        const KnobIPtr k = _imp->viewerNode ? _imp->viewerNode->getKnobByName(knob) : KnobIPtr();
+
+        return k ? NATRON_NAMESPACE::convertFromPlainText(QString::fromStdString(k->getHintToolTip()), NATRON_NAMESPACE::WhiteSpaceNormal) : QString();
+    };
+    const auto addMenu = [this, row, layout, hintOf](const char* knob, const QString& label, const QStringList& entries) {
+        ComboBox* menu = new ComboBox(row);
+        menu->setObjectName(QString::fromUtf8(knob));
+        menu->setFocusPolicy(Qt::NoFocus);
+        menu->setToolTip(hintOf(knob));
+        for (const QString& entry : entries) {
+            menu->addItem(entry);
+        }
+        layout->addWidget(menu);
+        QObject::connect(menu, QOverload<int>::of(&ComboBox::currentIndexChanged), this, [this, knob, label](int index) {
+            editViewerKnobs(label, [this, knob, index]() { _imp->setViewerValue<int>(knob, index); });
+            refreshShaderViewRow();
+        });
+
+        return menu;
+    };
+    const auto addNumber = [this, row, layout, hintOf](const char* knob, const QString& label, bool isInt, double minimum, double maximum) {
+        SpinBox* box = new SpinBox(row, isInt ? SpinBox::eSpinBoxTypeInt : SpinBox::eSpinBoxTypeDouble);
+        box->setObjectName(QString::fromUtf8(knob));
+        box->setToolTip(hintOf(knob));
+        box->setMinimum(minimum);
+        box->setMaximum(maximum);
+        layout->addWidget(box);
+        QObject::connect(box, &SpinBox::valueChanged, this, [this, knob, label, isInt](double value) {
+            editViewerKnobs(label, [this, knob, value, isInt]() {
+                if (isInt) {
+                    _imp->setViewerValue<int>(knob, (int)std::lround(value));
+                } else {
+                    _imp->setViewerValue<double>(knob, value);
+                }
+            });
+            refreshShaderViewRow();
+        });
+
+        return box;
+    };
+
+    addLabel(tr("Shape"), kViewerParamShaderShape);
+    _imp->shaderViewShape = addMenu(kViewerParamShaderShape, tr("Shape"), { tr("Tile"), tr("Sphere"), tr("Shader Ball") });
+    _imp->shaderViewRendererLabel = addLabel(tr("Renderer"), kViewerParamShaderRenderer);
+    _imp->shaderViewRenderer = addMenu(kViewerParamShaderRenderer, tr("Renderer"), { tr("Storm"), tr("Cycles"), tr("MoonRay") });
+    addLabel(tr("Resolution"), kViewerParamShaderResolution);
+    QStringList resolutions;
+    for (int pixels : ViewerInstance::getShaderViewResolutions()) {
+        resolutions.push_back(QString::number(pixels));
+    }
+    _imp->shaderViewResolution = addMenu(kViewerParamShaderResolution, tr("Resolution"), resolutions);
+    addLabel(tr("Samples"), kViewerParamShaderSamples);
+    _imp->shaderViewSamples = addNumber(kViewerParamShaderSamples, tr("Samples"), true, 1, INT_MAX);
+    addLabel(tr("UDIM Tile"), kViewerParamShaderUdimTile);
+    _imp->shaderViewUdimTile = addNumber(kViewerParamShaderUdimTile, tr("UDIM Tile"), true, 1001, 1100);
+
+    _imp->shaderViewUdimAll = new QCheckBox(tr("UDIM All"), row);
+    _imp->shaderViewUdimAll->setObjectName(QString::fromUtf8(kViewerParamShaderUdimAll));
+    _imp->shaderViewUdimAll->setFocusPolicy(Qt::NoFocus);
+    _imp->shaderViewUdimAll->setToolTip(hintOf(kViewerParamShaderUdimAll));
+    layout->addWidget(_imp->shaderViewUdimAll);
+    QObject::connect(_imp->shaderViewUdimAll, &QCheckBox::clicked, this, [this](bool on) {
+        editViewerKnobs(tr("UDIM All"), [this, on]() { _imp->setViewerValue<bool>(kViewerParamShaderUdimAll, on); });
+        refreshShaderViewRow();
+    });
+    _imp->shaderViewUdimNote = new Label(tr("(UDIM All applies to the Tile)"), row);
+    _imp->shaderViewUdimNote->setObjectName(QString::fromUtf8("shaderViewUdimNote"));
+    layout->addWidget(_imp->shaderViewUdimNote);
+
+    addLabel(tr("Size"), kViewerParamShaderSize);
+    _imp->shaderViewSize = addNumber(kViewerParamShaderSize, tr("Size"), false, 1e-6, DBL_MAX);
+
+    _imp->shaderViewEnvironmentLabel = addLabel(tr("Environment"), kViewerParamShaderEnvironment);
+    _imp->shaderViewEnvironment = new LineEdit(row);
+    _imp->shaderViewEnvironment->setObjectName(QString::fromUtf8(kViewerParamShaderEnvironment));
+    _imp->shaderViewEnvironment->setToolTip(hintOf(kViewerParamShaderEnvironment));
+    _imp->shaderViewEnvironment->setFixedWidth(TO_DPIX(180));
+    layout->addWidget(_imp->shaderViewEnvironment);
+    QObject::connect(_imp->shaderViewEnvironment, &QLineEdit::editingFinished, this, [this]() {
+        const std::string path = _imp->shaderViewEnvironment->text().toStdString();
+        editViewerKnobs(tr("Environment"), [this, path]() { _imp->setViewerValue<std::string>(kViewerParamShaderEnvironment, path); });
+        refreshShaderViewRow();
+    });
+    _imp->shaderViewEnvironmentBrowse = new Button(QString::fromUtf8("..."), row);
+    _imp->shaderViewEnvironmentBrowse->setObjectName(QString::fromUtf8("environmentBrowse"));
+    _imp->shaderViewEnvironmentBrowse->setFocusPolicy(Qt::NoFocus);
+    _imp->shaderViewEnvironmentBrowse->setToolTip(tr("Chooses the Environment image."));
+    layout->addWidget(_imp->shaderViewEnvironmentBrowse);
+    QObject::connect(_imp->shaderViewEnvironmentBrowse, &QAbstractButton::clicked, this, [this]() { browseShaderViewEnvironment(); });
+
+    _imp->shaderViewRotationLabel = addLabel(tr("Light Rotation"), kViewerParamShaderLightRotation);
+    _imp->shaderViewRotation = addNumber(kViewerParamShaderLightRotation, tr("Light Rotation"), false, -DBL_MAX, DBL_MAX);
+    _imp->shaderViewTiltLabel = addLabel(tr("Light Tilt"), kViewerParamShaderLightTilt);
+    _imp->shaderViewTilt = addNumber(kViewerParamShaderLightTilt, tr("Light Tilt"), false, -90., 90.);
+    _imp->shaderViewResetLights = new Button(tr("Reset Lights"), row);
+    _imp->shaderViewResetLights->setObjectName(QString::fromUtf8("resetLights"));
+    _imp->shaderViewResetLights->setFocusPolicy(Qt::NoFocus);
+    _imp->shaderViewResetLights->setToolTip(tr("Sets Light Rotation and Light Tilt back to 0. Double-clicking the viewer does the same."));
+    layout->addWidget(_imp->shaderViewResetLights);
+    QObject::connect(_imp->shaderViewResetLights, &QAbstractButton::clicked, this, [this]() { resetShaderLights(); });
+    layout->addStretch();
+
+    row->hide();
+}
+
+void
+ViewerTab::browseShaderViewEnvironment()
+{
+    const KnobFilePtr knob = _imp->viewerKnob<KnobFile>(kViewerParamShaderEnvironment);
+    if (!knob) {
+        return;
+    }
+    std::vector<std::string> filters = knob->getFileExtensions();
+    std::string current = knob->getValue();
+    const std::string path = SequenceParsing::removePath(current);
+    Gui* gui = getGui();
+    SequenceFileDialog dialog(gui, filters, false, SequenceFileDialog::eFileDialogModeOpen, path, gui, true);
+    if (!execWhileOwnersAlive(dialog, { this, _imp->shaderViewEnvironmentBrowse })) {
+        return;
+    }
+    const std::string chosen = dialog.selectedFiles();
+    if (chosen.empty()) {
+        return;
+    }
+    editViewerKnobs(tr("Environment"), [this, chosen]() { _imp->setViewerValue<std::string>(kViewerParamShaderEnvironment, chosen); });
+    refreshShaderViewRow();
+}
+
+void
+ViewerTab::refreshShaderViewRow()
+{
+    _imp->shaderLightsDraggable = false;
+    if (!_imp->shaderViewRow || !_imp->viewerNode) {
+        return;
+    }
+    const ViewerInstance::ShaderViewInfo info = _imp->viewerNode->getActiveShaderViewInfo();
+    _imp->shaderLightsDraggable = info.shown && info.lit;
+    QSignalBlocker b0(_imp->shaderViewShape), b1(_imp->shaderViewRenderer), b2(_imp->shaderViewResolution), b3(_imp->shaderViewSamples);
+    QSignalBlocker b4(_imp->shaderViewUdimTile), b5(_imp->shaderViewUdimAll), b6(_imp->shaderViewSize), b7(_imp->shaderViewEnvironment);
+    QSignalBlocker b8(_imp->shaderViewRotation), b9(_imp->shaderViewTilt);
+
+    const int shape = _imp->viewerValue<int>(kViewerParamShaderShape, 0);
+    _imp->shaderViewShape->setCurrentIndex_no_emit(shape);
+    _imp->shaderViewRenderer->setCurrentIndex_no_emit(_imp->viewerValue<int>(kViewerParamShaderRenderer, 0));
+    _imp->shaderViewResolution->setCurrentIndex_no_emit(_imp->viewerValue<int>(kViewerParamShaderResolution, 1));
+    const auto showNumber = [](SpinBox* box, double value) {
+        if (box->value() != value) {
+            box->setValue(value);
+        }
+    };
+    showNumber(_imp->shaderViewSamples, _imp->viewerValue<int>(kViewerParamShaderSamples, 64));
+    showNumber(_imp->shaderViewUdimTile, _imp->viewerValue<int>(kViewerParamShaderUdimTile, 1001));
+    showNumber(_imp->shaderViewSize, _imp->viewerValue<double>(kViewerParamShaderSize, 1.));
+    showNumber(_imp->shaderViewRotation, _imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.));
+    showNumber(_imp->shaderViewTilt, _imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.));
+    const bool udimAll = _imp->viewerValue<bool>(kViewerParamShaderUdimAll, false);
+    _imp->shaderViewUdimAll->setChecked(udimAll);
+    const QString environment = QString::fromStdString(_imp->viewerValue<std::string>(kViewerParamShaderEnvironment, std::string()));
+    if (_imp->shaderViewEnvironment->text() != environment) {
+        _imp->shaderViewEnvironment->setText(environment);
+    }
+
+    // The Sphere and the Shader Ball show 1001 while UDIM All is on, so UDIM Tile applies to neither.
+    _imp->shaderViewUdimTile->setEnabled(!udimAll);
+    _imp->shaderViewUdimNote->setVisible(udimAll && !info.tile);
+    for (QWidget* w : std::initializer_list<QWidget*> { _imp->shaderViewRendererLabel, _imp->shaderViewRenderer }) {
+        w->setEnabled(info.materialX);
+    }
+    for (QWidget* w : std::initializer_list<QWidget*> { _imp->shaderViewEnvironmentLabel, _imp->shaderViewEnvironment, _imp->shaderViewEnvironmentBrowse,
+                                                        _imp->shaderViewRotationLabel, _imp->shaderViewRotation, _imp->shaderViewTiltLabel,
+                                                        _imp->shaderViewTilt, _imp->shaderViewResetLights }) {
+        w->setEnabled(info.lit);
+    }
+    _imp->shaderViewRow->setProperty("natronShaderViewMaterialX", info.materialX);
+    _imp->shaderViewRow->setProperty("natronShaderViewLit", info.lit);
+    if (_imp->shaderViewRow->isVisibleTo(this) != info.shown) {
+        _imp->shaderViewRow->setVisible(info.shown);
+    }
+}
+
+bool
+ViewerTab::canDragShaderLights() const
+{
+    return _imp->shaderLightsDraggable;
+}
+
+void
+ViewerTab::beginShaderLightsDrag()
+{
+    endShaderLightsDrag();
+    _imp->shaderLightsGesture.begin();
+    _imp->shaderLightsRotationOnPress = _imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.);
+    _imp->shaderLightsTiltOnPress = _imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.);
+}
+
+void
+ViewerTab::dragShaderLights(double dx,
+                            double dy)
+{
+    if (!_imp->shaderLightsGesture.isOpen()) {
+        return;
+    }
+    const double degreesPerPixel = 0.5;
+    const double rotation = _imp->shaderLightsRotationOnPress + degreesPerPixel * dx;
+    const double tilt = std::clamp(_imp->shaderLightsTiltOnPress + degreesPerPixel * dy, -90., 90.);
+    // Without draft, every move aborts the render still running, and none finishes until the drag stops.
+    if (getGui() && !_imp->shaderLightsDraft) {
+        _imp->shaderLightsDraft = true;
+        getGui()->setDraftRenderEnabled(true);
+    }
+    editViewerKnobs(tr("Rotate Lights"), [this, rotation, tilt]() {
+        _imp->setViewerValue<double>(kViewerParamShaderLightRotation, rotation);
+        _imp->setViewerValue<double>(kViewerParamShaderLightTilt, tilt); }, _imp->shaderLightsGesture.key());
+}
+
+void
+ViewerTab::endShaderLightsDrag()
+{
+    if (!_imp->shaderLightsGesture.isOpen()) {
+        return;
+    }
+    _imp->shaderLightsGesture.end();
+    const bool moved = _imp->shaderLightsDraft;
+    _imp->shaderLightsDraft = false;
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    if (moved) {
+        gui->setDraftRenderEnabled(false);
+    }
+    // A draft frame can be at a coarser mipmap level than the settled one.
+    if (moved && _imp->viewerNode && appPTR->getCurrentSettings()->isAutoProxyEnabled()) {
+        _imp->viewerNode->renderCurrentFrame(true);
+    }
+}
+
+void
+ViewerTab::resetShaderLights()
+{
+    if ((_imp->viewerValue<double>(kViewerParamShaderLightRotation, 0.) == 0.) && (_imp->viewerValue<double>(kViewerParamShaderLightTilt, 0.) == 0.)) {
+        return;
+    }
+    editViewerKnobs(tr("Reset Lights"), [this]() {
+        _imp->setViewerValue<double>(kViewerParamShaderLightRotation, 0.);
+        _imp->setViewerValue<double>(kViewerParamShaderLightTilt, 0.);
+    });
 }
 
 void

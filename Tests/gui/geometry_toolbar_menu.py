@@ -30,7 +30,7 @@ PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 GEOMETRY_IDS = [
     "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribFromMap", "GeoAttribNoise", "GeoAttribPaint", "GeoAttribPromote",
     "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean", "GeoCluster",
-    "GeoConnectivity", "GeoConvert", "GeoCopyToPoints", "GeoCurve", "GeoDelete", "GeoDisplace",
+    "GeoConnectivity", "GeoConvert", "GeoCopyToPoints", "GeoCurve", "GeoCurvePoints", "GeoDelete", "GeoDisplace",
     "GeoDivide", "GeoEdit", "GeoFile", "GeoFileCache", "GeoFrustumCull", "GeoFuse", "GeoGroup", "GeoImportOBJ",
     "GeoKernelGraph", "GeoLattice", "GeoMaskBuilder", "GeoMaskByCurve", "GeoMaskByFeature",
     "GeoMaskByGeometry", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",

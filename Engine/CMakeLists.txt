@@ -98,6 +98,8 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# The viewer reads the shader-view scene and authoring headers, which include OpenUSD's.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/ViewerInstance.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # The segmentation prompt encodings must match their float32 reference bit for bit, and a fused
 # multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
 # dialect CMake picks, contracts across statements, so only the flag holds.
@@ -257,6 +259,41 @@ qt_add_resources(NatronEngine GeoMaskBuilderPresets
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
 set(NatronEngine_NODE_DOCS
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetwork.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetConstant.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetWave.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetNoise.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetFetch.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetImageSample.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetShape.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetTrack.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetCamera.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetGeometry.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetProject.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetExport.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLimit.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSlope.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetArea.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetFilter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLag.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSpring.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetShift.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetTrim.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetStretch.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetResample.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetCycle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetRename.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetDelete.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSwitch.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetViewer.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetMerge.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetMath.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetBlend.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetKeyed.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLayerMix.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetExpression.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveKernelGraph.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribDelete.md
@@ -311,6 +348,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoConvert.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCurve.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoFrustumCull.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCurvePoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTrail.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyBevel.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyReduce.md
@@ -350,8 +388,10 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDFrustumCull.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDEditMaterial.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialSettings.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDRenderGeometrySettings.md
@@ -364,6 +404,42 @@ foreach(nodeDoc IN LISTS NatronEngine_NODE_DOCS)
     get_filename_component(nodeDocName ${nodeDoc} NAME)
     set_source_files_properties(${nodeDoc} PROPERTIES QT_RESOURCE_ALIAS ${nodeDocName})
 endforeach()
+# The help page looks a doc up by plug-in ID, which the curve nodes' IDs do not match to their file names.
+set(nodeDocDir "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs")
+set_source_files_properties("${nodeDocDir}/CurveNetConstant.md" PROPERTIES QT_RESOURCE_ALIAS curve_Constant.md)
+set_source_files_properties("${nodeDocDir}/CurveNetWave.md" PROPERTIES QT_RESOURCE_ALIAS curve_Wave.md)
+set_source_files_properties("${nodeDocDir}/CurveNetNoise.md" PROPERTIES QT_RESOURCE_ALIAS curve_Noise.md)
+set_source_files_properties("${nodeDocDir}/CurveNetFetch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Fetch.md)
+set_source_files_properties("${nodeDocDir}/CurveNetImageSample.md" PROPERTIES QT_RESOURCE_ALIAS curve_ImageSample.md)
+set_source_files_properties("${nodeDocDir}/CurveNetShape.md" PROPERTIES QT_RESOURCE_ALIAS curve_Shape.md)
+set_source_files_properties("${nodeDocDir}/CurveNetTrack.md" PROPERTIES QT_RESOURCE_ALIAS curve_Track.md)
+set_source_files_properties("${nodeDocDir}/CurveNetCamera.md" PROPERTIES QT_RESOURCE_ALIAS curve_Camera.md)
+set_source_files_properties("${nodeDocDir}/CurveNetGeometry.md" PROPERTIES QT_RESOURCE_ALIAS curve_Geometry.md)
+set_source_files_properties("${nodeDocDir}/CurveNetProject.md" PROPERTIES QT_RESOURCE_ALIAS curve_Project.md)
+set_source_files_properties("${nodeDocDir}/CurveNetExport.md" PROPERTIES QT_RESOURCE_ALIAS curve_Export.md)
+set_source_files_properties("${nodeDocDir}/CurveNetLimit.md" PROPERTIES QT_RESOURCE_ALIAS curve_Limit.md)
+set_source_files_properties("${nodeDocDir}/CurveNetSlope.md" PROPERTIES QT_RESOURCE_ALIAS curve_Slope.md)
+set_source_files_properties("${nodeDocDir}/CurveNetArea.md" PROPERTIES QT_RESOURCE_ALIAS curve_Area.md)
+set_source_files_properties("${nodeDocDir}/CurveNetFilter.md" PROPERTIES QT_RESOURCE_ALIAS curve_Filter.md)
+set_source_files_properties("${nodeDocDir}/CurveNetLag.md" PROPERTIES QT_RESOURCE_ALIAS curve_Lag.md)
+set_source_files_properties("${nodeDocDir}/CurveNetSpring.md" PROPERTIES QT_RESOURCE_ALIAS curve_Spring.md)
+set_source_files_properties("${nodeDocDir}/CurveNetShift.md" PROPERTIES QT_RESOURCE_ALIAS curve_Shift.md)
+set_source_files_properties("${nodeDocDir}/CurveNetTrim.md" PROPERTIES QT_RESOURCE_ALIAS curve_Trim.md)
+set_source_files_properties("${nodeDocDir}/CurveNetStretch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Stretch.md)
+set_source_files_properties("${nodeDocDir}/CurveNetResample.md" PROPERTIES QT_RESOURCE_ALIAS curve_Resample.md)
+set_source_files_properties("${nodeDocDir}/CurveNetCycle.md" PROPERTIES QT_RESOURCE_ALIAS curve_Cycle.md)
+set_source_files_properties("${nodeDocDir}/CurveNetRename.md" PROPERTIES QT_RESOURCE_ALIAS curve_Rename.md)
+set_source_files_properties("${nodeDocDir}/CurveNetDelete.md" PROPERTIES QT_RESOURCE_ALIAS curve_Delete.md)
+set_source_files_properties("${nodeDocDir}/CurveNetSwitch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Switch.md)
+set_source_files_properties("${nodeDocDir}/CurveNetViewer.md" PROPERTIES QT_RESOURCE_ALIAS curve_Viewer.md)
+set_source_files_properties("${nodeDocDir}/CurveNetMerge.md" PROPERTIES QT_RESOURCE_ALIAS curve_Merge.md)
+set_source_files_properties("${nodeDocDir}/CurveNetMath.md" PROPERTIES QT_RESOURCE_ALIAS curve_Math.md)
+set_source_files_properties("${nodeDocDir}/CurveNetBlend.md" PROPERTIES QT_RESOURCE_ALIAS curve_Blend.md)
+set_source_files_properties("${nodeDocDir}/CurveNetKeyed.md" PROPERTIES QT_RESOURCE_ALIAS curve_Keyed.md)
+set_source_files_properties("${nodeDocDir}/CurveNetLayerMix.md" PROPERTIES QT_RESOURCE_ALIAS curve_LayerMix.md)
+set_source_files_properties("${nodeDocDir}/CurveNetKernel.md" PROPERTIES QT_RESOURCE_ALIAS curve_Kernel.md)
+set_source_files_properties("${nodeDocDir}/CurveNetExpression.md" PROPERTIES QT_RESOURCE_ALIAS curve_Expression.md)
+set_source_files_properties("${nodeDocDir}/CurveKernelGraph.md" PROPERTIES QT_RESOURCE_ALIAS curve_KernelGraph.md)
 qt_add_resources(NatronEngine NodeDocs
     PREFIX "/Docs/Nodes"
     FILES ${NatronEngine_NODE_DOCS}
@@ -484,6 +560,12 @@ install(TARGETS NatronLiveTextureOiio LIBRARY DESTINATION lib/oiio)
 set(NatronEngine_NOISE_PROFILES_JSON ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/data/noiseprofiles.json)
 configure_file(${NatronEngine_NOISE_PROFILES_JSON} ${CMAKE_BINARY_DIR}/Resources/darktable/noiseprofiles.json COPYONLY)
 install(FILES ${NatronEngine_NOISE_PROFILES_JSON} DESTINATION Resources/darktable)
+
+# The Shader View's shader ball, built by tools/shaders/make_shader_ball.py and referenced at run
+# time from <bin>/../Resources/shaderball.
+set(NatronEngine_SHADER_BALL_USDC ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/Shaders/data/standard_shader_ball.usdc)
+configure_file(${NatronEngine_SHADER_BALL_USDC} ${CMAKE_BINARY_DIR}/Resources/shaderball/standard_shader_ball.usdc COPYONLY)
+install(FILES ${NatronEngine_SHADER_BALL_USDC} DESTINATION Resources/shaderball)
 
 # Some Linux dependencies (notably Qt) can expose the distribution FreeType
 # before this static library's transitive link interface is expanded.  The

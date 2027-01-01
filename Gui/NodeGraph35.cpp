@@ -53,6 +53,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/FileSystemModel.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"

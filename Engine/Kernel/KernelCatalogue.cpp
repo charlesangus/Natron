@@ -49,6 +49,7 @@ constexpr KernelBaseType kBaseTypes[] = {
     KernelBaseType::eMatrix3,
     KernelBaseType::eMatrix,
     KernelBaseType::eString,
+    KernelBaseType::eDict,
 };
 
 std::optional<KernelType>

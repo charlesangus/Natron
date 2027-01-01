@@ -187,7 +187,8 @@ handleConnectionError(const NodeGuiPtr& outputNode,
 
 bool
 NodeGraph::connectInputArrowToNode(Edge* arrow,
-                                   const NodeGuiPtr& target)
+                                   const NodeGuiPtr& target,
+                                   const std::string& output)
 {
     assert(arrow && !arrow->isOutputEdge());
     NodeGuiPtr nodeHoldingEdge = arrow->getDest();
@@ -195,8 +196,13 @@ NodeGraph::connectInputArrowToNode(Edge* arrow,
 
     bool ok = handleConnectionError(nodeHoldingEdge, target, arrow->getInputNumber());
     if (ok) {
-        pushUndoCommand(new ConnectCommand(this, arrow, arrow->getSource(), target),
-                        NodesGuiList { nodeHoldingEdge, arrow->getSource(), target });
+        ConnectCommand* command = new ConnectCommand(this, arrow, arrow->getSource(), target);
+        const NodePtr holder = nodeHoldingEdge->getNode();
+        std::string layer;
+        if (holder && holder->isEffectViewer() && target && viewedShaderLayerFor(holder, target->getNode(), output, &layer)) {
+            command->setViewerLayer(layer);
+        }
+        pushUndoCommand(command, NodesGuiList { nodeHoldingEdge, arrow->getSource(), target });
     }
 
     return ok;
@@ -247,7 +253,7 @@ NodeGraph::connectArrowToConnector(Edge* arrow,
                                    const ConnectorHit& hit)
 {
     if (!arrow->isOutputEdge()) {
-        return connectInputArrowToNode(arrow, target);
+        return connectInputArrowToNode(arrow, target, (hit.kind == eConnectorKindOutput) ? hit.outputName : std::string());
     }
     NodeGuiPtr holder = arrow->getSource();
     Edge* input = target->getInputArrow(hit.inputNb);
@@ -996,6 +1002,17 @@ portLayoutOf(const NodeGuiPtr& gui)
     return gui ? dynamic_cast<PortListLayout*>(gui->getConnectorLayout()) : NULL;
 }
 
+// Whether input inputNb of dst reads a whole node (PortDescriptor::wholeNode).
+bool
+readsWholeNode(const NodeGuiPtr& dst,
+               int inputNb)
+{
+    NetworkPorts* network = networkOf(dst);
+    const std::optional<PortDescriptor> port = network ? network->getInputPortDescriptor(inputNb) : std::optional<PortDescriptor>();
+
+    return port && port->wholeNode;
+}
+
 std::string
 outputNamedForInput(const NodeGuiPtr& dst,
                     int inputNb)
@@ -1020,6 +1037,9 @@ outputReadByInput(const NodeGuiPtr& dst,
     NetworkPorts* source = networkOf(src);
     const std::string named = outputNamedForInput(dst, inputNb);
 
+    if (readsWholeNode(dst, inputNb)) {
+        return std::string();
+    }
     if (!source || source->findOutput(named) || source->getOutputPorts().empty()) {
         return named;
     }
@@ -1132,6 +1152,12 @@ connectorsTakingPipe(const NodeGuiPtr& node,
                 return ports->getInputRow(a.inputNb) < ports->getInputRow(b.inputNb);
             });
         }
+    } else if (readsWholeNode(fixed, fixedInput)) {
+        if (fixedNetwork->canConnectPort(fixedInput, node->getNode(), std::string())) {
+            ConnectorHit hit;
+            hit.kind = eConnectorKindOutput;
+            found.push_back(hit);
+        }
     } else {
         for (const OutputPortDescriptor& output : network->getOutputPorts()) {
             if (fixedNetwork->canConnectPort(fixedInput, node->getNode(), output.name)) {
@@ -1177,6 +1203,22 @@ outputPortScenePos(const NodeGuiPtr& gui,
     PortListLayout* layout = portLayoutOf(gui);
 
     return layout ? gui->mapToScene(layout->outputPortPosition(std::max(0, layout->outputIndexOf(outputName)))) : QPointF();
+}
+
+// Where the pipe of input inputNb of dst leaves src, which feeds it through outputName.
+QPointF
+pipeSourceScenePos(const NodeGuiPtr& dst,
+                   int inputNb,
+                   const NodeGuiPtr& src,
+                   const std::string& outputName)
+{
+    PortListLayout* layout = portLayoutOf(src);
+
+    if (layout && readsWholeNode(dst, inputNb)) {
+        return src->mapToScene(layout->bodyPosition());
+    }
+
+    return outputPortScenePos(src, outputName);
 }
 
 // Moves a port-graph connection among the ports of the node at its far end.
@@ -1428,7 +1470,7 @@ NodeGraph::beginPortPipe(QMouseEvent* e)
             return false;
         }
         const std::string output = outputReadByInput(dst, dstInput, src);
-        const PickUpEndEnum end = pickedUpEnd(mapToScene(e->pos()), inputPortScenePos(dst, dstInput), outputPortScenePos(src, output));
+        const PickUpEndEnum end = pickedUpEnd(mapToScene(e->pos()), inputPortScenePos(dst, dstInput), pipeSourceScenePos(dst, dstInput, src, output));
         if (end == ePickUpEndDestination) {
             pipe.anchorNode = src;
             pipe.anchorIsOutput = true;
@@ -1516,6 +1558,18 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         targetInput = revealedInput;
         body.reset();
     }
+    // An input reading a whole node takes the node dropped on, wherever on it the drop lands.
+    const bool anchorWholeNode = !pipe.anchorIsOutput && readsWholeNode(pipe.anchorNode.lock(), pipe.anchorInput);
+    if (anchorWholeNode && !onPort) {
+        NodeGui* nearbyNode = NULL;
+        Edge* nearbyEdge = NULL;
+        if ((hasItemNearbyMouse(viewportPos, &nearbyNode, &nearbyEdge) == eNearbyItemNode) && nearbyNode) {
+            onPort = true;
+            target = nearbyNode->shared_from_this();
+            targetInput = -1;
+            targetOutput.clear();
+        }
+    }
     cancelPortPipe();
 
     NodeGuiPtr anchor = pipe.anchorNode.lock();
@@ -1550,13 +1604,13 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         src = anchor;
         output = pipe.anchorOutput;
     } else {
-        if (targetInput >= 0) {
+        if ((targetInput >= 0) && !anchorWholeNode) {
             return;
         }
         dst = anchor;
         inputNb = pipe.anchorInput;
         src = target;
-        output = targetOutput;
+        output = anchorWholeNode ? std::string() : targetOutput;
     }
     if (refuseLockedInput(dst, inputNb)) {
         return;
@@ -1736,7 +1790,7 @@ NodeGraph::updatePortPipePreview()
         if ((index >= 0) && (index < (int)rows.size())) {
             color = rows[index].look.fill;
         }
-        anchorPos = outputPortScenePos(anchor, _imp->_portPipe->anchorOutput);
+        anchorPos = pipeSourceScenePos(_imp->_portPipe->liftedNode.lock(), _imp->_portPipe->liftedInput, anchor, _imp->_portPipe->anchorOutput);
     } else {
         const int index = _imp->_portPipe->anchorInput;
         const std::vector<PortNodeRow>& rows = anchorGui->getInputRows();
@@ -1956,7 +2010,13 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
             NodeGuiPtr targetNode = nearbyNode->shared_from_this();
             if (targetNode != nodeHoldingEdge) {
                 if ( !_imp->_arrowSelected->isOutputEdge() ) {
-                    foundSrc = connectInputArrowToNode(_imp->_arrowSelected, targetNode);
+                    NodeGuiPtr droppedPort;
+                    int droppedInput = -1;
+                    std::string droppedOutput;
+                    if (!portNearbyMouse(e->pos(), &droppedPort, &droppedInput, &droppedOutput) || (droppedPort != targetNode) || (droppedInput >= 0)) {
+                        droppedOutput.clear();
+                    }
+                    foundSrc = connectInputArrowToNode(_imp->_arrowSelected, targetNode, droppedOutput);
                 } else {
                     foundSrc = connectOutputArrowToNode(_imp->_arrowSelected, targetNode);
                 }

@@ -115,7 +115,24 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 ShaderParameter::ShaderParameter(NodePtr node)
     : NetworkNode(node)
+    , _sourceProperty()
 {
+}
+
+void
+ShaderParameter::setSourceProperty(const std::string& propertyPath)
+{
+    if (const KnobStringPtr knob = _sourceProperty.lock()) {
+        knob->setValue(propertyPath);
+    }
+}
+
+std::string
+ShaderParameter::getSourceProperty() const
+{
+    const KnobStringPtr knob = _sourceProperty.lock();
+
+    return knob ? knob->getValue() : std::string();
 }
 
 ShaderParameter::~ShaderParameter()
@@ -248,6 +265,15 @@ ShaderParameter::initializeKnobs()
     if (const KnobStringPtr name = std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kShaderParameterParamName))) {
         name->setDefaultValue(getDefaultParameterName());
     }
+    KnobStringPtr sourceProperty = AppManager::createKnob<KnobString>(this, std::string("Source Property"));
+    sourceProperty->setName(kShaderParameterParamSourceProperty);
+    sourceProperty->setAnimationEnabled(false);
+    sourceProperty->setEvaluateOnChange(false);
+    sourceProperty->setSecret(true);
+    if (const KnobPagePtr page = getFirstPage()) {
+        page->addKnob(sourceProperty);
+    }
+    _sourceProperty = sourceProperty;
     refreshValueKnobs();
     if (const NodePtr node = getNode()) {
         QObject::connect(node.get(), &Node::deactivated, this, [this]() { releaseBuilderControl(); });

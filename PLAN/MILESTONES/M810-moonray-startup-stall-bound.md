@@ -61,13 +61,13 @@
 
 ## Phase 810.3: Interactive and memory
 
-- [ ] M810.P3.T1 — No stall or no-progress bounds for interactive renders
+- [x] M810.P3.T1 — No stall or no-progress bounds for interactive renders
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Tests/Scene/ProgressiveRender_Test.cpp`, `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: `USDRender` already sets `request.interactive = rendersForViewer()` (`USDRender.cpp:3389`, `:3688`, `:4185`). Render to disk, batch and tests leave it false (`USDComponentOutput.cpp:1859`). `ProgressiveRender` (the 3D viewer) is always interactive. Set `watchStall = isMoonRay(renderer) && !request.interactive` (`HydraRenderImpl.cpp:4152`). Arm `ProgressWatch` (`:4191`, `kNoProgressLimit` 120 s at `:981`, fired from `runAndWait` `:2233`) only for non-interactive renders. Exempt "Loading scene" from `ProgressWatch` as well (user, 2026-12-31: unbounded for both watchdogs). Remove `sessionStall` from `ProgressiveRender::refine` (`:7665`, `:7681`, `:7714`, `:7913-7940`, `:8216-8235`). Keep the log-based session-failure detection (`:4344`) and the `kRestartUnseen` remakes. Rewrite `AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceThenFails` and `AMoonRayEngineThatNeverComesReadyIsMadeAgainOnceThenFails` (`ProgressiveRender_Test.cpp` ~2955-3030) as never-failed cases using `gMoonRayStuckStatus` (`:1221`) at a 2 s bound. Add an interactive stuck `USDRenderMoonRay` request that outlives 3x the bound and returns on `request.aborted`, and a non-interactive "Loading scene" case that outlives `ProgressWatch`.
   - verify: `ctest -R 'ProgressiveRenderTest|USDRenderMoonRayTest|MoonRayStallTest'`
   - size: M
 
-- [ ] M810.P3.T2 — Memory guard: non-interactive renders abort, viewer renders warn
+- [x] M810.P3.T2 — Memory guard: non-interactive renders abort, viewer renders warn
   - files: new `Engine/MemoryGuard.{h,cpp}` (beside `Engine/MemoryInfo.cpp`), `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/USDRender.cpp`, new `Tests/Engine/MemoryGuard_Test.cpp`, `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: machine-wide only (user, 2026-12-31; never another process's memory). Headroom is the smaller of `MemAvailable` (reuse `parseMemAvailableKB`, `MemoryInfo.cpp:102`) and the cgroup v2 `memory.max - memory.current`. Trip when headroom is below max(1 GiB, 5% of RAM or the cgroup limit) on 2 reads 500 ms apart, or when `/proc/vmstat` `pswpin` keeps rising for 2 s while headroom is under 10%. `NATRON_RENDER_MEMORY_FLOOR_MB` overrides the floor. Poll in `runAndWait`'s waiter loop (`:2230`) for every delegate. Non-interactive: `cancel->request()` plus SIGTERM to execComp groups (`signalRenderProcessGroup`, `MoonRayRuntime.cpp:163`), failing with an error that names the renderer, the headroom and the floor. Interactive: set a node-status warning on the USDRender (no toast) while under the floor, clear it when headroom recovers, keep rendering. Unit-test the rule against fake meminfo/vmstat/cgroup text. Integration: a huge floor fails a non-interactive MoonRay render within about 1 s and execComp exits; an interactive request keeps running and shows the warning.
   - verify: `ctest -R 'MemoryGuardTest|USDRenderMoonRayTest'`
@@ -79,31 +79,31 @@
   - verify: the isCoral probe reports `overlay_seen true`; `Tests/gui/usdrender_moonray_refine.py` under `--gui`
   - size: M
 
-- [ ] M810.P3.T4 — Publish live session status and renderer memory from the render
+- [x] M810.P3.T4 — Publish live session status and renderer memory from the render
   - files: `Engine/Nodes/Scene/HydraRender.h`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Engine/Nodes/Scene/ProgressiveRender*`
   - approach: on every poll (`HydraRenderImpl.cpp:4270-4290`) store `{annotationOf(stats), rendererMemoryBytes, samples, target}` per request owner in a mutex-guarded map, cleared when the render returns. `rendererMemoryBytes` comes only from the delegate's own stats: Cycles `totalMemory` (already read into `trace.memory`, `:4282`) and Storm's resource allocation. MoonRay has none until M1210 - MoonRay Render Memory Stat, so leave it absent. Expose `HydraRender::liveStatus(owner)`, `USDRender::liveRenderStatus()` and the same for `ProgressiveRender`.
   - verify: a gtest in `USDRenderMoonRay_Test.cpp` reads a status other than "Shading" while a request is pending; a Cycles case reads memory above 0
   - size: M
 
-- [ ] M810.P3.T5 — Status and memory in the 2D viewer's refinement overlay
+- [x] M810.P3.T5 — Status and memory in the 2D viewer's refinement overlay
   - files: `Engine/OpenGLViewerI.h:138`, `Gui/ViewerGL.{h,cpp}` (`:3924-3948`, draw `:640-680`), `Engine/ViewerInstance.cpp`, `Engine/ViewerInstancePrivate.h:286`, new `Tests/gui/usdrender_moonray_status.py`
   - approach: extend `setRefinementOverlay` with a status and an optional memory size. While a refining USDRender upstream has a render in flight, a 250 ms main-thread timer in `ViewerInstance` polls `liveRenderStatus()`. Text: "Render Prep 42%" before the first frame, "12 / 64 samples" after, each followed by " · 4.4 GB" when the renderer reports memory. The "(paused)" form stays. Size the overlay for the longest string at 1920x1080.
   - verify: the GUI script sees `natronRefinementOverlay` show a status, then the samples form; `Tests/gui/usdrender_moonray_refine.py` still passes
   - size: M
 
-- [ ] M810.P3.T6 — Same status and memory line in the 3D viewer
+- [x] M810.P3.T6 — Same status and memory line in the 3D viewer
   - files: `Gui/SceneViewport.cpp` (its refinement readout), `Engine/Nodes/Scene/ProgressiveRender*`, a GUI script under `Tests/gui/`
   - approach: show the same status and memory text from T4's `ProgressiveRender` live status in the 3D viewer's refinement readout, with the same format as T5.
   - verify: a GUI script reads the 3D viewer readout during a MoonRay render and sees a status, then samples
   - size: M
 
-- [ ] M810.P3.T7 — Esc cancels a viewer render
+- [x] M810.P3.T7 — Esc cancels a viewer render
   - files: `Gui/ViewerTab10.cpp:1263`, `Gui/SceneViewport.cpp:28685-28709`, `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/ProgressiveRender*`, GUI scripts
   - approach: today Esc in the 2D viewer only clears the selection, and in the 3D viewer only ends gizmo drags. Make Esc, when nothing else consumes it (no drag, no selection to clear or after clearing it), abort an in-flight Hydra render feeding that viewer: the USDRender request's abort, or `ProgressiveRender::stop`, including during Connected and Render Prep. The viewer keeps its last image. Set the node status to "Cancelled".
   - verify: GUI scripts: Esc during MoonRay render prep ends the render within 2.5 s in both viewers, execComp exits, the status says cancelled; Esc still ends a gizmo drag first
   - size: M
 
-- [ ] M810.P3.T8 — Pause pauses the engine, including before the first frame
+- [x] M810.P3.T8 — Pause pauses the engine, including before the first frame
   - files: `Gui/ViewerTab40.cpp:133`, `Engine/ViewerInstance.cpp:8935`, `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`:3896-3898`, `:2415`), `Gui/SceneViewport.cpp:12364`
   - approach: the 2D viewer's Pause (`pauseUpdates`) only freezes viewer updates, and USDRender's Pause Refinement (`request.hold`) pauses the delegate only once a partial exists. Make the 2D viewer's Pause also set `hold` on the upstream refining USDRender. Make `hold` pause MoonRay during Connected and Render Prep too, or, if the delegate can't pause before its first frame, hold the first frame back and stop requesting passes. Resume continues without restarting the session. The overlay shows "(paused)". The 3D viewer's `setRefinementPaused` already stops; check it behaves the same before the first frame.
   - verify: GUI script: Pause during render prep, then resume; the session continues (no new execComp) and samples rise after resuming; `ctest -R ProgressiveRenderTest`
@@ -154,3 +154,8 @@
   - interactive (viewer) renders get no stall timeout ("the user can do that"); the bounds stay for non-interactive renders;
   - a non-interactive render aborts with an error before the machine runs out of memory and starts to swap.
 - 2026-12-31 (user): MoonRay's memory stat is split into M1210 - MoonRay Render Memory Stat. That needs mcrt_dataio, mcrt_computation and hdMoonray changes plus a pin bump after F71's. Until it lands, the non-interactive stall watch keeps resetting on the clock, so a long "Connected" load isn't cut off. The clock-stripping change was reverted before commit. The memory guard may read machine-wide MemAvailable and cgroup limits through MemoryInfo, but never another process's memory.
+- 2027-01-01 (phase 810.3 gate): T1, T2 and T4–T8 landed in 1482ed0219, e3a89111f4, c9edf5ac9d, 577aac541c, 24819f1de1, ce63bfcd37, 2e80851c46 and 1a0ce48806. The remote fast gate (run on 1a0ce48806) passes all five suites (MemoryGuardTest, RefinementReadout, ProgressiveRenderTest, USDRenderMoonRayTest, MoonRayStallTest) and all nine GUI scripts. Deviations from the spec:
+  - The memory guard cancels first, and only terminates MoonRay's processes if the cancel goes unanswered for 2 s, because a process killed before it connects holds Arras's 20 s connect timeout.
+  - After Esc the viewer holds that render key back until an edit, so pan or zoom shows the old image scaled until then.
+  - The readout shows "Starting" from a request's start and blanks once the shown image is final.
+  - A Cycles cap raise keeps its session. This was a pre-existing cause of m254 flakes: a 2 s kRestartUnseen remake.

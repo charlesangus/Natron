@@ -101,16 +101,6 @@ public:
         eViewer3DNavigationCustom
     };
 
-    // Where a drag of the 3D viewer's transform widget writes its change.
-    enum Viewer3DTransformTargetEnum {
-        // The knobs of the node that made the prim, else an edit node.
-        eViewer3DTransformTargetOwner = 0,
-        // The USDEditTransform whose panel is open, else a new one.
-        eViewer3DTransformTargetOpenEdit,
-        // A USDEditTransform after the viewed node, reused while the selection stays the same.
-        eViewer3DTransformTargetAlwaysEdit
-    };
-
     // What the 3D viewer's handle drags snap to while snapping is on.
     enum Viewer3DSnapModeEnum {
         // Moves land the handle on the grid; turns and scales are free.
@@ -568,7 +558,6 @@ public:
 
     bool isViewer3DNavigationKnob(const KnobI* knob) const;
 
-    Viewer3DTransformTargetEnum getViewer3DTransformTarget() const;
     bool viewerNumberKeys() const;
 
     RotoShapeDragRenderEnum getRotoShapeDragRender() const;
@@ -929,7 +918,6 @@ private:
     KnobDoublePtr _viewer3DFractionDistance;
     KnobDoublePtr _viewer3DFractionPercent;
     KnobChoicePtr _viewer3DBudgetBoxes;
-    KnobChoicePtr _viewer3DTransformTarget;
     KnobChoicePtr _viewer3DLighting;
     KnobChoicePtr _sceneStandInMode;
     KnobIntPtr _sceneStandInBudget;

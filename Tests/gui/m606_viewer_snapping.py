@@ -8,8 +8,9 @@ Checks:
   - the snap mode preference defaults to Increments and the translate step to 0.1;
   - the left bar's snap button turns the Viewer 3D Snap preference on and off, and its menu holds
     snap, snapGrid, snapIncrements and the three step fields;
-  - with grid snapping on, a drag of the light's X arrow leaves translate X on a multiple of the
-    grid spacing the drag used (natronSceneSnapGridSpacing), Y and Z unchanged;
+  - a double click on the light's guide targets it; with grid snapping on, a drag of its X arrow
+    leaves translate X on a multiple of the grid spacing the drag used (natronSceneSnapGridSpacing),
+    Y and Z unchanged;
   - with snapping off, a drag of the X ring with Ctrl held during the moves turns rotate X by a
     multiple of 15 degrees;
   - with snapping off, a drag of the X ring whose Ctrl is pressed after the last move, then the
@@ -43,11 +44,11 @@ TOL = 1e-4
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QWidget
 
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import check, double_click, edit_target, finish, plugin_problem, report, require, run, section, shot, widgets_of
 
     settings = NatronEngine.natron.getSettings()
 
@@ -268,8 +269,10 @@ try:
         section("Grid snapping of a prim's translate")
         point = guides().get(LIGHT)
         require(point is not None, "the light's guide is drawn")
-        click(v, point)
-        require(selection() == [LIGHT], "a click on the light's guide selects it (got %r)" % (selection(),))
+        double_click(v, point)
+        ok = yield ("until", lambda: edit_target(view()) == [LIGHT], POLL_TIMEOUT_S)
+        require(ok and selection() == [LIGHT], "a double click on the light's guide selects and targets it (got %r, %r)"
+                % (selection(), edit_target(view())))
         translate_button = control("sceneToolTranslate")
         require(translate_button is not None, "the left bar has a Translate button")
         translate_button.click()
@@ -354,6 +357,7 @@ try:
         require(viewer.connectInput(0, geo_edit), "connect the Viewer to Edit")
         yield from wait_scene("showing the cube")
         v = view()
+        QMetaObject.invokeMethod(v, "clearEditTarget")
         send_key(v, QEvent.KeyPress, Qt.Key_A)
         send_key(v, QEvent.KeyRelease, Qt.Key_A)
         yield settle()
@@ -372,7 +376,7 @@ try:
         require(ok, "a marquee picks the cube's points")
         translate_button.click()
         ok = yield ("until", lambda: TRANSLATE_X in handles(), PICK_TIMEOUT_S)
-        require(ok, "the picked points have a translate handle")
+        require(ok, "the picked points have a translate handle without a double click")
         snap.setValue(True)
         yield settle()
         before = origin()

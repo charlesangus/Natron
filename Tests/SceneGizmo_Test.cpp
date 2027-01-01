@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -39,17 +40,23 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMouseEvent>
+#include <QTemporaryDir>
 #include <QThreadPool>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoEdit.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -60,13 +67,13 @@
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
+#include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDVolume.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
-#include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 
 #include "Gui/SceneTransformTarget.h"
@@ -1112,13 +1119,14 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     EXPECT_TRUE(_translate->isAnimated(0));
     EXPECT_EQ(2, _history.count());
 
-    // Selected but matching no prim, it has no handles to show, so the picked prim keeps its own.
+    // Selected but matching no prim, it has no handles to show, and the picked prim alone gets
+    // none.
     KnobString* pattern = dynamic_cast<KnobString*>(_transform->getKnobByName(kUSDEditTransformParamPrimPattern).get());
     ASSERT_TRUE(pattern != nullptr);
     pattern->setValue(std::string("/Elsewhere"));
     showScene();
     _viewport->refreshTransformHandles();
-    EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
     pattern->setValue(std::string("/Thing"));
     showScene();
 
@@ -1133,10 +1141,10 @@ TEST_F(SceneGizmoDragTest, ASelectedEditTransformShowsItsOwnHandlesUnderEachTool
     selection = { transform };
 
     // Not selected, the node's handles are the Node Handle tool's alone again, and the picked prim
-    // gets the selection's.
+    // alone gets no selection handles.
     selection.clear();
     _viewport->refreshTransformHandles();
-    EXPECT_TRUE(_viewport->getRenderer().hasSelectionHandles());
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
     _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
 }
 
@@ -1293,13 +1301,13 @@ makeOwnerDrag(const SceneTransformPrim& prim)
     return drag;
 }
 
-// Commits drag through the policy target to the scene viewed is the end of, showing shown.
+// Commits drag through the owner target to the scene viewed is the end of, showing shown.
 bool
 commitOwnerDrag(const NodePtr& viewed,
                 const ScenePayload& shown,
                 const SceneTransformDrag& drag)
 {
-    SceneTransformPolicyTarget::Context context;
+    SceneTransformOwnerTarget::Context context;
 
     context.viewedNode = [viewed]() {
         return viewed;
@@ -1307,7 +1315,7 @@ commitOwnerDrag(const NodePtr& viewed,
     context.shownScene = [shown]() {
         return shown;
     };
-    SceneTransformPolicyTarget target(context);
+    SceneTransformOwnerTarget target(context);
 
     return target.commit(drag);
 }
@@ -1402,14 +1410,13 @@ TEST_F(SceneGizmoDragTest, ASelectedCardOwnsTheHandlesUnderTheMovingTools)
     });
     showScene(card);
 
-    // A prim picked with no node selected moves by the preference's policy, named by no node.
+    // A prim picked with no node selected and not targeted has no handles.
     _viewport->selectPaths(QStringList { QString::fromUtf8("/Card") });
     _viewport->setTransformTool(SceneTransform::eToolTranslate);
     _viewport->refreshTransformHandles();
     SceneTransformDrag drag;
-    ASSERT_TRUE(selectionTargets(&drag));
-    ASSERT_EQ(1u, drag.prims.size());
-    EXPECT_FALSE(bool(drag.prims.front().node.lock()));
+    EXPECT_FALSE(selectionTargets(&drag));
+    EXPECT_FALSE(_viewport->getRenderer().hasSelectionHandles());
     _viewport->selectPaths(QStringList());
 
     selection = { card };
@@ -1431,6 +1438,438 @@ TEST_F(SceneGizmoDragTest, ASelectedCardOwnsTheHandlesUnderTheMovingTools)
     SceneTransformDrag none;
     EXPECT_FALSE(selectionTargets(&none));
     _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+}
+
+// The edit target, not the picked prims, owns the selection's handles, each prim moved by the node
+// that places it.
+class SceneEditTargetTest
+    : public SceneGizmoDragTest {
+protected:
+    void SetUp() override
+    {
+        SceneGizmoDragTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
+        ASSERT_TRUE(bool(_card));
+        NodePtr card = _card;
+        _viewport->setViewedNodeProvider([card]() {
+            return card;
+        });
+        _viewport->setSelectedNodesProvider([this]() {
+            return _selection;
+        });
+        showScene(card);
+        _viewport->setTransformTool(SceneTransform::eToolTranslate);
+        _viewport->refreshTransformHandles();
+        const auto primHit = [this](const QPoint&) {
+            return _hit;
+        };
+        const auto componentsHit = [this](const QPoint&) {
+            return _componentsHit;
+        };
+        _viewport->setPickOverrideForTests(primHit, componentsHit);
+        // As the node graph does, the owners become the selected nodes, and a target without one
+        // leaves the selection as it is.
+        _viewport->setEditTargetHandler([this](const std::vector<NodePtr>& owners, const NodePtr& opened) {
+            _told.push_back(owners);
+            _opened.push_back(opened);
+            if (!owners.empty()) {
+                _selection = owners;
+            }
+        });
+    }
+
+    // A double click as Qt delivers it: press, release, double click, release.
+    void doubleClick(const QPointF& pos)
+    {
+        sendMouse(_viewport.get(), QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonDblClick, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        waitForDeferredInput();
+        _viewport->refreshTransformHandles();
+    }
+
+    void click(const QPointF& pos)
+    {
+        sendMouse(_viewport.get(), QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+        waitForDeferredInput();
+        _viewport->refreshTransformHandles();
+    }
+
+    static QStringList paths(std::initializer_list<const char*> names)
+    {
+        QStringList list;
+        for (const char* name : names) {
+            list.push_back(QString::fromUtf8(name));
+        }
+
+        return list;
+    }
+
+    void TearDown() override
+    {
+        if (_viewport) {
+            _viewport->setSelectedNodesProvider(std::function<std::vector<NodePtr>()>());
+            _viewport->setEditTargetHandler(std::function<void(const std::vector<NodePtr>&, const NodePtr&)>());
+            _viewport->setPickOverrideForTests(std::function<QString(const QPoint&)>(), std::function<GeoComponentSelection(const QPoint&)>());
+        }
+        _selection.clear();
+        _card.reset();
+        SceneGizmoDragTest::TearDown();
+    }
+
+    QStringList publishedTarget() const
+    {
+        return _viewport->property("natronSceneEditTarget").toStringList();
+    }
+
+    NodePtr _card;
+    std::vector<NodePtr> _selection;
+    // What a click picks, and what the edit target handler was told.
+    QString _hit;
+    GeoComponentSelection _componentsHit;
+    std::vector<std::vector<NodePtr>> _told;
+    std::vector<NodePtr> _opened;
+};
+
+TEST_F(SceneEditTargetTest, APickedPrimAloneHasNoHandlesButATargetedOneDoes)
+{
+    _viewport->selectPaths(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    SceneTransformDrag drag;
+    EXPECT_FALSE(selectionTargets(&drag));
+
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_EQ(std::string("/Card"), drag.prims.front().path);
+    EXPECT_TRUE(drag.prims.front().node.lock() == _card);
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, publishedTarget());
+
+    _viewport->clearEditTarget();
+    _viewport->refreshTransformHandles();
+    EXPECT_FALSE(selectionTargets(&drag));
+    EXPECT_TRUE(publishedTarget().isEmpty());
+}
+
+TEST_F(SceneEditTargetTest, SelectingOtherNodesDropsTheEditTarget)
+{
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    SceneTransformDrag drag;
+    ASSERT_TRUE(selectionTargets(&drag));
+
+    // The same set of nodes, here none, keeps it.
+    _viewport->refreshTransformHandles();
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, _viewport->getEditTarget());
+
+    // A node not in the viewed scene has no handles of its own, so none are left.
+    _selection = { _prim };
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_TRUE(publishedTarget().isEmpty());
+    EXPECT_FALSE(selectionTargets(&drag));
+
+    // Kept while the selection stays the set it was when targeted.
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, _viewport->getEditTarget());
+    _selection.clear();
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+}
+
+TEST_F(SceneEditTargetTest, PersistentHandlesKeepTheEditTarget)
+{
+    _viewport->setEditTarget(QStringList { QString::fromUtf8("/Card") });
+    _viewport->refreshTransformHandles();
+    _viewport->setTransformPersistent(true);
+    _selection = { _prim };
+    _viewport->refreshTransformHandles();
+    EXPECT_EQ(QStringList { QString::fromUtf8("/Card") }, _viewport->getEditTarget());
+    SceneTransformDrag drag;
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_EQ(std::string("/Card"), drag.prims.front().path);
+    EXPECT_TRUE(drag.prims.front().node.lock() == _card);
+
+    _viewport->setTransformPersistent(false);
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_FALSE(selectionTargets(&drag));
+}
+
+// A double click targets the prim it hits and tells the handler its owner, under the Select tool
+// too, which it leaves on; a single click only selects.
+TEST_F(SceneEditTargetTest, ADoubleClickTargetsOnePrim)
+{
+    const QPointF corner(5., 5.);
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _hit = QString::fromUtf8("/Card");
+    click(corner);
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_TRUE(_told.empty());
+
+    doubleClick(corner);
+    EXPECT_EQ((int)SceneTransform::eToolSelect, _viewport->getRenderer().getTransformTool());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getEditTarget());
+    ASSERT_EQ(1u, _told.size());
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _card);
+    EXPECT_TRUE(_opened.front() == _card);
+    SceneTransformDrag drag;
+    EXPECT_FALSE(selectionTargets(&drag));
+
+    _viewport->setTransformTool(SceneTransform::eToolTranslate);
+    _viewport->refreshTransformHandles();
+    ASSERT_TRUE(selectionTargets(&drag));
+    ASSERT_EQ(1u, drag.prims.size());
+    EXPECT_EQ(std::string("/Card"), drag.prims.front().path);
+    EXPECT_TRUE(drag.prims.front().node.lock() == _card);
+}
+
+TEST_F(SceneEditTargetTest, ADoubleClickOnOneOfThreeSelectedPrimsTargetsAllThree)
+{
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->selectPaths(paths({ "/X", "/Card", "/Y" }));
+    _hit = QString::fromUtf8("/Card");
+    doubleClick(QPointF(5., 5.));
+    EXPECT_EQ(paths({ "/X", "/Y", "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/X", "/Y", "/Card" }), _viewport->getEditTarget());
+    ASSERT_EQ(1u, _told.size());
+    // The prims no node places have no owner to select.
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _card);
+    EXPECT_TRUE(_opened.front() == _card);
+}
+
+TEST_F(SceneEditTargetTest, ADoubleClickOutsideTheSelectionTargetsThePrimAlone)
+{
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->selectPaths(paths({ "/X", "/Y" }));
+    _hit = QString::fromUtf8("/Card");
+    doubleClick(QPointF(5., 5.));
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getEditTarget());
+}
+
+TEST_F(SceneEditTargetTest, ADoubleClickOnEmptySpaceClearsTheTarget)
+{
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->setEditTarget(paths({ "/Card" }));
+    _viewport->selectPaths(paths({ "/Card" }));
+    _hit.clear();
+    doubleClick(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getEditTarget().isEmpty());
+    EXPECT_TRUE(publishedTarget().isEmpty());
+    EXPECT_TRUE(_viewport->getSelection().isEmpty());
+    EXPECT_TRUE(_told.empty());
+    EXPECT_EQ((int)SceneTransform::eToolSelect, _viewport->getRenderer().getTransformTool());
+}
+
+// In the geometry context a double click targets the picked components for the GeoTransform that
+// groups exactly them, or for one the release of a drag inserts.
+class SceneEditGeoTargetTest
+    : public SceneEditTargetTest {
+protected:
+    void SetUp() override
+    {
+        SceneEditTargetTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _source = createUnconnected(PLUGINID_NATRON_GEOPRIMITIVE);
+        _grouped = createUnconnected(PLUGINID_NATRON_GEOTRANSFORM);
+        ASSERT_TRUE(_source && _grouped);
+        ASSERT_TRUE(_grouped->connectInput(_source, 0));
+        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(_grouped->getKnobByName(kGeoTransformParamGroup));
+        KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(_grouped->getKnobByName(kGeoTransformParamGroupType));
+        ASSERT_TRUE(group && groupType);
+        group->setValue(std::string("1"));
+        groupType->setValueFromID("primitives", 0);
+        view(_grouped);
+        _viewport->setGeometryContext(true);
+        showGeometry();
+        _viewport->setGeoPickMode(eGeoComponentPrimitives);
+        _viewport->setTransformTool(SceneTransform::eToolTranslate);
+        _viewport->refreshTransformHandles();
+    }
+
+    void TearDown() override
+    {
+        if (_viewport) {
+            _viewport->setGeometryContext(false);
+        }
+        _source.reset();
+        _grouped.reset();
+        _layer.reset();
+        _detail.reset();
+        SceneEditTargetTest::TearDown();
+    }
+
+    NodePtr createUnconnected(const char* pluginID)
+    {
+        CreateNodeArgs args(pluginID, _app->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+
+        return _app->createNode(args);
+    }
+
+    void view(const NodePtr& node)
+    {
+        _viewport->setViewedNodeProvider([node]() {
+            return node;
+        });
+    }
+
+    // A cube of six primitives served as the geometry the view shows.
+    void showGeometry()
+    {
+        GeoShapeParams params;
+        params.shape = eGeoShapeCube;
+        params.cubeSubdivisions = { 1, 1, 1 };
+        GeoDetailBuilder builder;
+        buildGeoShape(params, builder);
+        _detail = std::make_shared<const GeoDetail>(builder.finish());
+        _layer = std::make_shared<GeoViewerLayer>("SceneEditGeoTargetTest");
+        _layer->serve(_detail);
+        _viewport->setScene(ScenePayload().withGeometry(_layer), 1., 24.);
+        QElapsedTimer timer;
+        timer.start();
+        while (!(_viewport->isSceneSynced() && _viewport->shownDetail()) && (timer.elapsed() < 30000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        ASSERT_TRUE(_viewport->isSceneSynced());
+        ASSERT_TRUE(bool(_viewport->shownDetail()));
+    }
+
+    // Drags the X translate handle and returns the GeoTransform the drag inserted, if any.
+    NodePtr dragInsertsGeoTransform()
+    {
+        const NodesList before = _app->getProject()->getNodes();
+        const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+        bool busy = false;
+        EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+        sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+        sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+        waitForDeferredInput();
+
+        NodePtr created;
+        for (const NodePtr& node : _app->getProject()->getNodes()) {
+            if ((node->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && (std::find(before.begin(), before.end(), node) == before.end())) {
+                created = node;
+            }
+        }
+
+        return created;
+    }
+
+    static GeoComponentSelection primitive(GeoIndex index)
+    {
+        GeoComponentSelection selection;
+        selection.type = eGeoComponentPrimitives;
+        selection.elements.push_back(index);
+
+        return selection;
+    }
+
+    NodePtr _source, _grouped;
+    GeoDetailConstPtr _detail;
+    std::shared_ptr<GeoViewerLayer> _layer;
+};
+
+TEST_F(SceneEditGeoTargetTest, ASinglePickShowsNoHandles)
+{
+    _componentsHit = primitive(1);
+    click(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getComponentSelection() == primitive(1));
+    EXPECT_FALSE(_viewport->getRenderer().hasGeoHandles());
+    EXPECT_TRUE(_told.empty());
+}
+
+TEST_F(SceneEditGeoTargetTest, ADoubleClickTargetsTheGeoTransformGroupingThePick)
+{
+    _componentsHit = primitive(1);
+    doubleClick(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getComponentSelection() == primitive(1));
+    ASSERT_EQ(1u, _told.size());
+    ASSERT_EQ(1u, _told.front().size());
+    EXPECT_TRUE(_told.front().front() == _grouped);
+    EXPECT_TRUE(_opened.front() == _grouped);
+    EXPECT_TRUE(_viewport->getRenderer().hasGeoHandles());
+}
+
+TEST_F(SceneEditGeoTargetTest, WithoutAGroupingGeoTransformADragInsertsOneInOneStep)
+{
+    _componentsHit = primitive(2);
+    doubleClick(QPointF(5., 5.));
+    ASSERT_EQ(1u, _told.size());
+    EXPECT_TRUE(_told.front().empty());
+    ASSERT_TRUE(_viewport->getRenderer().hasGeoHandles());
+
+    const NodePtr created = dragInsertsGeoTransform();
+    ASSERT_TRUE(bool(created)) << deferredInputState();
+    EXPECT_TRUE(created->getInput(0) == _grouped);
+    EXPECT_TRUE(geoTransformGroupMatches(created, _detail.get(), primitive(2)));
+    EXPECT_FALSE(geoTransformGroupMatches(created, _detail.get(), primitive(1)));
+    EXPECT_EQ(1, _history.count());
+}
+
+// The GeoTransform an earlier double click selected stays selected in the graph, but the new
+// target, which it does not group, gets a GeoTransform of its own.
+TEST_F(SceneEditGeoTargetTest, ATargetBeatsAGeoTransformSelectedInTheGraph)
+{
+    _componentsHit = primitive(1);
+    doubleClick(QPointF(5., 5.));
+    ASSERT_EQ(1u, _selection.size());
+    ASSERT_TRUE(_selection.front() == _grouped);
+
+    _componentsHit = primitive(2);
+    doubleClick(QPointF(5., 5.));
+    ASSERT_EQ(2u, _told.size());
+    EXPECT_TRUE(_told.back().empty());
+    ASSERT_EQ(1u, _selection.size());
+    EXPECT_TRUE(_selection.front() == _grouped);
+    ASSERT_TRUE(_viewport->getRenderer().hasGeoHandles());
+
+    const NodePtr created = dragInsertsGeoTransform();
+    ASSERT_TRUE(bool(created)) << deferredInputState();
+    EXPECT_TRUE(created->getInput(0) == _grouped);
+    EXPECT_TRUE(geoTransformGroupMatches(created, _detail.get(), primitive(2)));
+    EXPECT_TRUE(geoTransformGroupMatches(_grouped, _detail.get(), primitive(1)));
+    EXPECT_EQ(1, _history.count());
+}
+
+// With no target, a GeoTransform selected in the graph shows its handles.
+TEST_F(SceneEditGeoTargetTest, WithoutATargetTheSelectedGeoTransformShowsHandles)
+{
+    _selection = { _grouped };
+    _viewport->refreshTransformHandles();
+    EXPECT_TRUE(_viewport->getRenderer().hasGeoHandles());
+}
+
+// A viewed GeoEdit's picked components have handles of their own, which a single click shows.
+TEST_F(SceneEditGeoTargetTest, AViewedGeoEditsPickedComponentsDragAfterASingleClick)
+{
+    NodePtr edit = createUnconnected(PLUGINID_NATRON_GEOEDIT);
+    ASSERT_TRUE(bool(edit));
+    ASSERT_TRUE(edit->connectInput(_source, 0));
+    view(edit);
+    _viewport->refreshTransformHandles();
+    _componentsHit = primitive(1);
+    click(QPointF(5., 5.));
+    EXPECT_TRUE(_viewport->getComponentSelection() == primitive(1));
+    EXPECT_TRUE(_viewport->getRenderer().hasComponentHandles());
+    EXPECT_TRUE(_told.empty());
 }
 
 // A file camera whose transform the file drives shows no handles, even on its picked prim, and
@@ -1704,33 +2143,6 @@ TEST_F(SceneTransformOwnerTest, AFileCameraIsLockedUntilEditTransformIsOn)
 
 namespace {
 
-// Sets the Viewer 3D Transform Target preference for the life of the guard.
-class TransformTargetPreference {
-public:
-    explicit TransformTargetPreference(Settings::Viewer3DTransformTargetEnum value)
-        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("viewer3DTransformTarget"))
-    {
-        if (!_knob) {
-            ADD_FAILURE() << "no viewer3DTransformTarget preference";
-
-            return;
-        }
-        _old = _knob->getValue();
-        _knob->setValue((int)value);
-    }
-
-    ~TransformTargetPreference()
-    {
-        if (_knob) {
-            _knob->setValue(_old);
-        }
-    }
-
-private:
-    KnobChoicePtr _knob;
-    int _old = 0;
-};
-
 /**
  * Describes the prim at primPath of viewed's scene, evaluated into *payload, as the 3D view does
  * at the start of a drag, naming node as the node the drag writes.
@@ -1768,12 +2180,12 @@ describeNamedPrim(const NodePtr& viewed,
     return !described->ops.empty();
 }
 
-SceneTransformPolicyTarget::Context
+SceneTransformOwnerTarget::Context
 makeHistoryContext(const NodePtr& viewed,
                    const ScenePayload& shown,
                    UndoHistory* history)
 {
-    SceneTransformPolicyTarget::Context context;
+    SceneTransformOwnerTarget::Context context;
 
     context.viewedNode = [viewed]() {
         return viewed;
@@ -1801,40 +2213,33 @@ expectTranslate(const PXR_NS::GfVec3d& expected,
 
 } // namespace
 
-// Under every preference, a drag naming the card writes the card and nothing else, in one undo step.
-TEST_F(SceneTransformOwnerTest, ADragNamingACardWritesItUnderEveryPreference)
+// A drag naming the card writes the card and nothing else, in one undo step.
+TEST_F(SceneTransformOwnerTest, ADragNamingACardWritesItAlone)
 {
     NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
     ASSERT_TRUE(bool(card));
-    const Settings::Viewer3DTransformTargetEnum policies[] = {
-        Settings::eViewer3DTransformTargetOwner, Settings::eViewer3DTransformTargetOpenEdit, Settings::eViewer3DTransformTargetAlwaysEdit
+    ScenePayload payload;
+    SceneTransformPrim prim;
+    ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
+    UndoHistory history;
+    SceneTransformOwnerTarget::Context context = makeHistoryContext(card, payload, &history);
+    // An open edit node gets no prims here, which must not hide the card's write.
+    const NodePtr open = _transform;
+    context.openEditNode = [open]() {
+        return open;
     };
-    for (Settings::Viewer3DTransformTargetEnum policy : policies) {
-        SCOPED_TRACE(testing::Message() << "policy " << (int)policy);
-        TransformTargetPreference preference(policy);
-        ScenePayload payload;
-        SceneTransformPrim prim;
-        ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
-        UndoHistory history;
-        SceneTransformPolicyTarget::Context context = makeHistoryContext(card, payload, &history);
-        // An open edit node gets no prims here, which must not hide the card's write.
-        const NodePtr open = _transform;
-        context.openEditNode = [open]() {
-            return open;
-        };
-        SceneTransformPolicyTarget target(context);
+    SceneTransformOwnerTarget target(context);
 
-        const PXR_NS::GfVec3d before = getTranslate(card);
-        const std::size_t nodeCount = _app->getProject()->getNodes().size();
-        EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
-        expectTranslate(before + kOwnerDragMove, card);
-        EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
-        EXPECT_EQ(1, history.count());
+    const PXR_NS::GfVec3d before = getTranslate(card);
+    const std::size_t nodeCount = _app->getProject()->getNodes().size();
+    EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+    expectTranslate(before + kOwnerDragMove, card);
+    EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
+    EXPECT_EQ(1, history.count());
 
-        history.undo();
-        expectTranslate(before, card);
-        EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
-    }
+    history.undo();
+    expectTranslate(before, card);
+    EXPECT_EQ(nodeCount, _app->getProject()->getNodes().size());
 }
 
 TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
@@ -1844,7 +2249,6 @@ TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
     ASSERT_TRUE(card && merge);
     ASSERT_TRUE(merge->connectInput(_cube, 0));
     ASSERT_TRUE(merge->connectInput(card, 1));
-    TransformTargetPreference preference(Settings::eViewer3DTransformTargetAlwaysEdit);
     ScenePayload payload;
     SceneTransformPrim cubePrim, cardPrim;
     ASSERT_TRUE(describeNamedPrim(merge, "/Box", _cube, &payload, &cubePrim));
@@ -1852,7 +2256,7 @@ TEST_F(SceneTransformOwnerTest, ADragNamingTwoNodesWritesBothInOneUndoStep)
     SceneTransformDrag drag = makeOwnerDrag(cubePrim);
     drag.prims.push_back(cardPrim);
     UndoHistory history;
-    SceneTransformPolicyTarget target(makeHistoryContext(merge, payload, &history));
+    SceneTransformOwnerTarget target(makeHistoryContext(merge, payload, &history));
 
     const PXR_NS::GfVec3d cubeBefore = getTranslate(_cube);
     const PXR_NS::GfVec3d cardBefore = getTranslate(card);
@@ -1872,12 +2276,11 @@ TEST_F(SceneTransformOwnerTest, KeyingADragNamingACardKeysTheCard)
 {
     NodePtr card = createSceneNode(_app, PLUGINID_NATRON_USDCARD, "/Card");
     ASSERT_TRUE(bool(card));
-    TransformTargetPreference preference(Settings::eViewer3DTransformTargetAlwaysEdit);
     ScenePayload payload;
     SceneTransformPrim prim;
     ASSERT_TRUE(describeNamedPrim(card, "/Card", card, &payload, &prim));
     UndoHistory history;
-    SceneTransformPolicyTarget target(makeHistoryContext(card, payload, &history));
+    SceneTransformOwnerTarget target(makeHistoryContext(card, payload, &history));
     KnobDouble* translate = dynamic_cast<KnobDouble*>(card->getKnobByName(kSceneParamTranslate).get());
     ASSERT_TRUE(translate != NULL);
     EXPECT_FALSE(translate->isAnimated(0));
@@ -1885,6 +2288,74 @@ TEST_F(SceneTransformOwnerTest, KeyingADragNamingACardKeysTheCard)
     EXPECT_TRUE(target.keyTransforms(makeOwnerDrag(prim)));
     EXPECT_TRUE(translate->isAnimated(0));
     EXPECT_EQ(0, translate->getKeyFrameIndex(ViewSpec::current(), 0, 1.));
+}
+
+// The first drag of a prim read from a file inserts a USDEditTransform; the next drag, with that
+// node open and viewed as the drag leaves it, writes the same node instead of adding another.
+TEST_F(SceneTransformOwnerTest, ASecondDragOfAnUnownedPrimReusesTheInsertedEditNode)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("thing.usda"));
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write("#usda 1.0\n"
+                   "def Xform \"Thing\"\n"
+                   "{\n"
+                   "    double3 xformOp:translate = (0, 0, 0)\n"
+                   "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                   "}\n");
+    }
+    CreateNodeArgs readArgs(PLUGINID_NATRON_USDREAD, _app->getProject());
+    NodePtr reader = _app->createNode(readArgs);
+    ASSERT_TRUE(bool(reader));
+    KnobFile* fileKnob = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(fileKnob != NULL);
+    fileKnob->setValue(path.toStdString());
+
+    NodePtr viewed = reader;
+    NodePtr open;
+    ScenePayload shown;
+    SceneTransformOwnerTarget::Context context;
+    context.viewedNode = [&viewed]() {
+        return viewed;
+    };
+    context.openEditNode = [&open]() {
+        return open;
+    };
+    context.shownScene = [&shown]() {
+        return shown;
+    };
+    SceneTransformOwnerTarget target(context);
+
+    SceneTransformPrim prim;
+    ASSERT_TRUE(describeNamedPrim(reader, "/Thing", NodePtr(), &shown, &prim));
+    const NodesList nodesBefore = _app->getProject()->getNodes();
+    EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+    const NodesList nodesAfter = _app->getProject()->getNodes();
+    ASSERT_EQ(nodesBefore.size() + 1, nodesAfter.size());
+    NodePtr inserted;
+    for (const NodePtr& node : nodesAfter) {
+        if (std::find(nodesBefore.begin(), nodesBefore.end(), node) == nodesBefore.end()) {
+            inserted = node;
+        }
+    }
+    ASSERT_TRUE(bool(inserted));
+    ASSERT_EQ(std::string(PLUGINID_NATRON_USDEDITTRANSFORM), inserted->getPluginID());
+    EXPECT_EQ(reader, inserted->getInput(0));
+    expectTranslate(kOwnerDragMove, inserted);
+
+    viewed = inserted;
+    open = inserted;
+    shown = ScenePayload();
+    ASSERT_TRUE(describeNamedPrim(inserted, "/Thing", NodePtr(), &shown, &prim));
+    EXPECT_TRUE(target.commit(makeOwnerDrag(prim)));
+    EXPECT_EQ(nodesAfter.size(), _app->getProject()->getNodes().size());
+    expectTranslate(kOwnerDragMove * 2., inserted);
+    KnobString* pattern = dynamic_cast<KnobString*>(inserted->getKnobByName(kUSDEditTransformParamPrimPattern).get());
+    ASSERT_TRUE(pattern != NULL);
+    EXPECT_EQ(std::string("/Thing"), pattern->getValue());
 }
 
 namespace {

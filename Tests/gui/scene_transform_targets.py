@@ -1,30 +1,29 @@
-"""Where a drag of the scene view's transform widget writes, per the viewer3DTransformTarget preference.
+"""Where a drag of the scene view's transform widget writes after a double click targets a prim.
 
 Graph: USDLight Key (Prim Path /Key, translate 3 1 0) into USDXformPrim Rig (Prim Path /Rig, rotate
 Y 30), and USDRead(scene-reference.usda); both into USDMerge Merge, into Viewer1. The light is the
 prim /Rig/Key, made by a node with translate knobs under a re-parenting transform; /World/Box comes
-from a file and has no owner node. Each drag is the translate tool's X arrow dragged 100 px.
+from a file and has no owner node. Each drag is the translate tool's X arrow dragged 100 px. Each
+prim is targeted by a double click under the Select tool, after which T picks the translate tool.
 
-Checks, per policy:
-  0 Owner, Else Edit Node: dragging the light writes Key's translate and adds no node; the change,
-    in Rig's turned space, moves the light along world X (the local delta is 30 degrees off X); one
-    Edit > Undo restores Key's translate exactly. Dragging the box (no owner) inserts a
-    USDEditTransform between Merge and the Viewer with pattern /World/Box and opens its settings
-    panel; a second drag edits that node rather than adding another; Undo twice removes it and
-    reconnects the Viewer to Merge.
-  0 Owner, Else Edit Node, behind a USDEditTransform Shadow (pattern /Rig/Key, between Merge and
-    the Viewer): in Replace mode it discards Key's transform, so dragging the light writes Shadow's
-    translate, leaves Key alone and adds no node; one Undo restores Shadow. In Append mode the drag
-    writes Key again. Shadow is then deleted.
-  2 Always Edit Node: dragging the light inserts a USDEditTransform after Merge with pattern
-    /Rig/Key, opens its panel and leaves Key alone; a second drag of the same selection reuses it;
-    Undo twice restores the graph.
-  1 Open Edit Node: with the settings panel of a USDEditTransform Open (pattern empty, between
-    Merge and the Viewer) shown, dragging the light writes Open's translate and adds /Rig/Key to its
-    pattern; one Undo restores both.
+Checks:
+  - A single click on the light selects it and draws no handles.
+  - Owner: a double click on the light targets it, selects Key in the node graph and opens its
+    settings panel. Dragging writes Key's translate and adds no node; the change, in Rig's turned
+    space, moves the light along world X (the local delta is 30 degrees off X); one Edit > Undo
+    restores Key's translate exactly.
+  - Unowned: a double click on the box targets it. Dragging inserts a USDEditTransform between
+    Merge and the Viewer with pattern /World/Box, selects it and opens its settings panel; a second
+    drag edits that node rather than adding another; Undo twice removes it and reconnects the
+    Viewer to Merge.
+  - Replace mode, behind a USDEditTransform Shadow (pattern /Rig/Key, between Merge and the
+    Viewer, its translate the light's world position): it discards Key's transform, so a double
+    click on the light selects and opens Shadow, and the drag writes Shadow's translate, leaves Key
+    alone and adds no node; one Undo restores Shadow. With Shadow's translate zeroed, in Append
+    mode a new double click selects Key again and the drag writes Key.
 
-Screenshots: scene-policy-owner.png, scene-policy-edit-node.png, scene-policy-always.png,
-scene-policy-replace.png, scene-policy-open.png (full window), each with a _viewer.png crop of the scene view.
+Screenshots: scene-target-owner.png, scene-target-edit-node.png, scene-target-replace.png (full
+window), each with a _viewer.png crop of the scene view.
 
 Mouse and key events are sent to the SceneViewport. Run through Tests/gui/run-gui-test.sh.
 Screenshots and results.txt go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0
@@ -46,9 +45,6 @@ NUKE_PRESET = 0
 RIG_ANGLE = 30.0
 LIGHT = "/Rig/Key"
 BOX = "/World/Box"
-POLICY_OWNER = 0
-POLICY_OPEN_EDIT = 1
-POLICY_ALWAYS_EDIT = 2
 MODE_APPEND = 0
 MODE_REPLACE = 1
 TRANSLATE_X = 0
@@ -60,21 +56,17 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow
 
-    from guitest import (FIXTURES, OUT, check, class_name, finish, menu_of, plugin_problem, report, require, run, shot,
-                         widgets_of)
+    from guitest import (FIXTURES, OUT, check, class_name, double_click, edit_target, finish, menu_of, plugin_problem,
+                         report, require, run, shot, widgets_of)
 
     scene_path = os.path.join(FIXTURES, "scene-reference.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    policy = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(policy is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_policy = policy.getValue()
     navigation.setValue(NUKE_PRESET)
-    check(original_policy == POLICY_OWNER, "the policy defaults to Owner, Else Edit Node (got %r)" % (original_policy,))
 
     def make(plugin_id, name, x, y):
         node = app.createNode(plugin_id)
@@ -195,10 +187,6 @@ try:
                             return True
         return False
 
-    def node_graph_view():
-        views = [w for w in widgets_of("NodeGraph") if w.isVisible()]
-        return views[0] if views else None
-
     def panel_of(node):
         label = node.getLabel()
         for panel in widgets_of("NodeSettingsPanel"):
@@ -233,9 +221,28 @@ try:
         QApplication.processEvents()
         return True
 
-    def select_light(v):
+    def selected_nodes():
+        return sorted(n.getScriptName() for n in app.getSelectedNodes())
+
+    def target(v, point, path):
+        """Double-clicks point under the Select tool, then picks the translate tool; True when the
+        double click targets path alone. The target is cleared first, so a target left from an
+        earlier step cannot pass for this one."""
+        key(v, Qt.Key_Q)
+        QMetaObject.invokeMethod(v, "clearEditTarget")
+        QApplication.processEvents()
+        double_click(v, point)
+        ok = yield ("until", lambda: edit_target(view()) == [path], POLL_TIMEOUT_S)
+        key(v, Qt.Key_T)
+        yield settle()
+        return ok
+
+    def target_light(v):
         point = guides().get(LIGHT)
-        return point is not None and click(v, point) == [LIGHT]
+        if point is None:
+            return False
+        ok = yield from target(v, point, LIGHT)
+        return ok
 
     def steps():
         require(viewer.connectInput(0, merge), "connect the Viewer to Merge")
@@ -261,12 +268,23 @@ try:
         cx = sum(p.x() for p in on_box) / float(len(on_box))
         cy = sum(p.y() for p in on_box) / float(len(on_box))
         box = min(on_box, key=lambda p: abs(p.x() - cx) + abs(p.y() - cy))
-        key(v, Qt.Key_T)
 
-        # Owner, else edit node: the light's own knobs.
-        policy.setValue(POLICY_OWNER)
-        require(select_light(v), "a click on the light guide selects %s (got %r)" % (LIGHT, selection()))
+        # A single click only selects.
+        app.clearSelection()
+        light_point = guides().get(LIGHT)
+        require(light_point is not None and click(v, light_point) == [LIGHT],
+                "a click on the light guide selects %s (got %r)" % (LIGHT, selection()))
+        key(v, Qt.Key_T)
         yield settle()
+        check(handles() == {}, "a single click draws no handles under the translate tool (got %r)" % (handles(),))
+        check(edit_target(v) == [] and selected_nodes() == [], "and targets nothing (%r, %r)" % (edit_target(v), selected_nodes()))
+
+        # Owner: the light's own knobs.
+        ok = yield from target_light(v)
+        require(ok, "a double click on the light guide targets %s (got %r)" % (LIGHT, edit_target(view())))
+        check(selected_nodes() == ["Key"], "and selects its owner Key in the node graph (got %r)" % (selected_nodes(),))
+        ok = yield ("until", lambda: panel_of(key_light) is not None, POLL_TIMEOUT_S)
+        check(ok, "and opens Key's settings panel")
         before = values(light_translate)
         require(drag_x(v), "the translate tool draws the X arrow on the light")
         after = values(light_translate)
@@ -278,14 +296,16 @@ try:
               "the change is in Rig's turned space, %g degrees off X (got %g)" % (RIG_ANGLE, angle))
         check(edit_nodes() == [] and viewer_input() == "Merge", "an owned prim adds no node")
         ok = yield from wait_scene()
-        save_shots("scene-policy-owner")
+        save_shots("scene-target-owner")
         check(edit_undo(), "Edit > Undo is enabled after the drag")
         check(values(light_translate) == before, "one Undo restores Key's translate exactly (%r)" % (values(light_translate),))
         ok = yield from wait_scene()
 
-        # Owner, else edit node: a file's prim has no owner.
-        require(click(v, box) == [BOX], "a click selects the box (got %r)" % (selection(),))
-        yield settle()
+        # Unowned: a file's prim gets an edit node.
+        app.clearSelection()
+        ok = yield from target(v, box, BOX)
+        require(ok, "a double click on the box targets it (got %r)" % (edit_target(view()),))
+        check(selected_nodes() == [], "an unowned prim selects no node (got %r)" % (selected_nodes(),))
         require(drag_x(v), "the translate tool draws the X arrow on the box")
         created = edit_nodes()
         if check(len(created) == 1, "dragging the box creates one USDEditTransform (got %d)" % len(created)):
@@ -295,15 +315,16 @@ try:
             check(viewer_input() == node.getScriptName(), "the Viewer now shows it")
             source = node.getInput(0)
             check(source is not None and source.getScriptName() == "Merge", "it is inserted after Merge")
+            check(node.getScriptName() in selected_nodes(), "it is selected (%r)" % (selected_nodes(),))
             ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
             check(ok, "the drag opens the created node's settings panel")
         ok = yield from wait_scene()
-        save_shots("scene-policy-edit-node")
+        save_shots("scene-target-edit-node")
         if len(created) == 1:
             first = created[0].getParam("translate").getValue(0)
             require(drag_x(v), "the X arrow is drawn on the box after the first drag")
             again = edit_nodes()
-            check(len(again) == 1, "a second drag of the box edits the node whose panel the first opened (%d nodes)" % len(again))
+            check(len(again) == 1, "a second drag of the box edits the node the first created (%d nodes)" % len(again))
             check(abs(created[0].getParam("translate").getValue(0) - first) > 1e-3, "and moves it further")
             check(edit_undo(), "Edit > Undo undoes the second drag")
             check(abs(created[0].getParam("translate").getValue(0) - first) < 1e-9, "which restores the first drag's value")
@@ -314,47 +335,28 @@ try:
         check(viewer_input() == "Merge", "and reconnects the Viewer to Merge (got %r)" % (viewer_input(),))
         ok = yield from wait_scene()
 
-        # Always edit node.
-        policy.setValue(POLICY_ALWAYS_EDIT)
-        require(select_light(v), "a click on the light guide selects %s again" % LIGHT)
-        yield settle()
-        before = values(light_translate)
-        require(drag_x(v), "the X arrow is drawn on the light")
-        created = edit_nodes()
-        check(len(created) == 1 and created[0].getParam("primPattern").getValue() == LIGHT,
-              "the drag creates a USDEditTransform for %s" % LIGHT)
-        check(values(light_translate) == before, "and leaves Key's translate alone")
-        ok = yield from wait_scene()
-        save_shots("scene-policy-always")
-        if created:
-            ok = yield ("until", lambda: panel_of(created[0]) is not None, POLL_TIMEOUT_S)
-            check(ok, "the drag opens the created node's settings panel")
-            first = created[0].getParam("translate").getValue(0)
-            require(drag_x(v), "the X arrow is drawn after the first drag")
-            again = edit_nodes()
-            check(len(again) == 1, "a second drag of the same selection reuses the node (%d nodes)" % len(again))
-            check(abs(created[0].getParam("translate").getValue(0) - first) > 1e-3, "and moves it further")
-            check(edit_undo(), "Edit > Undo undoes the second drag")
-            check(abs(created[0].getParam("translate").getValue(0) - first) < 1e-9, "which restores the first drag's value")
-            check(edit_undo(), "Edit > Undo undoes the first drag")
-            ok = yield ("until", lambda: edit_nodes() == [], POLL_TIMEOUT_S)
-            check(ok and viewer_input() == "Merge", "the graph is as before (%r)" % (viewer_input(),))
-        ok = yield from wait_scene()
-
-        # Owner, else edit node: a Replace-mode USDEditTransform matching the light shadows Key.
-        policy.setValue(POLICY_OWNER)
+        # A Replace-mode USDEditTransform matching the light shadows Key.
         shadow = make("USDEditTransform", "Shadow", 150, 300)
-        # A node selected in the graph owns the handles; these drags are of the picked light.
         app.clearSelection()
         shadow.getParam("primPattern").setValue(LIGHT)
         shadow.getParam("mode").setValue(MODE_REPLACE)
+        # Replace mode drops Rig's turn and Key's translate, so with no translate of its own Shadow
+        # would put the light at the origin, inside the box, whose faces hide its guide from a
+        # click. Shadow places it where Key and Rig did.
+        key_at = values(light_translate)
+        turn = math.radians(RIG_ANGLE)
+        shadow.getParam("translate").set(key_at[0] * math.cos(turn) + key_at[2] * math.sin(turn), key_at[1],
+                                         key_at[2] * math.cos(turn) - key_at[0] * math.sin(turn))
         require(shadow.connectInput(0, merge), "connect Merge into Shadow")
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, shadow), "connect Shadow into the Viewer")
         ok = yield from wait_scene()
-        require(select_light(v), "a click on the light guide selects %s behind Shadow (got %r)" % (LIGHT, selection()))
-        yield settle()
+        ok = yield from target_light(v)
+        require(ok, "a double click on the light guide targets %s behind Shadow (got %r)" % (LIGHT, edit_target(view())))
+        check(selected_nodes() == ["Shadow"], "and selects Shadow, which owns it in Replace mode (got %r)" % (selected_nodes(),))
+        ok = yield ("until", lambda: panel_of(shadow) is not None, POLL_TIMEOUT_S)
+        check(ok, "and opens Shadow's settings panel")
         before = values(light_translate)
         shadow_translate = shadow.getParam("translate")
         shadow_before = values(shadow_translate)
@@ -364,57 +366,24 @@ try:
         check(values(light_translate) == before, "and Key, whose transform it discards, is left alone")
         check([n.getScriptName() for n in edit_nodes()] == ["Shadow"], "and no node is added")
         ok = yield from wait_scene()
-        save_shots("scene-policy-replace")
+        save_shots("scene-target-replace")
         check(edit_undo(), "Edit > Undo is enabled after the drag")
         check(values(shadow_translate) == shadow_before, "one Undo restores Shadow's translate exactly")
         ok = yield from wait_scene()
+        shadow.getParam("translate").set(0.0, 0.0, 0.0)
+        shadow_before = values(shadow_translate)
         shadow.getParam("mode").setValue(MODE_APPEND)
+        app.clearSelection()
         ok = yield from wait_scene()
-        require(select_light(v), "a click on the light guide selects %s in Append mode" % LIGHT)
-        yield settle()
+        ok = yield from target_light(v)
+        require(ok, "a double click on the light guide targets %s in Append mode" % LIGHT)
+        check(selected_nodes() == ["Key"], "and selects Key, which Shadow no longer shadows (got %r)" % (selected_nodes(),))
         require(drag_x(v), "the X arrow is drawn on the light in Append mode")
         check(values(light_translate) != before and values(shadow_translate) == shadow_before,
               "an Append-mode USDEditTransform does not shadow Key, which takes the drag")
         check(edit_undo(), "Edit > Undo undoes the Append-mode drag")
         check(values(light_translate) == before, "which restores Key's translate exactly")
-        viewer.disconnectInput(0)
-        shadow.destroy()
-        ok = yield ("until", lambda: edit_nodes() == [], POLL_TIMEOUT_S)
-        require(ok, "Shadow is deleted")
 
-        # Open edit node.
-        policy.setValue(POLICY_OPEN_EDIT)
-        open_node = make("USDEditTransform", "Open", 150, 300)
-        require(open_node.connectInput(0, merge), "connect Merge into Open")
-        if viewer.getInput(0) is not None:
-            viewer.disconnectInput(0)
-        require(viewer.connectInput(0, open_node), "connect Open into the Viewer")
-        graph = node_graph_view()
-        require(graph is not None, "the node graph is on screen")
-        app.selectNode(open_node, True)
-        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
-        ok = yield ("until", lambda: panel_of(open_node) is not None, POLL_TIMEOUT_S)
-        require(ok, "open Open's settings panel")
-        ok = yield from wait_scene()
-        require(select_light(v), "a click on the light guide selects %s once more" % LIGHT)
-        yield settle()
-        before = values(light_translate)
-        pattern = open_node.getParam("primPattern")
-        open_translate = open_node.getParam("translate")
-        pattern_before = pattern.getValue()
-        open_before = values(open_translate)
-        require(drag_x(v), "the X arrow is drawn on the light")
-        check(abs(open_translate.getValue(0) - open_before[0]) > 1e-3 or abs(open_translate.getValue(2) - open_before[2]) > 1e-3,
-              "the drag writes Open's translate")
-        check(LIGHT in pattern.getValue().split(), "and adds %s to its pattern (%r)" % (LIGHT, pattern.getValue()))
-        check(values(light_translate) == before and len(edit_nodes()) == 1, "and touches nothing else")
-        ok = yield from wait_scene()
-        save_shots("scene-policy-open")
-        check(edit_undo(), "Edit > Undo is enabled after the drag")
-        check(pattern.getValue() == pattern_before and values(open_translate) == open_before,
-              "one Undo restores Open's pattern and translate")
-
-        policy.setValue(original_policy)
         navigation.setValue(original_navigation)
 
     run(steps())

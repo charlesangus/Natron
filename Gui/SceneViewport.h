@@ -1237,14 +1237,22 @@ public:
 
     /**
      * @brief The prims of the nodes selected in the node graph, which the selection's handles sit
-     * on instead of the selected prims, and the node whose knobs a drag of each writes, the last
-     * selected last. Active with no prims, no selection handles are drawn: a selected node wins
-     * over the selected prims even when it cannot be moved.
+     * on while there is no edit target, and the node whose knobs a drag of each writes, the last
+     * selected last. Picked prims alone have no handles.
      **/
     void setNodeTransformTargets(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
 
-    // The selected prims own the selection's handles again.
     void clearNodeTransformTargets();
+
+    /**
+     * @brief The prims targeted for editing, the current one last, which the selection's handles
+     * sit on in place of the selected nodes' prims, and the node whose knobs a drag of each
+     * writes, null for one the viewport's SceneTransformTarget writes, through the edit node it
+     * finds or makes.
+     **/
+    void setEditTarget(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
+
+    void clearEditTarget();
 
     /**
      * @brief Draws the current tool's handles on the frame at @p origin with @p axes (three world
@@ -1315,9 +1323,9 @@ public:
     double getTransformHandleScale() const;
 
     /**
-     * @brief Persistent: the selection's handles stay on the prims they sit on now, the selected
-     * nodes' or else the selected prims, whatever is selected later, and clear when none of them
-     * is left.
+     * @brief Persistent: the selection's handles stay on the prims they sit on now, the edit
+     * target's or else the selected nodes', whatever is selected or targeted later, and clear when
+     * none of them is left.
      **/
     void setTransformPersistent(bool persistent);
 
@@ -2282,6 +2290,22 @@ public:
     void setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider);
 
     /**
+     * @brief Called when a double click targets prims for editing, with the nodes that own their
+     * transforms, to select in the node graph, and the clicked prim's owner, whose settings panel
+     * to open (null for none). The edit target is kept while the node graph's selection is the
+     * one the handler leaves.
+     **/
+    void setEditTargetHandler(const std::function<void(const std::vector<NodePtr>& owners, const NodePtr& opened)>& handler);
+
+    /**
+     * @brief Replaces what a click picks, for tests of a view that is never shown and so has no
+     * pick buffer: the prim path at a widget pixel, empty for none, and the components there.
+     * Null functions restore the real picks.
+     **/
+    void setPickOverrideForTests(const std::function<QString(const QPoint&)>& prim,
+                                 const std::function<GeoComponentSelection(const QPoint&)>& components);
+
+    /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
@@ -2736,6 +2760,18 @@ public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
+    /**
+     * @brief The prims the transform handles sit on, the current one last, as a double click
+     * targets them; picked prims alone have no handles. Each prim's owner (see
+     * findSceneTransformOwner()) is resolved now. The target is dropped when the node graph's
+     * selection becomes another set of nodes than it is now, unless the handles are persistent,
+     * and natronSceneEditTarget lists it. Slots, so that scripts reach them through the meta
+     * object.
+     **/
+    void setEditTarget(const QStringList& paths);
+    void clearEditTarget();
+    QStringList getEditTarget() const;
+
     // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
     // holds the bounds it framed.
     void frameScene();
@@ -2977,6 +3013,7 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
+    void mouseDoubleClickEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
     void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
@@ -3202,17 +3239,16 @@ private:
     bool writeComponentDrag(const SceneTransform::Change& change, bool commit);
 
     /**
-     * @brief The geometry node handle the tool and the Preferences' transform target pick: the
-     * open panel's node for the node handle tool; otherwise the Owner policy's GeoTransform, the
-     * open GeoTransform, or for Always Edit the viewed GeoTransform whose group is exactly the
-     * selection, else a handle at the selection's centre with @p creates set, for a GeoTransform
-     * made on release. False with @p problem set when the policy finds nothing to move.
+     * @brief The geometry node handle the tool picks: the open panel's node for the node handle
+     * tool; otherwise a selected node with handles for the tool, else for the targeted components
+     * the nearest GeoTransform whose group is exactly them, else a handle at their centre with
+     * @p creates set, for a GeoTransform made on release.
      **/
-    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
+    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates) const;
 
-    // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
-    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
-    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
+    // Draws the handle resolveGeoHandle() finds, and none otherwise. Picked GeoEdit components'
+    // own handles take precedence. The resolution is kept until the view, the selection, the
+    // tool, the frame or the nodes it read change.
     void refreshGeoHandles();
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.
@@ -3254,6 +3290,33 @@ private:
      * cannot be moved has none. Kept while a handle is dragged.
      **/
     void refreshSelectedNodeTargets();
+
+    // The node that places each path in the viewed scene, null for one that no node places.
+    std::vector<NodePtr> findEditTargetOwners(const std::vector<std::string>& paths) const;
+
+    // Targets paths, whose owners are given, and keeps the target while the node graph's
+    // selection is the set it is now.
+    void applyEditTarget(const std::vector<std::string>& paths, const std::vector<NodePtr>& owners);
+
+    // Drops the edit target without repainting, as a paint may.
+    void resetEditTarget();
+
+    // Keeps what a click is about to replace, for a double click to target.
+    void rememberSelectionBeforeClick();
+
+    /**
+     * @brief What a double click's release does with the prim it hit, empty for none: the
+     * selection before the first click if it held the prim, the prim last, else the prim alone,
+     * becomes the selection and the edit target, and the edit target handler is told its owners.
+     **/
+    void targetPrimClicked(const QString& hit);
+
+    // The same for components picked in the geometry context.
+    void targetComponentsClicked(const GeoComponentSelection& hit);
+
+    // Targets the shown geometry's selection, the whole geometry when empty, and tells the edit
+    // target handler the GeoTransform that already transforms exactly it.
+    void targetGeometry(const GeoComponentSelection& selection);
 
     // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();

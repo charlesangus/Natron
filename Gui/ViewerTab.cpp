@@ -1935,6 +1935,34 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setEvaluationContextProvider([this]() -> SceneEvaluationContext {
         return _imp->viewerNode ? _imp->viewerNode->getSceneEvaluationContext() : SceneEvaluationContext();
     });
+    // A double click selects the nodes that own what it targets, in the graph of the clicked
+    // prim's owner, and opens that owner's settings panel.
+    _imp->sceneViewport->setEditTargetHandler([this](const std::vector<NodePtr>& owners, const NodePtr& opened) {
+        if (owners.empty()) {
+            return;
+        }
+        const NodePtr first = opened ? opened : owners.back();
+        const NodeGuiPtr firstGui = std::dynamic_pointer_cast<NodeGui>(first->getNodeGui());
+        NodeGraph* graph = firstGui ? firstGui->getDagGui() : nullptr;
+        if (!graph) {
+            return;
+        }
+        NodesGuiList selection;
+        for (const NodePtr& owner : owners) {
+            const NodeGuiPtr ownerGui = owner ? std::dynamic_pointer_cast<NodeGui>(owner->getNodeGui()) : NodeGuiPtr();
+            if (ownerGui && (ownerGui->getDagGui() == graph) && (ownerGui != firstGui)) {
+                selection.push_back(ownerGui);
+            }
+        }
+        // The last selected is the current node.
+        selection.push_back(firstGui);
+        graph->setSelection(selection);
+        if (opened) {
+            openNodePanel(firstGui);
+        } else if (Gui* gui = graph->getGui()) {
+            gui->setLastSelectedGraph(graph);
+        }
+    });
     if (Gui* gui = getGui()) {
         // Every graph, those opened later included, forwards its selection changes to the Gui.
         SceneViewport* viewport = _imp->sceneViewport;
@@ -2036,7 +2064,7 @@ ViewerTab::createSceneViewport()
         _imp->sceneViewport->setSelectionActions(actions);
     }
     {
-        SceneTransformPolicyTarget::Context context;
+        SceneTransformOwnerTarget::Context context;
         context.viewedNode = [this]() -> NodePtr {
             return getSceneViewedNode();
         };
@@ -2052,7 +2080,7 @@ ViewerTab::createSceneViewport()
 
             return gui ? gui->getUndoHistory() : nullptr;
         };
-        _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformPolicyTarget>(context));
+        _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformOwnerTarget>(context));
     }
     _imp->sceneViewport->setCameraNodeProvider([this](const std::string& primPath) -> NodePtr {
         std::set<Node*> visited;

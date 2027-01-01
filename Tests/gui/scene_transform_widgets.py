@@ -10,7 +10,9 @@ coordinates; handle = kind * 3 + axis, kind 0 translate, 1 rotate, 2 scale) and 
 natronSceneTransformFrame (origin, then X, Y and Z axes).
 
 Checks:
-  - the select tool draws no handles; T, R and E draw only their own kind;
+  - a single click selects the box and no tool draws handles on it; a double click targets it and
+    leaves the select tool active, which draws no handles;
+  - the select tool draws no handles; on the target, T, R and E draw only their own kind;
   - T then a 100 px drag from the X arrow moves along X only;
   - R then a drag on the X ring turns about X only;
   - E then a drag on the X box scales along X only;
@@ -50,7 +52,8 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
-    from guitest import FIXTURES, OUT, check, finish, menu_of, plugin_problem, report, require, run, shot, widgets_of
+    from guitest import (FIXTURES, OUT, check, double_click, edit_target, finish, menu_of, plugin_problem, report, require,
+                         run, shot, widgets_of)
 
     scene_path = os.path.join(FIXTURES, "scene-reference.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
@@ -209,6 +212,16 @@ try:
         require(click(v, box) == [BOX], "a click selects the box (got %r)" % (selection(),))
         yield settle()
         check(handles() == {}, "the select tool draws no handles (got %r)" % (handles(),))
+        key(v, Qt.Key_T)
+        yield settle()
+        check(handles() == {}, "a box a single click selected has no translate handles (got %r)" % (handles(),))
+        key(v, Qt.Key_Q)
+        double_click(v, box)
+        ok = yield ("until", lambda: edit_target(view()) == [BOX], POLL_TIMEOUT_S)
+        require(ok, "a double click targets the box (got %r)" % (edit_target(view()),))
+        yield settle()
+        check(tool() == "select", "a double click leaves the select tool active (got %r)" % (tool(),))
+        check(handles() == {}, "the select tool draws no handles on the target (got %r)" % (handles(),))
 
         # Translate.
         key(v, Qt.Key_T)

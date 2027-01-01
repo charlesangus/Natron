@@ -1,13 +1,12 @@
 """Painting in the 3D view is the paint node's Node Handle tool.
 
 Graph: USDRead(texture-paint-quad.usda) into USDTexturePaint (Paint Model Direct, Tile Resolution 1K), viewed
-in 3D by Viewer1, with the Ctrl tumble navigation preset (plain left drags reach the brush) and the Owner
-transform target.
+in 3D by Viewer1, with the Ctrl tumble navigation preset (plain left drags reach the brush).
 
 Checks:
   - opening USDTexturePaint's settings panel turns the view's tool (natronSceneTransformTool) to nodeHandle;
-  - with Translate picked and the quad selected, the translate gizmo is drawn (natronSceneTransformHandles) and a
-    drag from its centre is taken by the gizmo (natronSceneTransformDrags), adds no stroke to the paint and bakes
+  - with Translate picked and the quad selected and made the edit target, the translate gizmo is drawn
+    (natronSceneTransformHandles) and a drag from its centre is taken by the gizmo (natronSceneTransformDrags), adds no stroke to the paint and bakes
     nothing. The view records that drag only (natronSceneTransformRecordOnly): a committed one would insert a
     USDEditTransform and open its panel, making it the Node Handle tool's node in place of the paint;
   - with Node Handle picked again, no gizmo is drawn and a drag across the quad paints a stroke.
@@ -25,7 +24,6 @@ POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 60.0
 CTRL_TUMBLE_PRESET = 0
-OWNER = 0
 DIRECT = 1
 TILE_1K = 0
 QUAD = "/World/Quad"
@@ -51,22 +49,17 @@ try:
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    transform_target = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_target = transform_target.getValue()
     end_run = guitest.finish
 
     def finish_restoring_settings():
         navigation.setValue(original_navigation)
-        transform_target.setValue(original_target)
         end_run()
 
     # finish() exits the process at once, a failed require() included, so a try/finally in steps() would not run.
     guitest.finish = finish_restoring_settings
     navigation.setValue(CTRL_TUMBLE_PRESET)
-    transform_target.setValue(OWNER)
 
     usd = app.createNode("USDRead")
     require(usd is not None, "create USDRead", plugin_problem("USDRead"))
@@ -235,6 +228,7 @@ try:
         ok = yield ("until", lambda: tool() == "translate", POLL_TIMEOUT_S)
         require(ok, "Translate is picked (%s)" % (tool(),))
         select([QUAD])
+        QMetaObject.invokeMethod(v, "setEditTarget", Qt.DirectConnection, Q_ARG("QStringList", [QUAD]))
         v.update()
         ok = yield ("until", lambda: bool(handles()), POLL_TIMEOUT_S)
         require(ok, "with Translate the quad's gizmo is drawn")

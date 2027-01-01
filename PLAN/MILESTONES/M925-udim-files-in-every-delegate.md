@@ -48,16 +48,22 @@ Acceptance sketch:
 
 ## Phase 925.2: Storm
 
-- [ ] M925.P2.T1 — Storm UDIM-file tests for UsdPreviewSurface and OpenPBR
+- [x] M925.P2.T1 — Storm UDIM-file tests for UsdPreviewSurface and OpenPBR
   - files: `Tests/Scene/USDRenderStorm_Test.cpp`, golden `StormUdimFileOpenPbr.f32`
   - approach: Same quad and tiles. Storm picks `<UDIM>` up natively (`hdSt/materialNetwork.cpp:712`, `StormTextureBudget.cpp:481`). Add a builder network with `image` + `tiledimage`. Record what a gap and a no-tile set render.
   - verify: Goldens match, and the per-tile layout matches the M925.P1.T3 golden.
   - size: M
-- [ ] M925.P2.T2 — Storm missing-tile colour (only if M925.P2.T1 shows no magenta)
+- [x] M925.P2.T2 — Storm missing-tile colour (only if M925.P2.T1 shows no magenta)
   - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.{h,cpp}` (register for Storm, expose `replaceWithMissingColour`), `Tests/Scene/USDRenderStorm_Test.cpp`
   - approach: Apply the M925.P1.T1 lister in a Storm material filter: a no-tile set gets the missing colour plus a warning; gaps get a warning only (see Decisions).
   - verify: The no-tile test renders (1,0,1) and logs the warning.
   - size: M
+
+- [ ] M925.P2.T3 — Storm MaterialX UDIM files by per-tile expansion
+  - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.{h,cpp}` (the Storm material filter), `Tests/Scene/USDRenderStorm_Test.cpp`, `Tests/Scene/LiveTexture_Test.cpp`, golden `StormUdimFileOpenPbr.exr`
+  - approach: In the Storm filter, rewrite a MaterialX `image`/`tiledimage` node whose file has `<UDIM>` into one `image` node per tile found by the M925.P1.T1 lister, each reading its tile with UVs offset into 0-1, selected by the tile under the UV (plain MaterialX nodes Storm compiles). Gaps stay black with the existing warning. Warn when the tile count would exceed Storm's sampler limit.
+  - verify: `StormUdimFileOpenPbr` and a builder `image`/`tiledimage` case show every tile with the Cycles layout; unit test covers the rewrite.
+  - size: L
 
 ## Phase 925.3: MaterialX in Cycles and MoonRay
 
@@ -82,6 +88,8 @@ Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has lande
 **Verification gate:** `tools/ci/remote/build.sh release --tests` green, including the new Cycles, Storm and MoonRay UDIM-file goldens (no `--gui` scripts: every check is a ctest).
 
 ## Decisions
+
+- 2027-01-01 (user) — Storm's MaterialX path can't sample a `<UDIM>` file: USD 26.08 hdSt binds it as a `sampler2DArray` (`hdSt/codeGen.cpp:4193-4258`) while `materialXShaderGen.cpp:1014-1024` samples a `sampler2D`, so the shader fails to compile and the fallback draws. The user chose a Natron-side per-tile expansion in the Storm filter (M925.P2.T3) over patching hdSt or deferring. Storm's native gap is black and a tile-less set falls back to black, so M925.P2.T2 adds the missing colour; done in ff0434ba72, golden in 0dbb125f8c.
 
 - 2027-01-01 (user) — Relative `<UDIM>` paths must be supported: the tile lister resolves them against the same anchor Natron uses for other relative texture paths, instead of listing no tiles. Done in 5d32271180: the anchor is USD's (the authoring layer, which UsdImaging already applies before the filter; the working directory when there is none, as the default resolver does). Known gap: a `./` path whose layer directory holds no tile 1001-1100 falls back to the working directory, because the renderer-plugin scene index has no stage.
 

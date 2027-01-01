@@ -59,6 +59,8 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/LibraryBinary.h"
 #include "Engine/MergingEnum.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
@@ -523,6 +525,55 @@ TEST_F(RotoLayerTest, RotoPaintBezierGetsItsRenderNodes)
     paint->getRotoPaintTreeNodes(&tree);
     EXPECT_NE(tree.end(), std::find(tree.begin(), tree.end(), effectNode));
     EXPECT_NE(tree.end(), std::find(tree.begin(), tree.end(), mergeNode));
+
+    project->reset(false, true);
+}
+
+// The brush effect is the filter size: a Sharpen stroke with no filter of its own would merge its
+// upstream over itself and leave the image unchanged.
+TEST_F(RotoLayerTest, RotoPaintBlurAndSharpenStrokesFilterThroughTheirEffectNodes)
+{
+    ProjectPtr project = getApp()->getProject();
+
+    project->reset(false, true);
+
+    NodePtr roto = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTOPAINT));
+    ASSERT_TRUE(bool(roto));
+    RotoContextPtr paint = roto->getRotoContext();
+    ASSERT_TRUE(bool(paint));
+    ASSERT_TRUE(bool(addSquare(roto)));
+    ASSERT_FALSE(paint->getLayers().empty());
+
+    struct Case {
+        RotoStrokeType type;
+        const char* pluginID;
+        const char* sizeKnob;
+    };
+    const Case cases[] = {
+        { eRotoStrokeTypeBlur, PLUGINID_NATRON_BLUR, kBlurParamSize },
+        { eRotoStrokeTypeSharpen, PLUGINID_NATRON_SHARPEN, kSharpenParamSize },
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.pluginID);
+        RotoStrokeItemPtr stroke(new RotoStrokeItem(c.type, paint, std::string("Stroke") + c.pluginID, RotoLayerPtr()));
+        stroke->createNodes();
+        paint->addItem(paint->getLayers().front(), 0, stroke, RotoItem::eSelectionReasonOther);
+        stroke->refreshNodesConnections();
+
+        NodePtr effectNode = stroke->getEffectNode();
+        NodePtr mergeNode = stroke->getMergeNode();
+        ASSERT_TRUE(bool(effectNode));
+        ASSERT_TRUE(bool(mergeNode));
+        EXPECT_EQ(std::string(c.pluginID), effectNode->getPluginID());
+        EXPECT_EQ(effectNode, mergeNode->getInput(1));
+
+        KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(effectNode->getKnobByName(c.sizeKnob));
+        ASSERT_TRUE(bool(size));
+        const double strength = stroke->getBrushEffectKnob()->getValue();
+        EXPECT_GT(strength, 0.);
+        EXPECT_EQ(strength, size->getValue(0));
+        EXPECT_EQ(strength, size->getValue(1));
+    }
 
     project->reset(false, true);
 }

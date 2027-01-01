@@ -1017,7 +1017,7 @@ future core work has solid ground to build on.
 | M940 | Read Stamps In Downstream Cache Keys | done | - | natron-executor-3 | E14 | F58 |  | [M940-read-stamps-in-downstream-cache-keys.md](PLAN/MILESTONES/M940-read-stamps-in-downstream-cache-keys.md) |
 | M941 | Geometry Labels Only When Shown | done | M868 | natron-executor-2 | E9 | F59 |  | [M941-geometry-labels-only-when-shown.md](PLAN/MILESTONES/M941-geometry-labels-only-when-shown.md) |
 | M942 | Knob YAML Rejects Unknown Keys | todo | - |  | E14 |  |  | [M942-knob-yaml-rejects-unknown-keys.md](PLAN/MILESTONES/M942-knob-yaml-rejects-unknown-keys.md) |
-| M943 | Reserved Project Knob Names | doing | - | natron-executor-6 | E14 |  |  | [M943-reserved-project-knob-names.md](PLAN/MILESTONES/M943-reserved-project-knob-names.md) |
+| M943 | Reserved Project Knob Names | done | - | natron-executor-6 | E14 |  |  | [M943-reserved-project-knob-names.md](PLAN/MILESTONES/M943-reserved-project-knob-names.md) |
 | M944 | Polyhedral Keyer | todo | M317 |  | E3 | F63 |  | [M944-polyhedral-keyer.md](PLAN/MILESTONES/M944-polyhedral-keyer.md) |
 | M945 | Consistent No-Material Fallback | done | - | natron-executor-7 | E9 | F56 |  | [M945-consistent-no-material-fallback.md](PLAN/MILESTONES/M945-consistent-no-material-fallback.md) |
 | M946 | Docs Toolchain Successor | todo | - |  | E21 |  |  | [M946-docs-toolchain-successor.md](PLAN/MILESTONES/M946-docs-toolchain-successor.md) |

@@ -60,6 +60,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCamera.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
@@ -989,7 +990,6 @@ UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
             }
         }
         if (dicing) {
-            // Hydra holds only the camera's frame, so it dices as if it held still through the shutter.
             // It is framed as the pass frames the render camera, so that its pixels are the image's.
             const std::optional<CameraUtilConformWindowPolicy>& overridePolicy = state.GetOverrideWindowPolicy();
             const CameraUtilConformWindowPolicy policy = overridePolicy ? *overridePolicy : dicing->GetWindowPolicy();
@@ -999,7 +999,16 @@ UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
             const GfMatrix4d projection = framing.IsValid() ? framing.ApplyToProjectionMatrix(dicing->ComputeProjectionMatrix(), policy)
                                                             : CameraUtilConformedWindow(dicing->ComputeProjectionMatrix(), policy, aspect);
 
-            camera.viewProjections.push_back(dicing->GetTransform().GetInverse() * projection);
+            const UtilityCamera* const sampled = dynamic_cast<const UtilityCamera*>(dicing);
+
+            // A still camera keeps the single frame matrix so that its dicing, and the dicing key, are unchanged.
+            if (sampled && !sampled->transformMotion().empty()) {
+                for (const GfMatrix4d& transform : sampled->transformMotion()) {
+                    camera.viewProjections.push_back(transform.GetInverse() * projection);
+                }
+            } else {
+                camera.viewProjections.push_back(dicing->GetTransform().GetInverse() * projection);
+            }
             camera.orthographic = dicing->GetProjection() == HdCamera::Orthographic;
         } else if (hasCamera) {
             if (motion.isOpen() && !motion.cameraTimes.empty()) {

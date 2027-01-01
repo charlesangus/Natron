@@ -51,7 +51,8 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/tokens.h>
-#include <pxr/usdImaging/usdImaging/delegate.h>
+#include <pxr/usdImaging/usdImaging/sceneIndices.h>
+#include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -308,6 +309,18 @@ public:
         _engine->SetRendererSetting(TfToken(key), VtValue(value));
     }
 
+    void setSetting(const char* key,
+                    const VtValue& value)
+    {
+        _engine->SetRendererSetting(TfToken(key), value);
+    }
+
+    // The stage's time the engine renders at, which a shutter interval is measured from.
+    void setFrame(double frame)
+    {
+        _frame = UsdTimeCode(frame);
+    }
+
     // Subdivides the meshes, dicing every edge into its length over rate segments, measured in the mesh's
     // own units, up to 2^maxLevel.
     void setObjectDicing(float rate,
@@ -490,6 +503,7 @@ public:
         params.colorCorrectionMode = HdxColorCorrectionTokens->disabled;
         params.highlight = false;
         params.complexity = _complexity;
+        params.frame = _frame;
         _engine->Render(stage->GetPseudoRoot(), params);
     }
 
@@ -498,6 +512,7 @@ public:
 private:
     int _size;
     float _complexity = 1.f;
+    UsdTimeCode _frame = UsdImagingGLRenderParams().frame;
     SdfLayerRefPtr _layer;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
@@ -2128,7 +2143,9 @@ TEST(NatronUtilitySubdivRender, TheRefineLevelLeavesTheDicingAlone)
 
 namespace {
 // The transforms /DicingCam records over the shutter (0, 1) at time 0, read from a render index the
-// delegate syncs directly because the engine does not expose its own.
+// delegate syncs directly because the engine does not expose its own. The stage feeds it through the
+// UsdImaging scene indices as the engine's does: UsdImagingDelegate samples only inside its sampling
+// camera's shutter, so with none it would hand the camera one sample whatever the interval asked.
 std::vector<GfMatrix4d>
 dicingCameraMotion(const std::string& translate,
                    bool cameraMotionBlur)
@@ -2150,10 +2167,12 @@ dicingCameraMotion(const std::string& translate,
     if (!index) {
         return {};
     }
-    UsdImagingDelegate sceneDelegate(index.get(), SdfPath::AbsoluteRootPath());
+    const UsdImagingSceneIndices indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
 
-    sceneDelegate.Populate(stage->GetPseudoRoot());
-    sceneDelegate.SetTime(UsdTimeCode(0.));
+    index->InsertSceneIndex(indices.finalSceneIndex, SdfPath::AbsoluteRootPath());
+    indices.stageSceneIndex->SetStage(stage);
+    indices.stageSceneIndex->SetTime(UsdTimeCode(0.));
+    indices.stageSceneIndex->ApplyPendingUpdates();
 
     HdTaskSharedPtrVector tasks;
     HdTaskContext context;
@@ -2179,4 +2198,86 @@ TEST(NatronUtilitySubdivRender, ADicingCameraRecordsItsTransformOverTheShutter)
     EXPECT_EQ(GfVec3d(0., 0., 10.), moving.back().ExtractTranslation());
     EXPECT_TRUE(dicingCameraMotion("    double3 xformOp:translate = (0, 0, 3)\n", true).empty());
     EXPECT_TRUE(dicingCameraMotion(kMovingTranslate, false).empty());
+}
+
+namespace {
+const char* const kDicingCamOrder = "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
+const char* const kDicingCamAtStart = "    double3 xformOp:translate = (0, 0, 30)\n";
+const char* const kDicingCamClose = "    double3 xformOp:translate = (0, 0, 8)\n";
+const char* const kDicingCamHeldClose = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 8), 1: (0, 0, 8) }\n";
+const char* const kDicingCamApproaching = "    double3 xformOp:translate.timeSamples = { 0: (0, 0, 30), 0.5: (0, 0, 8), 1: (0, 0, 30) }\n";
+
+struct DicingCamRender {
+    std::size_t triangles = 0;
+    std::vector<GfVec4f> pixels;
+};
+
+// The lit cube at the origin, seen by the still render camera and diced in Pixel space as /DicingCam,
+// placed by translate, sees it over the shutter (0, 1) at frame 0.
+DicingCamRender
+renderDicedByDicingCam(const char* translate,
+                       bool cameraMotionBlur)
+{
+    SubdivRender render(std::string("#usda 1.0\n") + kLitWhite + cubeAt("Cube", std::string()) + "def Camera \"DicingCam\" {\n" + translate
+                            + kDicingCamOrder + "}\n",
+                        kScreenSize);
+    DicingCamRender result;
+
+    bindWhite(render.stage, "/Cube");
+    render.setPixelDicing(4.f);
+    render.setDevice(kUtilityDeviceCpu);
+    render.setSetting(kUtilitySettingPixelSamples, 1);
+    render.setSetting(kUtilitySettingSeed, 1);
+    render.setSetting(kUtilitySettingDicingCamera, VtValue(std::string("/DicingCam")));
+    render.setSetting(kRenderDelegateUtilityShutterSetting, VtValue(GfVec2d(0., 1.)));
+    render.setSetting(kUtilitySettingCameraMotionBlur, VtValue(cameraMotionBlur));
+    render.setFrame(0.);
+    render.render();
+    EXPECT_EQ(std::string(), render.warning()) << translate;
+    result.triangles = render.stat(kUtilityStatTriangleCount);
+    result.pixels = render.pixels();
+
+    return result;
+}
+} // namespace
+
+// Its edges are about four times longer on the image from the close pose than from the start, so it
+// dices two levels finer there, and the shutter's largest rate is the close pose's.
+TEST(NatronUtilitySubdivRender, AMovingDicingCameraDicesAtItsNearestApproachWithinTheShutter)
+{
+    const std::size_t start = renderDicedByDicingCam(kDicingCamAtStart, true).triangles;
+    const std::size_t close = renderDicedByDicingCam(kDicingCamClose, true).triangles;
+
+    ASSERT_GT(start, cubeTriangles(0));
+    EXPECT_GT(close, start);
+    EXPECT_EQ(close, renderDicedByDicingCam(kDicingCamApproaching, true).triangles);
+    EXPECT_EQ(start, renderDicedByDicingCam(kDicingCamApproaching, false).triangles);
+}
+
+TEST(NatronUtilitySubdivRender, AStillDicingCameraRendersAsBefore)
+{
+    const DicingCamRender still = renderDicedByDicingCam(kDicingCamClose, true);
+    const DicingCamRender held = renderDicedByDicingCam(kDicingCamHeldClose, true);
+    const DicingCamRender unblurred = renderDicedByDicingCam(kDicingCamHeldClose, false);
+    bool lit = false;
+
+    for (const GfVec4f& pixel : still.pixels) {
+        lit = lit || pixel[0] > 0.f;
+    }
+    EXPECT_TRUE(lit);
+    EXPECT_GT(still.triangles, cubeTriangles(0));
+    EXPECT_EQ(still.triangles, held.triangles);
+    EXPECT_EQ(still.triangles, unblurred.triangles);
+    ASSERT_EQ(still.pixels.size(), held.pixels.size());
+    ASSERT_EQ(still.pixels.size(), unblurred.pixels.size());
+
+    std::size_t heldDiffers = 0;
+    std::size_t unblurredDiffers = 0;
+
+    for (std::size_t i = 0; i < still.pixels.size(); ++i) {
+        heldDiffers += still.pixels[i] != held.pixels[i] ? 1 : 0;
+        unblurredDiffers += still.pixels[i] != unblurred.pixels[i] ? 1 : 0;
+    }
+    EXPECT_EQ(0u, heldDiffers);
+    EXPECT_EQ(0u, unblurredDiffers);
 }

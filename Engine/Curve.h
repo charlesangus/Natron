@@ -462,20 +462,27 @@ private:
 
     /**
      * @brief Appends to times the time of each keyframe with automatic derivatives within two
-     * keyframes of pos, wrapping around a periodic curve. pos may be end(), standing for the
-     * place after the last keyframe. pos itself is skipped when includePos is false.
+     * keyframes of pos, wrapping around a periodic curve, together with each whole run of cubic
+     * keyframes among them and the keyframe either side of that run. pos may be end(), standing
+     * for the place after the last keyframe. pos itself is skipped when includePos is false.
      **/
     void appendAutomaticKeyTimesNear(KeyFrameSet::const_iterator pos, bool includePos, std::vector<double>* times) const;
 
     /**
      * @brief Recomputes the automatic derivatives of the keyframes at the given times, so that they
-     * equal those refreshAllAutomaticDerivatives() would give. Cubic keys are the exception: each
-     * reads its neighbour's derivative along the whole run of cubic keys.
+     * equal those refreshAllAutomaticDerivatives() would give, whatever the derivatives stored
+     * before. A cubic keyframe's whole run of cubic keyframes is solved with it.
      **/
     void refreshAutomaticDerivatives(const std::vector<double>& times);
     void refreshAllAutomaticDerivatives();
 
     KeyFrameSet::iterator refreshDerivatives(KeyFrameSet::iterator key);
+
+    /**
+     * @brief Solves the slopes of the run of cubic keyframes that starts at start exactly: each
+     * reads a neighbour's derivative, so the run is one system rather than independent keys.
+     **/
+    void refreshCubicRun(KeyFrameSet::const_iterator start);
     KeyFrameSet::iterator setKeyFrameValueAndTimeNoUpdate(double value, double time, KeyFrameSet::iterator k) WARN_UNUSED_RETURN;
 
     bool mustClamp() const;

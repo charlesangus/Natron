@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 
 #include <QString>
@@ -291,10 +293,13 @@ expectSameCurve(const Curve& expected,
 
 TEST(CurveTest, SameKeysSameCurveWhateverEditOrder)
 {
-    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeSmooth };
-    const bool linearAt31[] = { false, false, true };
+    const KeyframeTypeEnum interps[] = {
+        eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeSmooth, eKeyframeTypeCubic, eKeyframeTypeCubic
+    };
+    const bool linearAt31[] = { false, false, true, false, true };
+    const int variantCount = (int)(sizeof(interps) / sizeof(interps[0]));
 
-    for (int variant = 0; variant < 3; ++variant) {
+    for (int variant = 0; variant < variantCount; ++variant) {
         const KeyframeTypeEnum interp = interps[variant];
         const bool linear = linearAt31[variant];
         SCOPED_TRACE(variant);
@@ -450,9 +455,10 @@ orderKeys(KeyframeTypeEnum interp,
 
 TEST(CurveTest, SameCurveWhateverEditPathBeyondKeyAdds)
 {
-    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom };
+    const KeyframeTypeEnum interps[] = { eKeyframeTypeSmooth, eKeyframeTypeCatmullRom, eKeyframeTypeCubic };
+    const int variantCount = (int)(sizeof(interps) / sizeof(interps[0]));
 
-    for (int variant = 0; variant < 2; ++variant) {
+    for (int variant = 0; variant < variantCount; ++variant) {
         const KeyframeTypeEnum interp = interps[variant];
         SCOPED_TRACE(variant);
 
@@ -531,4 +537,77 @@ TEST(CurveTest, SameCurveWhateverEditPathBeyondKeyAdds)
             expectSameCurve(reference, backward, "short curve built in reverse time order");
         }
     }
+}
+
+namespace {
+Curve
+curveWithStoredSlopes(const std::vector<KeyFrame>& keys,
+                      double storedSlope)
+{
+    Serialization::CurveSerialization serialization;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        Serialization::KeyFrameSerialization k;
+        k.time = keys[i].getTime();
+        k.value = keys[i].getValue();
+        k.interpolation = (int)keys[i].getInterpolation();
+        k.leftDerivative = storedSlope;
+        k.rightDerivative = storedSlope;
+        serialization.keyframes.push_back(k);
+    }
+    Curve c;
+    c.fromSerialization(serialization);
+
+    return c;
+}
+} // anon namespace
+
+TEST(CurveTest, CubicRunSlopesIndependentOfStoredSlopes)
+{
+    for (int variant = 0; variant < 2; ++variant) {
+        SCOPED_TRACE(variant);
+        std::vector<KeyFrame> keys;
+        for (int i = 0; i < kOrderKeyCount; ++i) {
+            keys.push_back(orderKey(i, eKeyframeTypeCubic, variant == 1));
+        }
+
+        const Curve reference = curveWithStoredSlopes(keys, 0.);
+        expectSameCurve(reference, curveWithStoredSlopes(keys, 100.), "reloaded with stored slopes 100");
+        expectSameCurve(reference, curveWithStoredSlopes(keys, -100.), "reloaded with stored slopes -100");
+
+        Serialization::CurveSerialization saved;
+        reference.toSerialization(&saved);
+        Curve reloaded;
+        reloaded.fromSerialization(saved);
+        expectSameCurve(reference, reloaded, "saved and reloaded");
+
+        Serialization::CurveSerialization savedAgain;
+        reloaded.toSerialization(&savedAgain);
+        Curve reloadedAgain;
+        reloadedAgain.fromSerialization(savedAgain);
+        for (int i = 0; i < reference.getKeyFramesCount(); ++i) {
+            KeyFrame e;
+            KeyFrame a;
+            ASSERT_TRUE(reloaded.getKeyFrameWithIndex(i, &e));
+            ASSERT_TRUE(reloadedAgain.getKeyFrameWithIndex(i, &a));
+            EXPECT_EQ(e.getLeftDerivative(), a.getLeftDerivative()) << "key at " << e.getTime();
+            EXPECT_EQ(e.getRightDerivative(), a.getRightDerivative()) << "key at " << e.getTime();
+        }
+    }
+}
+
+TEST(CurveTest, LongCubicRunEditMatchesFullRecompute)
+{
+    const int count = 200;
+    std::vector<KeyFrame> keys;
+    for (int i = 0; i < count; ++i) {
+        keys.push_back(KeyFrame(1. + 0.25 * i, 5. * std::sin(0.37 * i), 0., 0., eKeyframeTypeCubic));
+    }
+
+    Curve c = curveWithStoredSlopes(keys, 0.);
+    keys[3].setValue(7.);
+    keys[197].setValue(-7.);
+    c.addKeyFrame(keys[3]);
+    c.addKeyFrame(keys[197]);
+
+    expectSameCurve(curveWithStoredSlopes(keys, 50.), c, "keys 3 and 197 edited");
 }

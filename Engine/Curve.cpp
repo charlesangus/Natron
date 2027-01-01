@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -501,9 +503,85 @@ Curve::cloneAndCheckIfChanged(const Curve& other)
     return hasChanged;
 }
 
+namespace {
+
+enum AutomaticRoleEnum {
+    eAutomaticRoleNone,
+    eAutomaticRoleValueOnly,
+    eAutomaticRoleCubic,
+    eAutomaticRoleLinear
+};
+
+bool
+hasWrappingNeighbours(const KeyFrameSet& keys,
+                      bool periodic)
+{
+    return periodic && (keys.size() > 1);
+}
+
+KeyFrameSet::const_iterator
+previousKeyWrapping(const KeyFrameSet& keys,
+                    KeyFrameSet::const_iterator it)
+{
+    if (it == keys.begin()) {
+        it = keys.end();
+    }
+
+    return --it;
+}
+
+KeyFrameSet::const_iterator
+nextKeyWrapping(const KeyFrameSet& keys,
+                KeyFrameSet::const_iterator it)
+{
+    ++it;
+
+    return (it == keys.end()) ? keys.begin() : it;
+}
+
+// How refreshing the keyframe reads its neighbours' derivatives. Without a wrapping neighbour an
+// end keyframe is computed as linear whatever its type, horizontal aside, as in
+// Interpolation::autoComputeDerivatives().
+AutomaticRoleEnum
+automaticRole(const KeyFrameSet& keys,
+              KeyFrameSet::const_iterator it,
+              bool periodic)
+{
+    const KeyframeTypeEnum interp = it->getInterpolation();
+    if ((interp == eKeyframeTypeBroken) || (interp == eKeyframeTypeFree) || (interp == eKeyframeTypeNone)) {
+        return eAutomaticRoleNone;
+    }
+    if (!hasWrappingNeighbours(keys, periodic) && (interp != eKeyframeTypeHorizontal)) {
+        KeyFrameSet::const_iterator next = it;
+        ++next;
+        if ((it == keys.begin()) || (next == keys.end())) {
+            return eAutomaticRoleLinear;
+        }
+    }
+    switch (interp) {
+    case eKeyframeTypeLinear:
+        return eAutomaticRoleLinear;
+    case eKeyframeTypeCubic:
+        return eAutomaticRoleCubic;
+    default:
+        return eAutomaticRoleValueOnly;
+    }
+}
+
+bool
+isCubicRunKey(const KeyFrameSet& keys,
+              KeyFrameSet::const_iterator it,
+              bool periodic)
+{
+    return automaticRole(keys, it, periodic) == eAutomaticRoleCubic;
+}
+
 // Two keyframes before pos and two after it (last is one past the end), the radius a change
-// reaches through neighbours' derivatives.
-static void
+// reaches through neighbours' derivatives, on a curve that is not periodic. A cubic keyframe's
+// slopes depend on every keyframe of its run of cubic ones, and the keyframes either side of a
+// run read its end slopes, so the span grows to take in each run it touches and one keyframe
+// beyond.
+void
 nearSpanBounds(const KeyFrameSet& keys,
                KeyFrameSet::const_iterator pos,
                KeyFrameSet::const_iterator* first,
@@ -513,11 +591,201 @@ nearSpanBounds(const KeyFrameSet& keys,
     for (int i = 0; i < 2 && *first != keys.begin(); ++i) {
         --*first;
     }
+    while ((*first != keys.begin()) && isCubicRunKey(keys, *first, false)) {
+        --*first;
+    }
     *last = pos;
     for (int i = 0; i < 3 && *last != keys.end(); ++i) {
         ++*last;
     }
+    while (*last != keys.end()) {
+        KeyFrameSet::const_iterator lastIncluded = *last;
+        --lastIncluded;
+        if (!isCubicRunKey(keys, lastIncluded, false)) {
+            break;
+        }
+        ++*last;
+    }
 }
+
+struct AutoDerivativeInputs {
+    KeyframeTypeEnum interp;
+    KeyframeTypeEnum prevType;
+    KeyframeTypeEnum nextType;
+    double tprev, vprev;
+    double tcur, vcur;
+    double tnext, vnext;
+    double vprevDerivRight;
+    double vnextDerivLeft;
+};
+
+void
+gatherAutoDerivativeInputs(const KeyFrameSet& keys,
+                           KeyFrameSet::const_iterator key,
+                           bool periodic,
+                           double period,
+                           AutoDerivativeInputs* in)
+{
+    assert(key != keys.end());
+    in->interp = key->getInterpolation();
+    in->tcur = key->getTime();
+    in->vcur = key->getValue();
+
+    if (key == keys.begin()) {
+        if (hasWrappingNeighbours(keys, periodic)) {
+            KeyFrameSet::const_reverse_iterator prev = keys.rbegin();
+            in->tprev = prev->getTime() - period;
+            in->vprev = prev->getValue();
+            in->vprevDerivRight = prev->getRightDerivative();
+            in->prevType = prev->getInterpolation();
+        } else {
+            in->tprev = in->tcur;
+            in->vprev = in->vcur;
+            in->vprevDerivRight = 0.;
+            in->prevType = eKeyframeTypeNone;
+        }
+    } else {
+        KeyFrameSet::const_iterator prev = key;
+        --prev;
+        in->tprev = prev->getTime();
+        in->vprev = prev->getValue();
+        in->vprevDerivRight = prev->getRightDerivative();
+        in->prevType = prev->getInterpolation();
+
+        // if prev is the first keyframe, and not edited by the user then interpolate linearly
+        if (!periodic && (prev == keys.begin()) && (in->prevType != eKeyframeTypeFree) && (in->prevType != eKeyframeTypeBroken)) {
+            in->prevType = eKeyframeTypeLinear;
+        }
+    }
+
+    KeyFrameSet::const_iterator next = key;
+    ++next;
+    if (next == keys.end()) {
+        if (hasWrappingNeighbours(keys, periodic)) {
+            KeyFrameSet::const_iterator start = keys.begin();
+            in->tnext = start->getTime() + period;
+            in->vnext = start->getValue();
+            in->vnextDerivLeft = start->getLeftDerivative();
+            in->nextType = start->getInterpolation();
+        } else {
+            in->tnext = in->tcur;
+            in->vnext = in->vcur;
+            in->vnextDerivLeft = 0.;
+            in->nextType = eKeyframeTypeNone;
+        }
+    } else {
+        in->tnext = next->getTime();
+        in->vnext = next->getValue();
+        in->vnextDerivLeft = next->getLeftDerivative();
+        in->nextType = next->getInterpolation();
+
+        KeyFrameSet::const_iterator nextnext = next;
+        ++nextnext;
+        // if next is thelast keyframe, and not edited by the user then interpolate linearly
+        if (!periodic && (nextnext == keys.end()) && (in->nextType != eKeyframeTypeFree) && (in->nextType != eKeyframeTypeBroken)) {
+            in->nextType = eKeyframeTypeLinear;
+        }
+    }
+}
+
+void
+computeAutoDerivatives(const AutoDerivativeInputs& in,
+                       double* left,
+                       double* right)
+{
+    Interpolation::autoComputeDerivatives(in.prevType,
+                                          in.interp,
+                                          in.nextType,
+                                          in.tprev, in.vprev,
+                                          in.tcur, in.vcur,
+                                          in.tnext, in.vnext,
+                                          in.vprevDerivRight,
+                                          in.vnextDerivLeft,
+                                          left, right);
+}
+
+KeyFrameSet::iterator
+storeAutoDerivatives(KeyFrameSet& keys,
+                     KeyFrameSet::const_iterator key,
+                     double left,
+                     double right)
+{
+    KeyFrame newKey(*key);
+    newKey.setLeftDerivative(left);
+    newKey.setRightDerivative(right);
+    const KeyFrameSet::const_iterator hint = keys.erase(key);
+
+    return keys.insert(hint, newKey);
+}
+
+enum CubicInputEnum {
+    eCubicInputNone,
+    eCubicInputPrevious,
+    eCubicInputNext
+};
+
+// The one neighbour derivative a cubic keyframe's slopes are affine in, following the branches of
+// Interpolation::autoComputeDerivatives().
+CubicInputEnum
+cubicInput(const AutoDerivativeInputs& in)
+{
+    if (in.prevType == eKeyframeTypeLinear) {
+        return (in.nextType == eKeyframeTypeLinear) ? eCubicInputNone : eCubicInputNext;
+    }
+
+    return eCubicInputPrevious;
+}
+
+void
+evaluateCubicKey(AutoDerivativeInputs in,
+                 double input,
+                 double* left,
+                 double* right)
+{
+    switch (cubicInput(in)) {
+    case eCubicInputPrevious:
+        in.vprevDerivRight = input;
+        break;
+    case eCubicInputNext:
+        in.vnextDerivLeft = input;
+        break;
+    case eCubicInputNone:
+        break;
+    }
+    computeAutoDerivatives(in, left, right);
+}
+
+// The solution of x = offset + slope * x. A system with no unique solution falls back to a zero
+// input so that the result still depends on the keyframes alone.
+double
+solveAffineFixedPoint(double offset,
+                      double slope)
+{
+    const double denominator = 1. - slope;
+    if (!(std::abs(denominator) > 1e-12)) {
+        return 0.;
+    }
+    const double x = offset / denominator;
+
+    return std::isfinite(x) ? x : 0.;
+}
+
+KeyFrameSet::const_iterator
+cubicRunStart(const KeyFrameSet& keys,
+              KeyFrameSet::const_iterator it,
+              bool periodic)
+{
+    for (std::size_t steps = 0; steps < keys.size(); ++steps) {
+        const KeyFrameSet::const_iterator prev = previousKeyWrapping(keys, it);
+        if (!isCubicRunKey(keys, prev, periodic)) {
+            return it;
+        }
+        it = prev;
+    }
+
+    return keys.begin();
+}
+} // anon namespace
 
 void
 Curve::copyKeyFrameFrom(const Curve& other,
@@ -1822,79 +2090,6 @@ Curve::refreshDerivatives(KeyFrameSet::iterator key)
 {
     KnobContentWrite write;
     // PRIVATE - should not lock
-    double tcur = key->getTime();
-    double vcur = key->getValue();
-    double tprev, vprev, tnext, vnext, vprevDerivRight, vnextDerivLeft;
-    KeyframeTypeEnum prevType, nextType;
-
-    double period = _imp->xMax - _imp->xMin;
-    assert( key != _imp->keyFrames.end() );
-    if ( key == _imp->keyFrames.begin() ) {
-        if (_imp->isPeriodic && _imp->keyFrames.size() > 1) {
-            KeyFrameSet::const_reverse_iterator prev = _imp->keyFrames.rbegin();
-            tprev = prev->getTime() - period;
-            vprev = prev->getValue();
-            vprevDerivRight = prev->getRightDerivative();
-            prevType = prev->getInterpolation();
-        } else {
-            tprev = tcur;
-            vprev = vcur;
-            vprevDerivRight = 0.;
-            prevType = eKeyframeTypeNone;
-        }
-    } else {
-        KeyFrameSet::const_iterator prev = key;
-        if ( prev != _imp->keyFrames.begin() ) {
-            --prev;
-        }
-        tprev = prev->getTime();
-        vprev = prev->getValue();
-        vprevDerivRight = prev->getRightDerivative();
-        prevType = prev->getInterpolation();
-
-        //if prev is the first keyframe, and not edited by the user then interpolate linearly
-        if ( !_imp->isPeriodic && ( prev == _imp->keyFrames.begin() ) && (prevType != eKeyframeTypeFree) &&
-             ( prevType != eKeyframeTypeBroken) ) {
-            prevType = eKeyframeTypeLinear;
-        }
-    }
-
-    KeyFrameSet::const_iterator next = key;
-    if ( next != _imp->keyFrames.end() ) {
-        ++next;
-    }
-    if ( next == _imp->keyFrames.end() ) {
-        if (_imp->isPeriodic && _imp->keyFrames.size() > 1) {
-            KeyFrameSet::const_iterator start = _imp->keyFrames.begin();
-            tnext = start->getTime() + period;
-            vnext = start->getValue();
-            vnextDerivLeft = start->getLeftDerivative();
-            nextType = start->getInterpolation();
-        } else {
-            tnext = tcur;
-            vnext = vcur;
-            vnextDerivLeft = 0.;
-            nextType = eKeyframeTypeNone;
-        }
-    } else {
-        tnext = next->getTime();
-        vnext = next->getValue();
-        vnextDerivLeft = next->getLeftDerivative();
-        nextType = next->getInterpolation();
-
-        KeyFrameSet::const_iterator nextnext = next;
-        if ( nextnext != _imp->keyFrames.end() ) {
-            ++nextnext;
-        }
-        //if next is thelast keyframe, and not edited by the user then interpolate linearly
-        if ( !_imp->isPeriodic && ( nextnext == _imp->keyFrames.end() ) && (nextType != eKeyframeTypeFree) &&
-             ( nextType != eKeyframeTypeBroken) ) {
-            nextType = eKeyframeTypeLinear;
-        }
-    }
-
-    double vcurDerivLeft, vcurDerivRight;
-
     assert(key != _imp->keyFrames.end() &&
            key->getInterpolation() != eKeyframeTypeNone &&
            key->getInterpolation() != eKeyframeTypeBroken &&
@@ -1902,31 +2097,78 @@ Curve::refreshDerivatives(KeyFrameSet::iterator key)
     if ( key == _imp->keyFrames.end() ) {
         throw std::logic_error("Curve::refreshDerivatives");
     }
-    Interpolation::autoComputeDerivatives(prevType,
-                                          key->getInterpolation(),
-                                          nextType,
-                                          tprev, vprev,
-                                          tcur, vcur,
-                                          tnext, vnext,
-                                          vprevDerivRight,
-                                          vnextDerivLeft,
-                                          &vcurDerivLeft, &vcurDerivRight);
-    KeyFrame newKey(*key);
-    newKey.setLeftDerivative(vcurDerivLeft);
-    newKey.setRightDerivative(vcurDerivRight);
+    AutoDerivativeInputs in;
+    gatherAutoDerivativeInputs(_imp->keyFrames, key, _imp->isPeriodic, _imp->xMax - _imp->xMin, &in);
+    double vcurDerivLeft, vcurDerivRight;
+    computeAutoDerivatives(in, &vcurDerivLeft, &vcurDerivRight);
 
-    std::pair<KeyFrameSet::iterator, bool> newKeyIt = _imp->keyFrames.insert(newKey);
-
-    // keyframe at this time exists, erase and insert again
-    if (!newKeyIt.second) {
-        _imp->keyFrames.erase(newKeyIt.first);
-        newKeyIt = _imp->keyFrames.insert(newKey);
-        assert(newKeyIt.second);
-    }
-    key = newKeyIt.first;
-
-    return key;
+    return storeAutoDerivatives(_imp->keyFrames, key, vcurDerivLeft, vcurDerivRight);
 } // refreshDerivatives
+
+void
+Curve::refreshCubicRun(KeyFrameSet::const_iterator start)
+{
+    KnobContentWrite write;
+    // PRIVATE - should not lock
+    const KeyFrameSet& keys = _imp->keyFrames;
+    const bool periodic = _imp->isPeriodic;
+    const double period = _imp->xMax - _imp->xMin;
+
+    std::vector<KeyFrameSet::const_iterator> run;
+    KeyFrameSet::const_iterator it = start;
+    do {
+        run.push_back(it);
+        it = nextKeyWrapping(keys, it);
+    } while ((run.size() < keys.size()) && isCubicRunKey(keys, it, periodic));
+
+    const std::size_t count = run.size();
+    std::vector<AutoDerivativeInputs> inputs(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        gatherAutoDerivativeInputs(keys, run[i], periodic, period, &inputs[i]);
+    }
+
+    // Each keyframe's slopes are affine in its one input, so evaluating at inputs 0 and 1 gives
+    // the coefficients of the system the run's first input closes.
+    double input;
+    if (count == keys.size()) {
+        double offset = 0.;
+        double slope = 1.;
+        for (std::size_t i = 0; i < count; ++i) {
+            double left0, right0, left1, right1;
+            evaluateCubicKey(inputs[i], 0., &left0, &right0);
+            evaluateCubicKey(inputs[i], 1., &left1, &right1);
+            offset = right0 + (right1 - right0) * offset;
+            slope = (right1 - right0) * slope;
+        }
+        input = solveAffineFixedPoint(offset, slope);
+    } else if ((cubicInput(inputs[0]) == eCubicInputNext) && (count > 1)) {
+        // The first keyframe reads the second's left slope, which reads the first's right slope.
+        double left0, right0, left1, right1;
+        evaluateCubicKey(inputs[0], 0., &left0, &right0);
+        evaluateCubicKey(inputs[0], 1., &left1, &right1);
+        const double firstOffset = right0;
+        const double firstSlope = right1 - right0;
+        evaluateCubicKey(inputs[1], 0., &left0, &right0);
+        evaluateCubicKey(inputs[1], 1., &left1, &right1);
+        const double secondOffset = left0;
+        const double secondSlope = left1 - left0;
+        input = solveAffineFixedPoint(secondOffset + secondSlope * firstOffset, secondSlope * firstSlope);
+    } else if (cubicInput(inputs[0]) == eCubicInputNext) {
+        input = inputs[0].vnextDerivLeft;
+    } else {
+        input = inputs[0].vprevDerivRight;
+    }
+
+    std::vector<double> lefts(count);
+    std::vector<double> rights(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        evaluateCubicKey(inputs[i], input, &lefts[i], &rights[i]);
+        input = rights[i];
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        storeAutoDerivatives(_imp->keyFrames, run[i], lefts[i], rights[i]);
+    }
+} // refreshCubicRun
 
 KeyFrameSet::iterator
 Curve::evaluateCurveChanged(CurveChangedReasonEnum reason,
@@ -1975,24 +2217,37 @@ Curve::appendAutomaticKeyTimesNear(KeyFrameSet::const_iterator pos,
     }
 
     // Two either side: an end key's slope reads its neighbour's derivative, which depends on the
-    // keyframe after that one, so a change reaches two keyframes away.
+    // keyframe after that one, so a change reaches two keyframes away. A cubic run it touches
+    // is taken in whole, with the keyframe either side of it.
     std::vector<KeyFrameSet::const_iterator> span;
-    if (_imp->isPeriodic && (keys.size() > 1)) {
+    if (hasWrappingNeighbours(keys, _imp->isPeriodic)) {
         if (pos == keys.end()) {
             pos = keys.begin();
         }
-        KeyFrameSet::const_iterator it = pos;
+        KeyFrameSet::const_iterator first = pos;
+        KeyFrameSet::const_iterator last = pos;
         for (int i = 0; i < 2; ++i) {
-            if (it == keys.begin()) {
-                it = keys.end();
-            }
-            --it;
+            first = previousKeyWrapping(keys, first);
+            last = nextKeyWrapping(keys, last);
         }
-        for (int i = 0; i < 5; ++i) {
-            span.push_back(it);
-            ++it;
-            if (it == keys.end()) {
-                it = keys.begin();
+        std::size_t count = 5;
+        while ((count < keys.size()) && isCubicRunKey(keys, first, true)) {
+            first = previousKeyWrapping(keys, first);
+            ++count;
+        }
+        while ((count < keys.size()) && isCubicRunKey(keys, last, true)) {
+            last = nextKeyWrapping(keys, last);
+            ++count;
+        }
+        if (count >= keys.size()) {
+            for (KeyFrameSet::const_iterator it = keys.begin(); it != keys.end(); ++it) {
+                span.push_back(it);
+            }
+        } else {
+            KeyFrameSet::const_iterator it = first;
+            for (std::size_t i = 0; i < count; ++i) {
+                span.push_back(it);
+                it = nextKeyWrapping(keys, it);
             }
         }
     } else {
@@ -2008,32 +2263,56 @@ Curve::appendAutomaticKeyTimesNear(KeyFrameSet::const_iterator pos,
         if (!includePos && (it == pos)) {
             continue;
         }
-        const KeyframeTypeEnum interp = it->getInterpolation();
-        if ((interp == eKeyframeTypeBroken) || (interp == eKeyframeTypeFree) || (interp == eKeyframeTypeNone)) {
+        if (automaticRole(keys, it, _imp->isPeriodic) == eAutomaticRoleNone) {
             continue;
         }
-        const double time = it->getTime();
-        if (std::find(times->begin(), times->end(), time) == times->end()) {
-            times->push_back(time);
-        }
+        times->push_back(it->getTime());
     }
+    std::sort(times->begin(), times->end());
+    times->erase(std::unique(times->begin(), times->end()), times->end());
 }
 
 void
 Curve::refreshAutomaticDerivatives(const std::vector<double>& times)
 {
     // PRIVATE - should not lock
-    // A key computed as linear (an end key, or a linear key beside a smoother one) reads its
-    // neighbours' derivatives, and those (cubic keys aside) depend on keyframe values alone, so
-    // the second pass reads settled neighbours whatever order the keys come in.
-    for (int pass = 0; pass < 2; ++pass) {
-        for (std::size_t i = 0; i < times.size(); ++i) {
-            KeyFrameSet::iterator it = find(times[i]);
-            assert(it != _imp->keyFrames.end());
-            if (it != _imp->keyFrames.end()) {
-                refreshDerivatives(it);
-            }
+    // Value-only keys read no derivative, a cubic run reads theirs and user-set ones, and a key
+    // computed as linear reads cubic and value-only neighbours but never another linear key, so
+    // refreshing in that order reads only settled derivatives.
+    const KeyFrameSet& keys = _imp->keyFrames;
+    std::vector<double> cubicTimes;
+    std::vector<double> linearTimes;
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        KeyFrameSet::iterator it = find(times[i]);
+        assert(it != _imp->keyFrames.end());
+        if (it == _imp->keyFrames.end()) {
+            continue;
         }
+        switch (automaticRole(keys, it, _imp->isPeriodic)) {
+        case eAutomaticRoleValueOnly:
+            refreshDerivatives(it);
+            break;
+        case eAutomaticRoleCubic:
+            cubicTimes.push_back(times[i]);
+            break;
+        case eAutomaticRoleLinear:
+            linearTimes.push_back(times[i]);
+            break;
+        case eAutomaticRoleNone:
+            break;
+        }
+    }
+
+    std::set<double> solvedRunStarts;
+    for (std::size_t i = 0; i < cubicTimes.size(); ++i) {
+        const KeyFrameSet::const_iterator start = cubicRunStart(keys, find(cubicTimes[i]), _imp->isPeriodic);
+        if (solvedRunStarts.insert(start->getTime()).second) {
+            refreshCubicRun(start);
+        }
+    }
+
+    for (std::size_t i = 0; i < linearTimes.size(); ++i) {
+        refreshDerivatives(find(linearTimes[i]));
     }
 }
 

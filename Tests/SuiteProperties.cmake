@@ -94,10 +94,14 @@ set(_natron_heavy_suites
     NativeLoopFeedbackTest
     NativeRawColorCalibrationReferenceTest
     NativeScreenKeyerTest
+    NatronUtilityGoldenTest
     NatronUtilityLights
+    NatronUtilityPointsRaster
     NatronUtilityRasterPart2
     NatronUtilityRasterPart3
     NatronUtilityRasterPart4
+    NatronUtilityRasterPart5
+    NatronUtilityRasterPart6
     NatronUtilityRender
     NatronUtilitySubdivRender
     Operators/RotoPaintDirectCompositeTest
@@ -139,6 +143,7 @@ set(_natron_heavy_suites
     USDRenderMoonRayMaterialSettingsTest
     USDRenderMoonRayMtlxSurfacesTest
     USDRenderMoonRayTest
+    USDRenderNodeTest
     USDRenderStormTest
     USDTexturePaintPart1
     USDTexturePaintPart2
@@ -252,6 +257,8 @@ endif()
 # Tests/Gpu/SuiteProperties.cmake, since ctest adds them only after this file has run.
 if(NATRON_GPU)
     list(APPEND _natron_heavy_suites
+        CardProject25DGpuLensTest
+        CardProject25DGpuTest
         Filters/NativeAutoStraightenGpuFilterTest
         Filters/NativeCornerPinGpuFilterTest
         Filters/NativeIWarpGpuFilterTest
@@ -271,7 +278,9 @@ if(NATRON_GPU)
         NativeRawDenoiseGpuTest
         NativeRawPrepTempGpuTest
         NativeSplineWarpGpuTest
+        NativeWarpGpuChainTest
         NativeWarpGpuTest
+        NatronUtilityPointsGpu
         ParticleGpuBirthPart2
         ParticleSolverGpuGraphTest
         ParticleSolverGpuTest
@@ -463,6 +472,12 @@ if(_natron_found)
     set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The Storm shader value suite renders through a GL context and would otherwise pass by skipping.
+_natron_registered_suites(_natron_found ShaderViewValuesStormTest)
+if(_natron_found)
+    set_tests_properties(ShaderViewValuesStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
@@ -474,7 +489,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
-            USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(_natron_found)
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
@@ -491,7 +506,7 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMtlxTest USDRenderCyclesMtlxSurfacesTest USDRenderCyclesMtlxClosuresTest
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
             USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
-            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
+            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest ShaderViewValuesCyclesTest
             DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(NOT _natron_found)

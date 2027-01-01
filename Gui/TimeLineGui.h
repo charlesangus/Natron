@@ -170,6 +170,8 @@ public Q_SLOTS:
 
     void onKeyframesIndicatorsChanged();
 
+    void onDrivenFramesChanged();
+
     void onProjectFrameRangeChanged(int, int);
 
     void onTimeFormatChanged(int);

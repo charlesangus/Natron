@@ -93,6 +93,10 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -184,6 +188,10 @@ struct AppInstancePrivate
 public:
     AppInstance* _publicInterface;
     ProjectPtr _currentProject; //< ptr to the project
+    std::unique_ptr<CurveNetCookScheduler> curveNetCookScheduler;
+    std::unique_ptr<CurveNetKnobDrivers> curveNetKnobDrivers;
+    std::unique_ptr<CurveNetReadPins> curveNetReadPins;
+    std::unique_ptr<CurveNetExports> curveNetExports;
     int _appID; //< the unique ID of this instance (or window)
     std::atomic<const Node*> _viewerActiveForRenders { nullptr };
     mutable QMutex creatingGroupMutex;
@@ -427,12 +435,44 @@ AppInstance::AppInstance(int appID)
     : QObject()
     , _imp( new AppInstancePrivate(appID, this) )
 {
+    _imp->curveNetCookScheduler.reset(new CurveNetCookScheduler(this));
+    _imp->curveNetKnobDrivers.reset(new CurveNetKnobDrivers);
+    _imp->curveNetReadPins.reset(new CurveNetReadPins(_imp->curveNetCookScheduler.get()));
+    _imp->curveNetExports.reset(new CurveNetExports(this));
 }
 
 AppInstance::~AppInstance()
 {
     _imp->endLiveSessionQuietly();
+    _imp->curveNetExports.reset();
+    _imp->curveNetReadPins.reset();
+    _imp->curveNetCookScheduler.reset();
+    _imp->curveNetKnobDrivers.reset();
     _imp->_currentProject->clearNodesBlocking();
+}
+
+CurveNetCookScheduler*
+AppInstance::getCurveNetCookScheduler() const
+{
+    return _imp->curveNetCookScheduler.get();
+}
+
+CurveNetKnobDrivers*
+AppInstance::getCurveNetKnobDrivers() const
+{
+    return _imp->curveNetKnobDrivers.get();
+}
+
+CurveNetReadPins*
+AppInstance::getCurveNetReadPins() const
+{
+    return _imp->curveNetReadPins.get();
+}
+
+CurveNetExports*
+AppInstance::getCurveNetExports() const
+{
+    return _imp->curveNetExports.get();
 }
 
 const ProjectBeingLoadedInfo&
@@ -2420,6 +2460,22 @@ AppInstance::startWritersRendering(RenderModeEnum mode,
         return;
     }
 
+    // The main thread is held while a blocking render runs, and only the main thread publishes the
+    // sets driven values are read from: a frame waiting on one would wait until aborted.
+    if (blocking) {
+        std::string error;
+        const ProjectPtr project = getProject();
+        const bool ready = _imp->curveNetExports->waitForDrivenValues([project]() { return project->isProjectClosing(); }, &error);
+        if (!ready) {
+            const QString message = error.empty() ? tr("Nothing was rendered: the wait for the curves that drive parameters was cancelled.")
+                                                  : tr("Nothing was rendered: the curves that drive parameters failed to cook. %1").arg(QString::fromUtf8(error.c_str()));
+            appPTR->writeToErrorLog_mt_safe(tr("Render"), QDateTime::currentDateTime(), message);
+            appPTR->setRenderFailed();
+
+            return;
+        }
+    }
+
     std::list<RenderQueueItem> itemsToQueue;
     for (std::list<RenderWork>::const_iterator it = writers.begin(); it != writers.end(); ++it) {
         if (it->writer->getNode()->isNodeDisabledAtAllTimes() || !it->writer->getNode()->isActivated()) {
@@ -3668,6 +3724,10 @@ AppInstance::recheckInvalidExpressionsInternal(const std::set<std::string>* name
 {
     if (getProject()->isProjectClosing()) {
         return;
+    }
+    // Every node made, put back or renamed comes through here.
+    if (CurveNetExports* const exports = getCurveNetExports()) {
+        exports->onNodesChanged();
     }
     std::vector<std::pair<const KnobI*, KnobIPtr>> knobs;
     {

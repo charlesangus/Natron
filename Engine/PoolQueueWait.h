@@ -47,6 +47,7 @@ public:
         eClassRenderTask,
         eClassParallelFor,
         eClassHandoff,
+        eClassCurveNetCook,
         eClassCount
     };
 

@@ -86,6 +86,7 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Hash64.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -6764,14 +6765,6 @@ writeOwnerRecords(ReadTarget& target,
     }
 }
 
-std::string
-boundMaterialPath(const UsdPrim& prim)
-{
-    const UsdShadeMaterial material = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial();
-
-    return material ? material.GetPath().GetString() : std::string();
-}
-
 // Import Attributes covers the attributes no schema reads: primvars have their own filter and
 // transforms are read as the prim's.
 bool
@@ -7586,7 +7579,7 @@ geoUsdReadPrim(const UsdPrim& prim,
         }
         writeOwnerRecords(target, eGeoAttribClassPrimitive, primOffsets, prim, time, worldTransform, volumeOptions);
         if (options.importMaterialPath && !primOffsets.empty()) {
-            const std::string material = boundMaterialPath(prim);
+            const std::string material = SceneNodeAuthoring::getBoundMaterialPath(prim);
             if (!material.empty()) {
                 fillString(target, eGeoAttribClassPrimitive, kGeoUsdMaterialPathAttr, primOffsets.front(), primOffsets.back() + 1, material);
             }
@@ -7653,10 +7646,10 @@ geoUsdReadPrim(const UsdPrim& prim,
     writeOwnerRecords(target, ownerClass, ownerOffsets, prim, time, worldTransform, options);
     if (options.importMaterialPath && !ownerOffsets.empty()) {
         // Faces of a subset with its own binding take the subset's material; the rest the prim's.
-        std::vector<std::string> materials(ownerOffsets.size(), boundMaterialPath(prim));
+        std::vector<std::string> materials(ownerOffsets.size(), SceneNodeAuthoring::getBoundMaterialPath(prim));
         if (isMesh) {
             for (const UsdGeomSubset& subset : UsdShadeMaterialBindingAPI(prim).GetMaterialBindSubsets()) {
-                const std::string material = boundMaterialPath(subset.GetPrim());
+                const std::string material = SceneNodeAuthoring::getBoundMaterialPath(subset.GetPrim());
                 if (material.empty()) {
                     continue;
                 }

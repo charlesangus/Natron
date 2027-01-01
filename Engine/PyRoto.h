@@ -252,14 +252,52 @@ public:
      * animation can do without, so no point of it moves further than tolerance pixels, where it
      * shows, on any frame between its first and last key. The keys of its points and of its own
      * transform both count, and a frame's key goes from all of them. It needs no vectors and works
-     * on any keys. One undo step. Returns a dict of the names of the items that lost keys to the
-     * sorted list of the frames whose keys went. Raises ValueError with no shape or stroke, when
-     * first is after last, and for a negative tolerance.
+     * on any keys. One undo step. With target "layer", the default (also an empty target), an item with a follow layer
+     * loses keys of its layer alone, and tolerance holds it as it shows with the layer on; an item
+     * without one, or any item with target "shape", loses its own keys. Returns a dict of the names
+     * of the items that lost keys to the sorted list of the frames whose keys went. Raises
+     * ValueError with no shape or stroke, when first is after last, for a negative tolerance and
+     * for a target other than "layer" or "shape".
      **/
     PyObject* reduceKeyframes(const std::list<ItemBase*>& items,
                               int first,
                               int last,
-                              double tolerance = 0.5);
+                              double tolerance = 0.5,
+                              const QString& target = QString());
+
+    /**
+     * @brief The Keyed node of the follow layer of item, which follows write into on top of its own
+     * keys, or None while item has none. Raises ValueError when item is not a shape or stroke of
+     * this node.
+     **/
+    Effect* getFollowLayer(ItemBase* item) const;
+
+    /**
+     * @brief Removes the follow layers of items, which then show their own keys alone. One undo
+     * step. Returns the sorted names of the items that had one. Raises ValueError as
+     * reduceKeyframes() does for items.
+     **/
+    PyObject* clearFollowLayer(const std::list<ItemBase*>& items);
+
+    /**
+     * @brief Keys each of items, at every key of its follow layer and of its own, with what it shows
+     * with the layer on, then clears its layer. One undo step. Returns and raises as
+     * clearFollowLayer() does.
+     **/
+    PyObject* bakeFollowLayer(const std::list<ItemBase*>& items);
+
+    /**
+     * @brief Shows or hides the follow layers of items on them; a hidden layer keeps its keys, and a
+     * follow shows it again. One undo step. Returns the sorted names of the items that changed, and
+     * raises as clearFollowLayer() does.
+     **/
+    PyObject* setFollowLayerEnabled(const std::list<ItemBase*>& items,
+                                    bool enabled);
+
+    /**
+     * @brief True when item has a follow layer and it shows on item. Raises as getFollowLayer() does.
+     **/
+    bool isFollowLayerEnabled(ItemBase* item) const;
 
     /**
      * @brief True while a follow or blend started from the Follow Vectors buttons, the Blend Between
@@ -282,6 +320,15 @@ public:
     PyObject* getLastFollowReport() const;
 
 private:
+    // Null, with a Python ValueError set, unless item is a shape or stroke of this node.
+    RotoDrawableItemPtr ownDrawable(ItemBase* item,
+                                    const char* function) const;
+    // False, with a Python error set, unless every one of items is a shape or stroke of this node
+    // and no follow or render holds them.
+    bool layerItems(const std::list<ItemBase*>& items,
+                    const char* function,
+                    std::list<RotoDrawableItemPtr>* drawables) const;
+
     PyObject* runFollow(const char* function,
                         const std::list<ItemBase*>& items,
                         int first,

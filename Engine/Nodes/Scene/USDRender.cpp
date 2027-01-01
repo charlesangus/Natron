@@ -569,7 +569,7 @@ USDRender::knobChanged(KnobI* k,
         return true;
     }
     if (_pauseRefinement.lock().get() == k) {
-        _pauseRefinementEdit.store(refinementPaused() ? 1 : 0);
+        _refinement.notePauseEdited(refinementPaused());
         ViewerInstance::noteRefinementPauseChanged(shared_from_this(), refinementPaused());
         if (refinementPaused()) {
             // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
@@ -2906,15 +2906,8 @@ USDRender::prepareLiveTextures(ActiveSettings* active,
         active->lease.release();
         active->stage.Reset();
     }
-    // Hydra reads live textures from the store and never renders them: render the frame's first,
-    // with the lens maps of the projections the stage resolved.
-    LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active->scene);
-    liveTextures.insert(liveTextures.end(), setup->lensMaps.begin(), setup->lensMaps.end());
-    LiveTextureStore::instance().prepare(liveTextures, time, [this]() { return aborted(); });
-    setup->liveTextureUris.clear();
-    for (const LiveTextureSource& source : liveTextures) {
-        setup->liveTextureUris.push_back(source.getUri(time));
-    }
+    // With the lens maps of the projections the stage resolved.
+    setup->liveTextureUris = HydraRenderNode::prepareLiveTextures(active->scene, time, [this]() { return aborted(); }, &setup->lensMaps);
     // These have no node of their own to warn.
     setup->lensMapWarning.clear();
     for (const LiveTextureSource& lensMap : setup->lensMaps) {
@@ -3441,16 +3434,7 @@ USDRender::render(const RenderActionArgs& args)
     const std::vector<std::string> liveTextureUris = setup.liveTextureUris;
     // A texture that cannot reach the renderer for want of room in shared memory stops the render
     // as soon as the delegate asks for it, rather than at its end.
-    const auto noRoom = [liveTextureUris]() {
-        for (const std::string& uri : liveTextureUris) {
-            const std::string message = LiveTextureStore::instance().getNoRoom(uri);
-            if (!message.empty()) {
-                return message;
-            }
-        }
-
-        return std::string();
-    };
+    const auto noRoom = [liveTextureUris]() { return HydraRenderNode::liveTextureNoRoom(liveTextureUris); };
     request.interactive = rendersForViewer();
     U64 cancels = 0;
     const std::function<bool()> userCancelled = cancelledByUser(&cancels);
@@ -3466,17 +3450,9 @@ USDRender::render(const RenderActionArgs& args)
     const U64 renderHash = getRenderHash();
     const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
     if (request.interactive && tracer && refines(refinement)) {
-        ContentHasher key;
-        key.appendString("refine");
-        key.appendU64(renderHash);
-        key.appendDouble(args.time);
-        key.appendI64((int)args.view);
-        key.appendI64((std::int64_t)args.mappedScale.toMipmapLevel());
-        request.refineKey = key.finalize();
-        request.refine = engineLosses(request.refineKey, false) < 2;
-        request.holding = refinementHolding();
-        request.hold = request.holding();
-        request.sequence = refinement->getRenderSequence();
+        const std::function<bool()> holding = refinementHolding();
+        _refinement.requestRefining(renderHash, args.time, (int)args.view, args.mappedScale.toMipmapLevel(), 0, holding(), refinement->getRenderSequence(), &request);
+        request.holding = holding;
     }
     // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
     // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
@@ -3495,23 +3471,7 @@ USDRender::render(const RenderActionArgs& args)
     }
 
     HydraRender::Result result;
-    bool rendered = HydraRender::render(request, &result, &error);
-    if (rendered && result.engineLost && request.refine && (engineLosses(request.refineKey, true) >= 2)) {
-        // An engine lost while refining starts the frame again; lost twice, the frame renders to
-        // its final samples at once rather than risk losing it a third time.
-        request.refine = false;
-        result = HydraRender::Result();
-        rendered = HydraRender::render(request, &result, &error);
-        if (rendered) {
-            RenderDelegates::Delegate delegate;
-            const std::string name = RenderDelegates::find(request.renderer, &delegate) ? delegate.displayName : request.renderer;
-            std::lock_guard<std::mutex> lock(_refinementMutex);
-            _engineLossHash = renderHash;
-            _engineLossWarning = tr("The %1 engine was lost twice while refining; rendered the final samples without refinement.")
-                                     .arg(QString::fromStdString(name))
-                                     .toStdString();
-        }
-    }
+    const bool rendered = _refinement.render(&request, renderHash, &result, &error);
     const std::string noRoomMessage = noRoom();
     if (!noRoomMessage.empty()) {
         return fail(noRoomMessage);
@@ -3524,10 +3484,7 @@ USDRender::render(const RenderActionArgs& args)
 
         return fail(error);
     }
-    noteRefinement((request.refineKey != 0) ? result : HydraRender::Result());
-    if ((request.refineKey != 0) && result.partial && request.refine) {
-        refinement->markRefining(getNode().get(), result.samples, result.targetSamples);
-    }
+    _refinement.finish(request, result, refinement, getNode().get());
 
     const std::size_t width = (std::size_t)pixels.width();
     const float infinity = std::numeric_limits<float>::infinity();
@@ -3631,7 +3588,7 @@ USDRender::render(const RenderActionArgs& args)
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
     }
-    const std::string lossWarning = engineLossWarning(renderHash);
+    const std::string lossWarning = _refinement.engineLossWarning(renderHash);
     if (!lossWarning.empty()) {
         warning = warning.empty() ? lossWarning : warning + "\n" + lossWarning;
     }
@@ -3892,34 +3849,14 @@ bool
 USDRender::refinementPaused() const
 {
     const KnobBoolPtr knob = _pauseRefinement.lock();
-    if (!knob) {
-        return false;
-    }
-    // An edit made while the node renders reaches the value other threads read only once no render
-    // is left, so the pass rendering as Pause Refinement turns on would read it still off.
-    const int edited = _pauseRefinementEdit.load();
-    if ((edited >= 0) && !onMainThread()) {
-        return edited != 0;
-    }
 
-    return knob->getValue();
-}
-
-void
-USDRender::noteRefinement(const HydraRender::Result& result)
-{
-    std::lock_guard<std::mutex> lock(_refinementMutex);
-    _refinementProgress.samples = result.samples;
-    _refinementProgress.targetSamples = result.targetSamples;
-    _refinementProgress.partial = result.partial;
+    return knob && _refinement.paused(knob->getValue());
 }
 
 USDRender::RefinementProgress
 USDRender::refinementProgress() const
 {
-    std::lock_guard<std::mutex> lock(_refinementMutex);
-
-    return _refinementProgress;
+    return _refinement.progress();
 }
 
 std::optional<USDRender::LiveRenderStatus>
@@ -3942,37 +3879,6 @@ bool
 USDRender::anyLiveRenderStatus()
 {
     return HydraRender::anyLiveStatus();
-}
-
-int
-USDRender::engineLosses(std::uint64_t refineKey,
-                        bool lost)
-{
-    std::lock_guard<std::mutex> lock(_refinementMutex);
-    if (_lostRefineKey != refineKey) {
-        if (!lost) {
-            return 0;
-        }
-        _lostRefineKey = refineKey;
-        _engineLosses = 0;
-    }
-    if (lost) {
-        ++_engineLosses;
-    }
-
-    return _engineLosses;
-}
-
-std::string
-USDRender::engineLossWarning(U64 hash)
-{
-    std::lock_guard<std::mutex> lock(_refinementMutex);
-    if (_engineLossHash != hash) {
-        _engineLossHash = 0;
-        _engineLossWarning.clear();
-    }
-
-    return _engineLossWarning;
 }
 
 std::string
@@ -4108,36 +4014,13 @@ USDRender::showRenderMessages(const std::string& setupWarning,
                               const std::string& errors,
                               const std::string& device)
 {
-    // The render stands; what the delegate could not render, or logged as an error naming no prim
-    // of the scene, stays on the node until a render without it.
-    std::string warning = setupWarning;
-    if (!resultWarning.empty()) {
-        warning = warning.empty() ? resultWarning : warning + "\n" + resultWarning;
-    }
-    std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
-    if (!info.empty()) {
-        rendered = rendered.empty() ? info : info + "\n" + rendered;
-    }
-    if (!errors.empty()) {
-        setPersistentMessage(eMessageTypeError, warning.empty() ? errors : errors + "\n" + warning);
-    } else if (!warning.empty()) {
-        showWarning(rendered.empty() ? warning : warning + "\n" + rendered);
-    } else if (!rendered.empty()) {
-        if (const NodePtr node = getNode()) {
-            node->setQuietInfoMessage(rendered);
-        }
-    } else {
-        showWarning(warning);
-    }
+    HydraRenderNode::showRenderMessages(*this, setupWarning, resultWarning, info, errors, device);
 }
 
 std::shared_ptr<const MtlxColour>
 USDRender::mtlxColour() const
 {
-    const AppInstancePtr app = getApp();
-    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
-
-    return HydraRender::mtlxColourOf(project.get());
+    return HydraRenderNode::mtlxColour(*this);
 }
 
 std::string
@@ -4152,11 +4035,7 @@ USDRender::utilityDevice(double time,
 void
 USDRender::showWarning(const std::string& warning)
 {
-    if (warning.empty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warning);
-    }
+    HydraRenderNode::showWarning(*this, warning);
 }
 
 void
@@ -4271,15 +4150,7 @@ USDRender::gpuWeight(double time,
 bool
 USDRender::rendersForViewer() const
 {
-    const ParallelRenderArgsPtr args = getFrameArgs();
-
-    if (!args) {
-        return false;
-    }
-
-    const NodePtr root = args->treeRoot;
-
-    return args->isRenderResponseToUserInteraction || (root && root->isEffectViewer());
+    return HydraRenderNode::rendersForViewer(*this);
 }
 
 StatusEnum
@@ -4329,7 +4200,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (!HydraRender::recordDeviceWindow(setup.request, window, args.context, args.output, args.outputRect, &info, &error)) {
             return eStatusFailed;
         }
-        noteRefinement(info);
+        _refinement.note(info);
         if (info.partial && args.refinement) {
             args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }

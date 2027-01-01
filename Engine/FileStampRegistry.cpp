@@ -418,6 +418,29 @@ FileStampRegistry::clearExcept(const std::vector<std::string>& keep)
     }
 }
 
+void
+FileStampRegistry::recordedPaths(std::vector<std::string>* files,
+                                 std::vector<std::pair<std::string, std::vector<std::string>>>* sequences) const
+{
+    std::lock_guard<std::mutex> k(_mutex);
+
+    files->reserve(files->size() + _entries.size());
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        files->push_back(entry.first);
+    }
+    sequences->reserve(sequences->size() + _sequences.size());
+    for (const std::pair<const std::string, SequenceEntry>& entry : _sequences) {
+        std::vector<std::string> members;
+        if (entry.second.files) {
+            members.reserve(entry.second.files->size());
+            for (const SequenceFile& file : *entry.second.files) {
+                members.push_back(file.path);
+            }
+        }
+        sequences->emplace_back(entry.first, std::move(members));
+    }
+}
+
 bool
 FileStampRegistry::isRecordedAndStale(const std::string& path)
 {

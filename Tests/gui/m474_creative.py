@@ -75,6 +75,7 @@ LOOKS = (
     ("trefoil", {"lobes": 0.8, "lobeCount": 3, "lobePower": 3.0}),
     ("onionRings", {"zonalRipple": 0.1, "rippleRings": 4}),
     ("vintageFringe", {"caGreenMagenta": 0.5, "caRedBlue": 0.25}),
+    ("smearedEdges", {"astigmatism": 0.5, "fieldCurvature": 0.4}),
 )
 EDITED_KNOB = "coma"
 EDITED_TOOLTIP = "tail away from the centre"

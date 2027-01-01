@@ -82,4 +82,6 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2026-12-31 — T8 and T9 (the MoonRay flakes) moved to the follow-up row M1211 - MoonRay Test Flakes, because they wait on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc, and this milestone ships without them.
 - 2027-01-01 — Final gate (fast, run 53097514142) 2014/2014 first try, GUI 66/66; draft PR #946. Review round 1 (Claude opus): 0 high, 5 medium, 3 low. The PR body's explanations were corrected, and `takeRootPlanes()` was extended to seven more test callers that clear the cache after reading planes (dd2b1602c4). T4-T7's repeat verifies hadn't been run; they now run as gates (EdgePolicyMatrix:50 debug, LiveSessionPersonalViewer:100, USDTexturePaintPrepare:100, CacheStress:500). T6 stays open: a failure printing prepareActive=0 means the cancel path (`cancelPaintPrepare()` from `onInputChanged`, with nothing re-requesting the prepare).
 - USDRenderCyclesLiveTextureTest UDIM warning flake (inbox 2027-01-01T06:30Z) split out as M1215 - Live Texture Warning Race, so this milestone ships on its current scope.
+- Repeat gate LiveSessionPersonalViewerTest ×100 debug (run 53116731912): 100/100; its only failure was the thumbnail cancel timeout M1197 - Thumbnail Cancel Under Load fixed. Main merged in (d6c3c9c590) before the remaining repeats.
+
 

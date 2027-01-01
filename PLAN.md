@@ -1060,7 +1060,7 @@ future core work has solid ground to build on.
 | M984 | Paint Sources In Every Material Node | todo | M53, M311 |  |  |  |  | [M984-paint-sources-in-every-material-node.md](PLAN/MILESTONES/M984-paint-sources-in-every-material-node.md) |
 | M985 | Shared Pyro Control Remap Helpers | todo | M885, M886, M887, M889 |  |  |  |  | [M985-shared-pyro-control-remap-helpers.md](PLAN/MILESTONES/M985-shared-pyro-control-remap-helpers.md) |
 | M986 | Natron Utility Camera Exposure | todo | M367 |  | E19 | F57 |  | [M986-natron-utility-camera-exposure.md](PLAN/MILESTONES/M986-natron-utility-camera-exposure.md) |
-| M987 | Knob Dependency Fixes | todo | - |  | E14 |  |  | [M987-knob-dependency-fixes.md](PLAN/MILESTONES/M987-knob-dependency-fixes.md) |
+| M987 | Knob Dependency Fixes | doing | - | natron-executor-6 | E14 |  |  | [M987-knob-dependency-fixes.md](PLAN/MILESTONES/M987-knob-dependency-fixes.md) |
 | M988 | Deep Merge Keeps Largest Object ID | doing | - | natron-executor-6 | E8 |  |  | [M988-deep-merge-keeps-largest-object-id.md](PLAN/MILESTONES/M988-deep-merge-keeps-largest-object-id.md) |
 | M989 | Component Thumbnail Camera Exposure | todo | M367 |  | E9 |  |  | [M989-component-thumbnail-camera-exposure.md](PLAN/MILESTONES/M989-component-thumbnail-camera-exposure.md) |
 | M990 | Expression Hash Diamond Memoisation | done | - | natron-executor-3 | E6 | F58 |  | [M990-expression-hash-diamond-memoisation.md](PLAN/MILESTONES/M990-expression-hash-diamond-memoisation.md) |

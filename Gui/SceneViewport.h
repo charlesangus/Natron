@@ -2367,6 +2367,12 @@ public:
     void setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner);
 
     /**
+     * @brief Called each time startBackgroundFrame() finds nothing holding the render thread, for
+     * tests of a view that has none: there a frame could start. A null function stops the calls.
+     **/
+    void setFrameStartProbeForTests(const std::function<void()>& probe);
+
+    /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn

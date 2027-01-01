@@ -17675,6 +17675,7 @@ struct SceneViewport::Implementation {
     // Waits on the render thread, which a hover pick compares before and after to tell it waited.
     unsigned long long renderThreadCalls = 0;
     std::function<void(std::function<void()>)> hoverPickRunner;
+    std::function<void()> frameStartProbe;
 
     // The thread requests for payload loads are serviced on. It waits under this mutex's condition
     // for the stage to have requests; a request only needs to wake it.
@@ -20497,6 +20498,9 @@ SceneViewport::startBackgroundFrame()
      * blank later.
      */
     const bool renderAhead = _imp->liveDeliveryOwed && _imp->presentPacer.mayRenderAhead();
+    if (_imp->frameStartProbe && !_imp->renderThreadBusy()) {
+        _imp->frameStartProbe();
+    }
     if (_imp->uvMode || !_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
     }
@@ -29742,7 +29746,9 @@ SceneViewport::onHoverPicked(const std::function<void()>& show,
     } else {
         scheduleHover(_imp->hoverThrottle.untilDue(now));
     }
-    // Clicks deferred behind the pick go next, picking what is under them now.
+    // Clicks deferred behind the pick go next, picking what is under them now: a frame started
+    // first would hold them until it ended.
+    serviceDeferredInput();
     onFrameHoldCleared();
 } // SceneViewport::onHoverPicked
 
@@ -29750,6 +29756,12 @@ void
 SceneViewport::setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner)
 {
     _imp->hoverPickRunner = runner;
+}
+
+void
+SceneViewport::setFrameStartProbeForTests(const std::function<void()>& probe)
+{
+    _imp->frameStartProbe = probe;
 }
 
 void

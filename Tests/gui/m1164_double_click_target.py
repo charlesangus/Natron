@@ -45,7 +45,7 @@ MARQUEE_PAD = 6
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtCore import QElapsedTimer, QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
@@ -131,9 +131,16 @@ try:
         QApplication.sendEvent(v, event)
 
     def click(v, pos):
+        """Clicks pos and returns the selection once the click has picked. A click made while the
+        render thread is busy, as with the hover pick the last release started, waits in
+        natronSceneDeferredClicks, and reading the selection before it picks reads the last one."""
         mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
         mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
         QApplication.processEvents()
+        timer = QElapsedTimer()
+        timer.start()
+        while int(v.property("natronSceneDeferredClicks") or 0) and timer.elapsed() < POLL_TIMEOUT_S * 1000:
+            QTest.qWait(5)
         return selection()
 
     def marquee(v, start, end, steps=10):

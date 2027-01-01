@@ -1708,6 +1708,7 @@ protected:
     {
         if (_viewport) {
             _viewport->setHoverPickRunnerForTests(std::function<void(std::function<void()>)>());
+            _viewport->setFrameStartProbeForTests(std::function<void()>());
             _viewport->setGeometryContext(false);
         }
         _jobs.clear();
@@ -1862,6 +1863,28 @@ TEST_F(SceneHoverAsyncTest, AClickDuringAHoverPickWaitsForItThenSelects)
     EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
     EXPECT_TRUE(hoverText().isEmpty()) << "the press dropped the hover result";
     EXPECT_EQ(0u, hoverPickWaits());
+}
+
+TEST_F(SceneHoverAsyncTest, AClickDeferredBehindAHoverPickRunsBeforeAFrameCanStart)
+{
+    _hit = QString::fromUtf8("/Card");
+    hover(QPointF(5., 5.));
+    ASSERT_TRUE(waitForJobs(1));
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, QPointF(5., 5.), Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, QPointF(5., 5.), Qt::LeftButton, Qt::NoButton);
+    ASSERT_TRUE(_viewport->hasDeferredInput());
+
+    std::vector<bool> clickWaiting;
+    _viewport->setFrameStartProbeForTests([this, &clickWaiting]() {
+        clickWaiting.push_back(_viewport->hasDeferredInput());
+    });
+    runJob();
+    waitForDeferredInput();
+    _viewport->setFrameStartProbeForTests(std::function<void()>());
+    EXPECT_FALSE(clickWaiting.empty()) << "the hover pick's return lets a frame start";
+    EXPECT_TRUE(std::find(clickWaiting.begin(), clickWaiting.end(), true) == clickWaiting.end())
+        << "a frame could start while the click still waited, and would have held it until the frame ended";
+    EXPECT_EQ(paths({ "/Card" }), _viewport->getSelection());
 }
 
 TEST_F(SceneHoverAsyncTest, ADoubleClickDuringAHoverPickTargetsThePrim)

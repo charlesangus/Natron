@@ -7975,6 +7975,14 @@ ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
 EffectInstancePtr
 ViewerInstance::ViewerInstancePrivate::currentRefinementInput(int textureIndex) const
 {
+    // Without a compositing operator the B texture renders nothing, though the B input can still name the node A
+    // shows: a status read for it would be one no image of it ever clears.
+    if (textureIndex != 0) {
+        ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+        if (!readCompositingOperator(&compositing) || (compositing == eViewerCompositingOperatorNone)) {
+            return EffectInstancePtr();
+        }
+    }
     int active[2] = { -1, -1 };
     instance->getActiveInputs(active[0], active[1]);
     const int input = active[(textureIndex == 0) ? 0 : 1];

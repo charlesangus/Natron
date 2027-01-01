@@ -1012,7 +1012,8 @@ TEST(BokehKernel, TracedAtCharacterZeroIsTheProceduralKernel)
     LensTrace::KernelLookup lens = idealLens();
     lens.a[0] = -1.4;
     lens.a[1] = 0.3;
-    lens.shift = 0.2;
+    lens.shiftX = 0.2;
+    lens.shiftY = -0.1;
     lens.rim = discRim(0.5, 1.);
     BokehTracedParams traced;
     traced.character = 0.;
@@ -1070,6 +1071,39 @@ TEST(BokehKernel, TracedRimsCutTheSideAwayFromTheFieldBeyondFocus)
     EXPECT_LT(centroidAlong(beyond, dir, dir), -1.);
     EXPECT_GT(centroidAlong(before, dir, dir), 1.);
     EXPECT_NEAR(centroidAlong(beyond, dir, -dir), 0., 0.05);
+}
+
+TEST(BokehKernel, TracedSagittalShiftMovesTheKernelOffTheFieldAxis)
+{
+    LensTrace::KernelLookup lens = idealLens();
+    lens.shiftY = 0.3;
+    BokehTracedParams traced;
+    traced.fieldX = 0.6;
+    traced.fieldY = 0.8;
+
+    // The ideal lens draws a disc centred on the offset: r times the shift, across the field
+    // direction (-0.8, 0.6), signed by the side of focus. The tolerances hold the rounding
+    // tracedQuantised() may move a centroid by.
+    const double r = 12.;
+    const double across = 0.3 * r;
+    const BokehKernel beyond = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    EXPECT_NEAR(kernelSum(beyond), 1., 1e-6);
+    EXPECT_NEAR(centroidAlong(beyond, -0.8, 0.6), across, 0.2);
+    EXPECT_NEAR(centroidAlong(beyond, 0.6, 0.8), 0., 0.2);
+    traced.beyondFocus = false;
+    const BokehKernel before = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+    EXPECT_NEAR(centroidAlong(before, -0.8, 0.6), -across, 0.2);
+    EXPECT_NEAR(centroidAlong(before, 0.6, 0.8), 0., 0.2);
+
+    // A mirrored field position's lookup carries the mirrored sagittal shift: the kernel mirrors.
+    traced.beyondFocus = true;
+    LensTrace::KernelLookup mirrored = idealLens();
+    mirrored.shiftY = -lens.shiftY;
+    traced.fieldY = -0.8;
+    const BokehKernel image = BokehKernel::fromTraced(mirrored, r, r, BokehShapeParams(), traced);
+    EXPECT_NEAR(centroidAlong(image, 1., 0.), centroidAlong(beyond, 1., 0.), 0.2);
+    EXPECT_NEAR(centroidAlong(image, 0., 1.), -centroidAlong(beyond, 0., 1.), 0.2);
+    EXPECT_GT(std::fabs(centroidAlong(image, 0., 1.)), 2.);
 }
 
 TEST(BokehKernel, TracedClipSoftnessFeathersTheRims)
@@ -2302,7 +2336,8 @@ TEST(TracedDenseKernel, IsFromTracedExactOfTheCellsLookup)
     for (double& a : lookup->a) {
         a *= stopScale;
     }
-    lookup->shift *= stopScale;
+    lookup->shiftX *= stopScale;
+    lookup->shiftY *= stopScale;
     BokehShapeParams iris = shape;
     iris.maskChannel = group;
     BokehTracedParams traced;

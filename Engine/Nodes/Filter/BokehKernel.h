@@ -342,11 +342,12 @@ struct BokehTracedParams {
     // direction is used, and on axis the kernel's x is the image's.
     double fieldX = 0.;
     double fieldY = 0.;
-    // Whether the point lies beyond the focal plane (a positive relative defocus), where the stop's
+    // Whether the point lies beyond the focal plane (a positive thin-lens radius), where the stop's
     // image is inverted: the rims then cut the opposite side of the iris.
     bool beyondFocus = true;
     // The thin-lens blur radius at infinity, in pixels on each axis, that a lookup's spot mesh is
-    // scaled by; 0 draws the kernel from the lookup's outline even where it has a mesh.
+    // scaled by; negative for a virtual focus, whose table's meshes are in units of its negative
+    // radius. 0 draws the kernel from the lookup's outline even where it has a mesh.
     double radiusAtInfinityX = 0.;
     double radiusAtInfinityY = 0.;
     // The kernel is cut to offsets |dx| <= maxHaloX and |dy| <= maxHaloY before it is normalised,

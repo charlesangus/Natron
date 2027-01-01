@@ -102,7 +102,10 @@ const uint32_t kOutUseMesh = 10;
 const uint32_t kOutMeshSize = 11;
 const uint32_t kOutUseFootprint = 12;
 const uint32_t kOutUseSlope = 13;
-const uint32_t kOutRingS = 16;
+const uint32_t kOutShiftY = 14;
+const uint32_t kOutCentroidY = 15;
+const uint32_t kOutRimCy = 16;
+const uint32_t kOutRingS = 17;
 const uint32_t kOutRingW = kOutRingS + Natron::LensTrace::TracedKernel::kMaxRings;
 const uint32_t kOutRimR = kOutRingW + Natron::LensTrace::TracedKernel::kMaxRings;
 const uint32_t kOutRimRLow = kOutRimR + Natron::LensTrace::RimOutline::kSamples;
@@ -302,7 +305,8 @@ cpuLookup(const LensTable& table,
     for (double& a : out->a) {
         a *= q.stopScale;
     }
-    out->shift *= q.stopScale;
+    out->shiftX *= q.stopScale;
+    out->shiftY *= q.stopScale;
 
     return out;
 }
@@ -400,7 +404,7 @@ compareLookup(const LensTable& table,
     const double uq = std::fabs(q.u) > 1e-6 ? std::fabs(q.u) : 1e-6;
     const double ua = uScale(table, q.u) * std::max(1., (double)q.stopScale);
     FieldCheck map { "a", 1. };
-    double aMax = std::fabs(c.shift) * uq;
+    double aMax = std::hypot(c.shiftX, c.shiftY) * uq;
     for (int i = 0; i < 4; ++i) {
         aMax = std::max(aMax, std::fabs(c.a[i]) * uq);
     }
@@ -409,13 +413,16 @@ compareLookup(const LensTable& table,
         map.value(c.a[i] * uq, g[kOutA + i] * uq, i, where);
     }
     map.what = "shift";
-    map.value(c.shift * uq, g[kOutShift] * uq, 0, where);
-    FieldCheck centroid { "centroid", std::max(1., std::fabs(c.centroid)) };
-    centroid.value(c.centroid, g[kOutCentroid], 0, where);
+    map.value(c.shiftX * uq, g[kOutShift] * uq, 0, where);
+    map.value(c.shiftY * uq, g[kOutShiftY] * uq, 1, where);
+    FieldCheck centroid { "centroid", std::max(1., std::hypot(c.centroidX, c.centroidY)) };
+    centroid.value(c.centroidX, g[kOutCentroid], 0, where);
+    centroid.value(c.centroidY, g[kOutCentroidY], 1, where);
     FieldCheck energy { "energy", std::max(1., std::fabs(c.energy)) };
     energy.value(c.energy, g[kOutEnergy], 0, where);
-    FieldCheck cx { "rim cx", std::max(1., std::fabs(c.rim.cx)) };
+    FieldCheck cx { "rim centre", std::max(1., std::hypot(c.rim.cx, c.rim.cy)) };
     cx.value(c.rim.cx, g[kOutRimCx], 0, where);
+    cx.value(c.rim.cy, g[kOutRimCy], 1, where);
 
     double ringSum = 0.;
     for (int i = 0; i < c.nRings; ++i) {
@@ -511,10 +518,13 @@ deviceLookup(const float* g)
     for (int i = 0; i < 4; ++i) {
         out->a[i] = g[kOutA + i];
     }
-    out->shift = g[kOutShift];
-    out->centroid = g[kOutCentroid];
+    out->shiftX = g[kOutShift];
+    out->shiftY = g[kOutShiftY];
+    out->centroidX = g[kOutCentroid];
+    out->centroidY = g[kOutCentroidY];
     out->energy = g[kOutEnergy];
     out->rim.cx = g[kOutRimCx];
+    out->rim.cy = g[kOutRimCy];
     out->rim.cuts = g[kOutRimCuts] != 0.f;
     for (int i = 0; i < Natron::LensTrace::RimOutline::kSamples; ++i) {
         out->rim.r[i] = g[kOutRimR + i];

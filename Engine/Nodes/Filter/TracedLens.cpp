@@ -64,7 +64,6 @@ const int kLensQualityDraft = 1;
 const int kVignettingModeAbsolute = 1;
 const int kAnamorphicPlateSqueezed = 1;
 const int kAnamorphicPlateDesqueezed = 2;
-const double kFarthestFocusMm = 1e6;
 
 double
 clampedKnob(double value,
@@ -78,7 +77,7 @@ clampedKnob(double value,
 bool
 knownCoc(double coc)
 {
-    return std::isfinite(coc) && (coc > 0.);
+    return std::isfinite(coc) && (coc != 0.);
 }
 } // anonymous namespace
 
@@ -369,10 +368,10 @@ TracedLensKnobs::planningTable(const EffectInstance* effect,
 }
 
 bool
-TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
-                                        const LensTrace::LensTableParams& table,
-                                        double offsetMm,
-                                        double* focusDistanceMm) const
+TracedLensKnobs::focusReach(const EffectInstance* effect,
+                            const KnobReader& reader,
+                            const LensTrace::LensTableParams& table,
+                            LensTrace::LensFocusReach* reach) const
 {
     Optics::Prescription design;
     std::string error;
@@ -384,38 +383,81 @@ TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
     if (catalogue.glasses().empty()) {
         return false;
     }
-    if (!table.useAspheric) {
-        for (Optics::Surface& s : design.surfaces) {
-            if (s.isAspheric()) {
-                s.type = Optics::SurfaceType::Standard;
-                s.conic = 0.;
-                s.coefficients.clear();
-            }
-        }
-    }
-    std::vector<double> greenIor;
-    {
-        const Optics::TraceSystem media(design, catalogue, table.glassVendor, table.abbeOffset, { table.wavelengthNm[1] });
-        for (size_t i = 0; i < design.surfaces.size(); ++i) {
-            greenIor.push_back(media.ior((int)i, 0));
-        }
-    }
-    Optics::ParaxialFacts facts;
-    if (!Optics::paraxialFacts(design, &facts, &error, greenIor) || !(facts.effectiveFocalLength > 0.)) {
+    if (!LensTrace::LensTable::focusReach(design, catalogue, table, reach, &error)) {
         return false;
     }
-    // Paraxial facts scale with the focal length, so the unit prescription gives the table's.
-    const double scale = table.focalLengthMm / facts.effectiveFocalLength;
-    const double pupilToFrontFocus = (facts.entrancePupilZ - facts.frontFocusZ) * scale;
-    if (offsetMm == 0.) {
-        *focusDistanceMm = std::numeric_limits<double>::infinity();
+    if (std::isnan(table.filmbackOffsetMm) || !(table.filmbackOffsetMm < 0.)) {
+        return true;
+    }
+    LensTrace::LensTableCache& cache = LensTrace::LensTableCache::global();
+    LensTrace::LensSensorLimit limit;
+    if (cache.knownSensorLimit(design, catalogue, table, &limit)) {
+        reach->sensorLimitMm = limit.limitMm;
 
         return true;
     }
-    // Newton's imaging equation: the object sits f^2 / offset in front of the front focal point.
-    *focusDistanceMm = pupilToFrontFocus + table.focalLengthMm * table.focalLengthMm / offsetMm;
+    // The limit is a trace of its own, which a user interface's thread must neither run nor wait on.
+    const bool userInterfaceThread = (QThread::currentThread() == qApp->thread()) && !appPTR->isBackground();
+    if (effect && effect->isRenderingTLS() && !userInterfaceThread) {
+        RenderCancellation cancel(effect);
+        if (cache.sensorLimit(design, catalogue, table, &limit, &error, [&cancel]() { return cancel.check(); })) {
+            reach->sensorLimitMm = limit.limitMm;
+        }
+    }
 
-    return std::isfinite(*focusDistanceMm);
+    return true;
+}
+
+bool
+TracedLensKnobs::knownFocusClamp(const KnobReader& reader,
+                                 const LensTrace::LensTableParams& table,
+                                 LensTrace::LensFocusClamp* clamp) const
+{
+    Optics::Prescription design;
+    std::string error;
+    if (!_lensKnobs.resolve(reader, &design, &error)) {
+        return false;
+    }
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    if (catalogue.glasses().empty()) {
+        return false;
+    }
+    LensTrace::LensTableCache& cache = LensTrace::LensTableCache::global();
+    const std::shared_ptr<const LensTrace::LensTable> traced = cache.peek(design, catalogue, table);
+    if (traced) {
+        *clamp = traced->focusClamp();
+
+        return true;
+    }
+    LensTrace::LensFocusReach reach;
+    if (!LensTrace::LensTable::focusReach(design, catalogue, table, &reach, &error)) {
+        return false;
+    }
+    const LensTrace::LensTableParams focused = LensTrace::focusedParams(table);
+    if (std::isnan(focused.filmbackOffsetMm)) {
+        if ((focused.focusDistanceMm > 0.) && (focused.focusDistanceMm < reach.closestFocusMm)) {
+            return false;
+        }
+    } else {
+        const double offset = focused.filmbackOffsetMm;
+        if (offset > reach.largestOffsetMm) {
+            return false;
+        }
+        LensTrace::LensSensorLimit limit;
+        if (cache.knownSensorLimit(design, catalogue, table, &limit)) {
+            if (offset < limit.limitMm) {
+                return false;
+            }
+        } else if (offset < std::max(0., reach.smallestOffsetMm)) {
+            // Below zero only the traced limit tells; at or above it the build's inside bound is the
+            // paraxial one, moved by no more than the best focus for infinity sits in front of it.
+            return false;
+        }
+    }
+    *clamp = LensTrace::LensFocusClamp();
+
+    return true;
 }
 
 void
@@ -490,8 +532,18 @@ TracedLensKnobs::diagramData(const KnobReader& reader,
         return Optics::LensDiagramData();
     }
     const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+    if (catalogue.glasses().empty()) {
+        return Optics::LensDiagramData();
+    }
+    // The diagram is drawn on the user interface's thread, so it takes the sensor's limit only once a
+    // render has traced it, and until then holds the sensor at the paraxial bound.
+    LensTrace::LensTableParams focused = table;
+    focused.fieldCoverage = coverage;
+    LensTrace::LensSensorLimit limit;
+    const bool known = LensTrace::LensTableCache::global().knownSensorLimit(prescription, catalogue, focused, &limit);
+    focused.sensorLimitMm = known ? limit.limitMm : -std::numeric_limits<double>::infinity();
     LensTrace::LensTable::LensFocus focus;
-    if (catalogue.glasses().empty() || !LensTrace::LensTable::focus(prescription, catalogue, table, &focus, &error)) {
+    if (!LensTrace::LensTable::focus(prescription, catalogue, focused, &focus, &error)) {
         return Optics::LensDiagramData();
     }
     Optics::LensDiagramRequest request;
@@ -556,7 +608,8 @@ TracedLensKnobs::table(const EffectInstance* effect,
 
 void
 TracedLensError::set(const NodePtr& node,
-                     const std::string& message)
+                     const std::string& message,
+                     MessageTypeEnum type)
 {
     if (!node) {
         return;
@@ -566,13 +619,14 @@ TracedLensError::set(const NodePtr& node,
         return;
     }
     QString current;
-    int type = 0;
-    node->getPersistentMessage(&current, &type, false);
+    int currentType = 0;
+    node->getPersistentMessage(&current, &currentType, false);
     if (!message.empty()) {
-        if (current != QString::fromUtf8(message.c_str())) {
-            node->setPersistentMessage(eMessageTypeError, message);
+        if ((current != QString::fromUtf8(message.c_str())) || (currentType != (int)type)) {
+            node->setPersistentMessage(type, message);
         }
         _error = message;
+        _type = type;
 
         return;
     }
@@ -583,10 +637,94 @@ TracedLensError::set(const NodePtr& node,
     _error.clear();
 }
 
+void
+TracedLensError::clearWarning(const NodePtr& node)
+{
+    bool warning = false;
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        warning = !_error.empty() && (_type == eMessageTypeWarning);
+    }
+    if (warning) {
+        set(node, std::string());
+    }
+}
+
+void
+TracedLensError::setWarning(const NodePtr& node,
+                            const std::string& message)
+{
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        if (!_error.empty() && (_type != eMessageTypeWarning)) {
+            return;
+        }
+    }
+    set(node, message, eMessageTypeWarning);
+}
+
 double
 tracedFocusDistanceMm(double focusMm)
 {
-    return (std::isfinite(focusMm) && (focusMm > 0.)) ? std::min(focusMm, kFarthestFocusMm) : kFarthestFocusMm;
+    return (std::isfinite(focusMm) && (focusMm > 0.)) ? std::min(focusMm, LensTrace::kFarthestFocusMm) : LensTrace::kFarthestFocusMm;
+}
+
+namespace {
+
+std::string
+shortNumber(double value)
+{
+    QString text = QString::number(value, 'f', 3);
+    while (text.endsWith(QLatin1Char('0'))) {
+        text.chop(1);
+    }
+    if (text.endsWith(QLatin1Char('.'))) {
+        text.chop(1);
+    }
+
+    return text.toStdString();
+}
+
+} // anon namespace
+
+std::string
+tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
+                   double millimetresPerUnit,
+                   const std::string& unitName)
+{
+    if (!clamp.clamped()) {
+        return std::string();
+    }
+    const std::string offset = shortNumber(clamp.filmbackOffsetMm) + " mm";
+    if (clamp.sensorInside) {
+        return "The Filmback Offset puts the sensor inside the lens; rendering at an offset of " + offset + ".";
+    }
+    const double unit = (millimetresPerUnit > 0.) ? millimetresPerUnit : 1.;
+    const std::string distance = shortNumber(clamp.focusDistanceMm / unit) + (unitName.empty() ? std::string() : " " + unitName);
+    if (!std::isnan(clamp.filmbackOffsetMm)) {
+        return "The lens cannot focus closer than " + distance + "; rendering at an offset of " + offset + ".";
+    }
+
+    return "The lens cannot focus closer than " + distance + "; rendering at " + distance + ".";
+}
+
+double
+tracedReachableOffsetMm(const LensTrace::LensFocusReach& reach,
+                        double offsetMm)
+{
+    if (std::isnan(offsetMm) || (offsetMm == 0.)) {
+        return offsetMm;
+    }
+    const double limit = std::isnan(reach.sensorLimitMm) ? reach.smallestOffsetMm : std::max(reach.smallestOffsetMm, reach.sensorLimitMm);
+
+    return std::min(std::max(offsetMm, limit), reach.largestOffsetMm);
+}
+
+double
+tracedReachableFocusMm(const LensTrace::LensFocusReach& reach,
+                       double focusMm)
+{
+    return ((focusMm > 0.) && (focusMm < reach.closestFocusMm)) ? reach.closestFocusMm : focusMm;
 }
 
 double
@@ -680,6 +818,22 @@ tracedStopScale(const LensTrace::LensTable& table,
     return 1.;
 }
 
+double
+tracedManualSizeScale(const LensTrace::LensTable& table,
+                      const TracedLensSettings& settings,
+                      double u)
+{
+    const double disc = std::fabs(u);
+    if (!std::isfinite(disc) || !(disc > 0.)) {
+        return 1.;
+    }
+    const double ch = std::isfinite(settings.character) ? std::clamp(settings.character, 0., 1.) : 1.;
+    const double lens = tracedStopScale(table, settings) * table.axialReach(u, disc, 1.);
+    const double extent = (1. - ch) * disc + ch * lens;
+
+    return (std::isfinite(extent) && (extent > 0.)) ? disc / extent : 1.;
+}
+
 void
 tracedKernelCaps(const LensTrace::LensTable* table,
                  const TracedLensSettings& settings,
@@ -768,7 +922,8 @@ tracedRequest(const LensTrace::LensTable& table,
     traced.clipSoftness = settings.clipSoftness;
     traced.fieldX = px;
     traced.fieldY = py;
-    traced.beyondFocus = u > 0.;
+    // The thin-lens radius is u times the radius at infinity, which a virtual focus makes negative.
+    traced.beyondFocus = (infX < 0.) ? (u < 0.) : (u > 0.);
     traced.radiusAtInfinityX = stopScale * infX;
     traced.radiusAtInfinityY = stopScale * infY;
     traced.maxHaloX = capX;
@@ -804,7 +959,8 @@ tracedLookup(const LensTrace::LensTable& table,
     for (double& a : lookup->a) {
         a *= key.stopScale;
     }
-    lookup->shift *= key.stopScale;
+    lookup->shiftX *= key.stopScale;
+    lookup->shiftY *= key.stopScale;
 
     return lookup;
 }
@@ -930,7 +1086,7 @@ requestMeshSamplesBound(const LensTrace::LensTable& table,
     const double ch = std::isfinite(traced.character) ? std::clamp(traced.character, 0., 1.) : 1.;
     const double ix = std::isfinite(traced.radiusAtInfinityX) ? traced.radiusAtInfinityX : 0.;
     const double iy = std::isfinite(traced.radiusAtInfinityY) ? traced.radiusAtInfinityY : 0.;
-    if (!(ch > 0.) || !(ix > 0.) || !(iy > 0.) || !std::isfinite(radiusX) || !std::isfinite(radiusY)) {
+    if (!(ch > 0.) || !(ix != 0.) || !(iy != 0.) || !std::isfinite(radiusX) || !std::isfinite(radiusY)) {
         return 0;
     }
     const std::unique_ptr<LensTrace::KernelLookup> lookup = tracedLookup(table, request);
@@ -1322,9 +1478,11 @@ tracedPreviewKernels(const Optics::Prescription& lens,
         traced.clipSoftness = preview.settings.clipSoftness;
         traced.fieldX = field * preview.cornerX / desqueeze;
         traced.fieldY = field * preview.cornerY;
-        traced.beyondFocus = true;
-        traced.radiusAtInfinityX = stopScale * radiusX;
-        traced.radiusAtInfinityY = stopScale * radiusY;
+        // Infinity is on the near side of a virtual focus, whose meshes are in its negative radius.
+        traced.beyondFocus = !(table->thinLensRadiusAtInfinityMm() < 0.);
+        const double side = traced.beyondFocus ? 1. : -1.;
+        traced.radiusAtInfinityX = side * stopScale * radiusX;
+        traced.radiusAtInfinityY = side * stopScale * radiusY;
         traced.maxHaloX = maxHalo;
         traced.maxHaloY = maxHalo;
         traced.flipInternals = preview.settings.flipInternals;
@@ -1344,7 +1502,8 @@ tracedPreviewKernels(const Optics::Prescription& lens,
             for (double& a : lookup->a) {
                 a *= stopScale;
             }
-            lookup->shift *= stopScale;
+            lookup->shiftX *= stopScale;
+            lookup->shiftY *= stopScale;
             rgb[channel] = BokehKernel::fromTraced(*lookup, radiusX, radiusY, preview.iris, traced);
         }
         if (!colour) {

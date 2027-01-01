@@ -62,6 +62,7 @@ namespace {
     constexpr uint32_t kPhaseRim = 2;
     constexpr uint32_t kEntrySymmetric = 1;
     constexpr uint32_t kEntryPupil = 2;
+    constexpr uint32_t kEntryRadial = 4;
 
     // LensTable.cpp's kCoarsePasses.
     constexpr int kCoarsePasses = 8;
@@ -259,7 +260,7 @@ namespace {
         head.firstRow = task.symmetric ? grid / 2 : 0;
         head.rayCount = (grid - head.firstRow) * grid;
         head.grid = grid;
-        head.flags = (task.symmetric ? kEntrySymmetric : 0u) | (task.pupil ? kEntryPupil : 0u);
+        head.flags = (task.symmetric ? kEntrySymmetric : 0u) | (task.pupil ? kEntryPupil : 0u) | (task.radial ? kEntryRadial : 0u);
         head.rings = (uint32_t)job.rings;
         std::copy(base.direction, base.direction + 3, head.direction);
         head.direction[3] = base.perDistance;

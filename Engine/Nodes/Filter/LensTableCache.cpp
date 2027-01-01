@@ -26,12 +26,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <list>
 #include <map>
 #include <mutex>
@@ -109,17 +111,41 @@ namespace LensTrace {
         }
 
         // The lobes' angle and their facing the centre act at lookup only, so one bake serves every
-        // value of them.
+        // value of them; and one focus has one form, so a Filmback Offset of 0 shares the bake at
+        // kFarthestFocusMm.
         LensTableParams
         bakeParams(const LensTableParams& p)
         {
-            LensTableParams baked = p;
+            LensTableParams baked = focusedParams(p);
             baked.terms.lobeAngle = 0.;
             baked.terms.lobesFaceCenter = false;
             baked.phaseSlopes = p.spotMeshes && (p.phaseSlopes || p.terms.phase.active());
             baked.terms.phase = Optics::PupilPhase();
 
             return baked;
+        }
+
+        // The params the sensor's limit is traced at and kept by: everything but the offset asked for
+        // and the pupil terms, whose colour fringes still trace in colour.
+        LensTableParams
+        limitParams(const LensTableParams& p)
+        {
+            LensTableParams q = bakeParams(p);
+            q.colour = q.colour || q.terms.chromatic();
+            q.terms = Optics::PupilTerms();
+            q.phaseSlopes = false;
+            q.frontFootprint = false;
+            q.filmbackOffsetMm = -1.;
+            q.focusDistanceMm = 0.;
+            q.sensorLimitMm = std::numeric_limits<double>::quiet_NaN();
+
+            return q;
+        }
+
+        bool
+        belowZeroOffset(const LensTableParams& p)
+        {
+            return !std::isnan(p.filmbackOffsetMm) && (p.filmbackOffsetMm < 0.);
         }
 
         // Every value of the prescription and the parameters the trace reads, byte for byte, so two
@@ -153,7 +179,10 @@ namespace LensTrace {
             append(&key, lens.fNumber);
             append(&key, p.focalLengthMm);
             append(&key, p.fNumber);
-            append(&key, p.focusDistanceMm);
+            // A filmback offset's build does not read the focus distance.
+            const bool byOffset = !std::isnan(p.filmbackOffsetMm);
+            append(&key, byOffset);
+            append(&key, byOffset ? p.filmbackOffsetMm : p.focusDistanceMm);
             append(&key, p.fieldRadiusMm);
             append(&key, std::max(1., p.fieldCoverage));
             for (double w : p.wavelengthNm) {
@@ -227,6 +256,34 @@ namespace LensTrace {
             bool cancelled = false;
             std::shared_ptr<const LensTable> table;
             std::string error;
+            // table as withSensorHeld() gives it, made on first use.
+            std::shared_ptr<const LensTable> held;
+        };
+
+        // The table a request is served, in the slot's lock: the one built, or for an offset past the
+        // sensor's limit the view marking it held.
+        std::shared_ptr<const LensTable>
+        servedTable(Slot& slot,
+                    bool held)
+        {
+            if (!held || !slot.table) {
+                return slot.table;
+            }
+            if (!slot.held) {
+                slot.held = LensTable::withSensorHeld(slot.table);
+            }
+
+            return slot.held;
+        }
+
+        struct LimitSlot {
+            std::mutex mutex;
+            std::condition_variable done;
+            bool finished = false;
+            bool cancelled = false;
+            bool ok = false;
+            LensSensorLimit limit;
+            std::string error;
         };
 
         struct Entry {
@@ -258,6 +315,7 @@ namespace LensTrace {
         std::map<std::string, Entry> entries;
         std::list<std::string> fileOrder;
         std::map<std::string, LensFile> files;
+        std::map<std::string, std::shared_ptr<LimitSlot>> limits;
         LensGridTracer testTracer;
         std::string testLog;
     };
@@ -285,6 +343,7 @@ namespace LensTrace {
         _s->order.clear();
         _s->files.clear();
         _s->fileOrder.clear();
+        _s->limits.clear();
     }
 
     void
@@ -308,7 +367,28 @@ namespace LensTrace {
                         std::string* error,
                         const std::function<bool()>& cancelled)
     {
-        const LensTableParams p = bakeParams(requested);
+        LensTableParams p = bakeParams(requested);
+        // Every offset past the sensor's limit shares the one bake at the limit.
+        bool held = false;
+        if (belowZeroOffset(p)) {
+            LensSensorLimit limit;
+            if (sensorLimit(lens, catalogue, p, &limit, nullptr, cancelled)) {
+                p.sensorLimitMm = limit.limitMm;
+                if (p.filmbackOffsetMm < limit.limitMm) {
+                    p.filmbackOffsetMm = limit.limitMm;
+                    held = true;
+                }
+            } else if (cancelled && cancelled()) {
+                if (error) {
+                    *error = "cancelled";
+                }
+
+                return nullptr;
+            } else {
+                // The build then holds at the inside bound alone rather than trace the limit again.
+                p.sensorLimitMm = -std::numeric_limits<double>::infinity();
+            }
+        }
         const std::string key = tableKey(lens, catalogue, p);
 
         for (;;) {
@@ -389,19 +469,21 @@ namespace LensTrace {
                         _s->entries.erase(it);
                     }
                 }
+                std::shared_ptr<const LensTable> served;
                 {
                     std::lock_guard<std::mutex> lock(slot->mutex);
                     slot->finished = true;
                     slot->cancelled = wasCancelled;
                     slot->table = table;
                     slot->error = buildError;
+                    served = servedTable(*slot, held);
                 }
                 slot->done.notify_all();
                 if (!table && error) {
                     *error = buildError;
                 }
 
-                return LensTable::withLookupTerms(table, requested.terms);
+                return LensTable::withLookupTerms(served, requested.terms);
             }
 
             std::unique_lock<std::mutex> lock(slot->mutex);
@@ -422,7 +504,7 @@ namespace LensTrace {
                 *error = slot->error;
             }
 
-            return LensTable::withLookupTerms(slot->table, requested.terms);
+            return LensTable::withLookupTerms(servedTable(*slot, held), requested.terms);
         }
     } // LensTableCache::get
 
@@ -431,7 +513,17 @@ namespace LensTrace {
                          const Optics::GlassCatalogue& catalogue,
                          const LensTableParams& p) const
     {
-        const std::string key = tableKey(lens, catalogue, bakeParams(p));
+        LensTableParams baked = bakeParams(p);
+        bool held = false;
+        LensSensorLimit limit;
+        if (belowZeroOffset(baked) && knownSensorLimit(lens, catalogue, baked, &limit)) {
+            baked.sensorLimitMm = limit.limitMm;
+            if (baked.filmbackOffsetMm < limit.limitMm) {
+                baked.filmbackOffsetMm = limit.limitMm;
+                held = true;
+            }
+        }
+        const std::string key = tableKey(lens, catalogue, baked);
         std::shared_ptr<Slot> slot;
         {
             std::lock_guard<std::mutex> lock(_s->mutex);
@@ -443,7 +535,125 @@ namespace LensTrace {
         }
         std::lock_guard<std::mutex> lock(slot->mutex);
 
-        return slot->finished ? LensTable::withLookupTerms(slot->table, p.terms) : nullptr;
+        return slot->finished ? LensTable::withLookupTerms(servedTable(*slot, held), p.terms) : nullptr;
+    }
+
+    bool
+    LensTableCache::sensorLimit(const Optics::Prescription& lens,
+                                const Optics::GlassCatalogue& catalogue,
+                                const LensTableParams& p,
+                                LensSensorLimit* out,
+                                std::string* error,
+                                const std::function<bool()>& cancelled)
+    {
+        const LensTableParams q = limitParams(p);
+        const std::string key = tableKey(lens, catalogue, q);
+        for (;;) {
+            std::shared_ptr<LimitSlot> slot;
+            bool trace = false;
+            {
+                std::lock_guard<std::mutex> lock(_s->mutex);
+                auto it = _s->limits.find(key);
+                if (it != _s->limits.end()) {
+                    slot = it->second;
+                } else {
+                    if (_s->limits.size() >= 4 * _s->capacity) {
+                        _s->limits.clear();
+                    }
+                    slot = std::make_shared<LimitSlot>();
+                    _s->limits.emplace(key, slot);
+                    trace = true;
+                }
+            }
+
+            if (trace) {
+                ++_limitTraces;
+                LensSensorLimit limit;
+                std::string why;
+                bool ok = false;
+                bool threw = false;
+                try {
+                    ok = LensTable::sensorLimit(lens, catalogue, q, &limit, &why, cancelled);
+                } catch (const std::exception& e) {
+                    threw = true;
+                    why = std::string("The lens could not be traced: ") + e.what();
+                } catch (...) {
+                    threw = true;
+                    why = "The lens could not be traced";
+                }
+                const bool wasCancelled = !ok && cancelled && cancelled();
+                if (wasCancelled || threw) {
+                    std::lock_guard<std::mutex> lock(_s->mutex);
+                    auto it = _s->limits.find(key);
+                    if ((it != _s->limits.end()) && (it->second == slot)) {
+                        _s->limits.erase(it);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lock(slot->mutex);
+                    slot->finished = true;
+                    slot->cancelled = wasCancelled;
+                    slot->ok = ok;
+                    slot->limit = limit;
+                    slot->error = why;
+                }
+                slot->done.notify_all();
+                if (ok) {
+                    *out = limit;
+                } else if (error) {
+                    *error = why;
+                }
+
+                return ok;
+            }
+
+            std::unique_lock<std::mutex> lock(slot->mutex);
+            while (!slot->finished) {
+                if (cancelled && cancelled()) {
+                    if (error) {
+                        *error = "cancelled";
+                    }
+
+                    return false;
+                }
+                slot->done.wait_for(lock, kWaitPoll);
+            }
+            if (slot->cancelled) {
+                continue;
+            }
+            if (slot->ok) {
+                *out = slot->limit;
+            } else if (error) {
+                *error = slot->error;
+            }
+
+            return slot->ok;
+        }
+    }
+
+    bool
+    LensTableCache::knownSensorLimit(const Optics::Prescription& lens,
+                                     const Optics::GlassCatalogue& catalogue,
+                                     const LensTableParams& p,
+                                     LensSensorLimit* out) const
+    {
+        const std::string key = tableKey(lens, catalogue, limitParams(p));
+        std::shared_ptr<LimitSlot> slot;
+        {
+            std::lock_guard<std::mutex> lock(_s->mutex);
+            auto it = _s->limits.find(key);
+            if (it == _s->limits.end()) {
+                return false;
+            }
+            slot = it->second;
+        }
+        std::lock_guard<std::mutex> lock(slot->mutex);
+        if (!slot->finished || !slot->ok) {
+            return false;
+        }
+        *out = slot->limit;
+
+        return true;
     }
 
     std::shared_ptr<const LensTable>

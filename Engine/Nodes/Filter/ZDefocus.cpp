@@ -282,9 +282,22 @@ const uint32_t kDepthInfinityBits = 0x7f800000u;
 // A defensive bound on a ZDefocusDepthClasses' steps, past the most slices fixed or Auto Layers place.
 const std::size_t kMaxDepthClassSteps = 4 * (2 * ZDefocus::kMaxAutoSlicesPerSide + 1 + ZDefocus::kCappedSlicesFront + ZDefocus::kCappedSlicesBehind);
 
-// Millimetres per scene unit, in the order of the Scene Unit options.
+// Millimetres per scene unit, in the order of the Scene Unit options, and their symbols.
 const double kSceneUnitMillimetres[] = { 1., 10., 1000., 25.4, 304.8 };
+const char* const kSceneUnitSymbols[] = { "mm", "cm", "m", "in", "ft" };
 const int kSceneUnitMetres = 2;
+
+std::string
+sceneUnitName(double millimetresPerUnit)
+{
+    for (std::size_t i = 0; i < sizeof(kSceneUnitMillimetres) / sizeof(kSceneUnitMillimetres[0]); ++i) {
+        if (kSceneUnitMillimetres[i] == millimetresPerUnit) {
+            return kSceneUnitSymbols[i];
+        }
+    }
+
+    return std::string();
+}
 
 // Where NATRON_ZDEFOCUS_STATS sends a line per gathering render: "1" for stderr, any other value
 // the file it names, appended to; empty when unset, and renders then count nothing. Release
@@ -3534,8 +3547,8 @@ ZDefocus::getParams(double time,
     _bokehKnobs.readTexture(reader, &params.shape);
     params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
-    const bool filmbackOffset = (dof.mode == DepthOfFieldMode::Lens) && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
-    const double offset = reader.value(_filmbackOffset);
+    const double offset = filmbackOffsetMm(reader, dof.mode);
+    const bool filmbackOffset = !std::isnan(offset);
     if (filmbackOffset) {
         dof.useFocusDistanceMm = true;
         dof.focusDistanceMm = thinLensFocusDistanceMm(dof.focalLength, offset);
@@ -3545,19 +3558,28 @@ ZDefocus::getParams(double time,
         _creativeKnobs.apply(reader, &params.traced);
         params.traced.fastKernels = (reader.value(_kernelPrecision) == 1);
         LensTrace::LensTableParams& table = params.traced.table;
-        if (filmbackOffset) {
-            table.focalLengthMm = dof.focalLength;
-            double tracedFocusMm = 0.;
-            if (_tracedLensKnobs.focusDistanceForOffset(reader, table, offset, &tracedFocusMm)) {
-                dof.focusDistanceMm = tracedFocusMm;
+        tracedTableGeometry(dof, diagonal, &table);
+        table.filmbackOffsetMm = offset;
+        const double coverage = params.lens.coverage;
+        table.fieldCoverage = coverage;
+        LensTrace::LensFocusReach reach;
+        const bool reachable = _tracedLensKnobs.focusReach(this, reader, table, &reach);
+        // The depth of field focuses where the table's build does, which holds the focus within
+        // the lens's reach; the table itself is keyed by the focus asked for and reports the hold.
+        if (filmbackOffset && reachable) {
+            dof.focusDistanceMm = reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), dof.focalLength);
+            table.focusDistanceMm = tracedFocusDistanceMm(dof.focusDistanceMm);
+        }
+        if (!filmbackOffset && reachable) {
+            const double reached = tracedReachableFocusMm(reach, table.focusDistanceMm);
+            if (reached != table.focusDistanceMm) {
+                dof.useFocusDistanceMm = true;
+                dof.focusDistanceMm = reached;
             }
         }
-        tracedTableGeometry(dof, diagonal, &table);
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
-        const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
         params.lens.coverage = coverage;
-        table.fieldCoverage = coverage;
         params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
@@ -3619,9 +3641,33 @@ ZDefocus::lensPreview(const KnobReader& reader) const
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
     _tracedLensKnobs.read(reader, &preview->settings, pixelAspect);
     _creativeKnobs.apply(reader, &preview->settings);
-    tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
+    LensTrace::LensTableParams& table = preview->settings.table;
+    if (params.traced.enabled) {
+        // params.dof holds a focus the lens cannot reach at its reach, while the render's table is
+        // keyed by the focus asked for.
+        const LensTrace::LensTableParams& asked = params.traced.table;
+        table.focalLengthMm = asked.focalLengthMm;
+        table.fNumber = asked.fNumber;
+        table.focusDistanceMm = asked.focusDistanceMm;
+        table.fieldRadiusMm = asked.fieldRadiusMm;
+        table.filmbackOffsetMm = asked.filmbackOffsetMm;
+    } else {
+        tracedTableGeometry(params.dof, diagonal, &table);
+        table.filmbackOffsetMm = filmbackOffsetMm(reader, params.dof.mode);
+    }
 
     return preview;
+}
+
+double
+ZDefocus::filmbackOffsetMm(const KnobReader& reader,
+                           DepthOfFieldMode mode) const
+{
+    if ((mode != DepthOfFieldMode::Lens) || (reader.value(_focusMethod) != kFocusMethodFilmbackOffset)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    return reader.value(_filmbackOffset);
 }
 
 void
@@ -3818,11 +3864,12 @@ ZDefocus::slices(const ZDefocusParams& params,
 
     // The capped slices: where Max Size binds, a traced kernel is still drawn at the relative
     // defocus the depth truly has and only its size is cut to the cap. Beyond the table's range
-    // (-4 in front, 1 behind, the point at infinity) the shape no longer changes.
+    // (-4 in front, 1 behind, the point at infinity; 1 to 5, all in front, for a virtual focus) the
+    // shape no longer changes.
     const double cap = dof.maxSize();
     const double cocAtInfinity = dof.uncappedCoc(0.);
-    if (params.traced.enabled && params.gathers() && (cap > 0.) && std::isfinite(cocAtInfinity) && (cocAtInfinity > 0.)) {
-        const double uCap = cap / cocAtInfinity;
+    if (params.traced.enabled && params.gathers() && (cap > 0.) && std::isfinite(cocAtInfinity) && (cocAtInfinity != 0.)) {
+        const double uCap = cap / std::abs(cocAtInfinity);
         const auto cappedSlice = [&](double sign, double u) {
             ZDefocusSlice slice;
             slice.coc = sign * cap;
@@ -3833,14 +3880,24 @@ ZDefocus::slices(const ZDefocusParams& params,
 
             return slice;
         };
-        if ((nFront > 0) && (uCap < kTracedFrontReach)) {
+        if (cocAtInfinity < 0.) {
+            // A virtual focus's u is 1 at infinity, whose circle may already pass the cap.
+            const double uFrom = std::max(1., uCap);
+            if ((nFront > 0) && (uFrom < LensTrace::kVirtualFocusReach)) {
+                std::vector<ZDefocusSlice> front;
+                for (int i = kCappedSlicesFront; i >= 1; --i) {
+                    front.push_back(cappedSlice(-1., uFrom + (LensTrace::kVirtualFocusReach - uFrom) * i / kCappedSlicesFront));
+                }
+                result.insert(result.begin(), front.begin(), front.end());
+            }
+        } else if ((nFront > 0) && (uCap < kTracedFrontReach)) {
             std::vector<ZDefocusSlice> front;
             for (int i = kCappedSlicesFront; i >= 1; --i) {
                 front.push_back(cappedSlice(-1., -(uCap + (kTracedFrontReach - uCap) * i / kCappedSlicesFront)));
             }
             result.insert(result.begin(), front.begin(), front.end());
         }
-        if ((nBack > 0) && (uCap < 1.)) {
+        if ((cocAtInfinity > 0.) && (nBack > 0) && (uCap < 1.)) {
             for (int i = 1; i <= kCappedSlicesBehind; ++i) {
                 result.push_back(cappedSlice(1., uCap + (1. - uCap) * i / kCappedSlicesBehind));
             }
@@ -5461,7 +5518,7 @@ const uint64_t kGpuFftSlabBytes = 256ull << 20;
 // they cover: blocks of cells spread along a row are tried mostly where they add nothing.
 const uint64_t kGpuFftBlendSpread = 8;
 // zdefocus_traced.slang's lookup of one kernel, and the threads it takes.
-const uint32_t kTracedLookupFloats = 16 + 2 * LensTrace::TracedKernel::kMaxRings + 2 * LensTrace::RimOutline::kSamples
+const uint32_t kTracedLookupFloats = 17 + 2 * LensTrace::TracedKernel::kMaxRings + 2 * LensTrace::RimOutline::kSamples
     + 6 * LensTrace::TracedKernel::kMeshMax * LensTrace::TracedKernel::kMeshMax;
 const uint32_t kTracedLookupThreads = 1 + TracedGpu::kMeshMax * TracedGpu::kMeshMax;
 // The spot mesh samples past which the device leaves a kernel to the host.
@@ -8454,7 +8511,28 @@ ZDefocus::isOpIdentity(double time,
                        const RectI& /*roi*/,
                        ViewIdx view)
 {
-    return opPasses(time, view, scale).empty();
+    const bool identity = opPasses(time, view, scale).empty();
+    refreshFocusWarning(time, view);
+
+    return identity;
+}
+
+void
+ZDefocus::refreshFocusWarning(double time,
+                              ViewIdx view)
+{
+    // As Defocus::refreshFocusWarning(): only a render's own frame may post or take back the hold.
+    if (!isRenderingTLS()) {
+        return;
+    }
+    const ZDefocusParams params = getParams(time, view);
+    if (!params.traced.enabled) {
+        return;
+    }
+    LensTrace::LensFocusClamp clamp;
+    if (_tracedLensKnobs.knownFocusClamp(KnobReader(time, view), params.traced.table, &clamp)) {
+        _lensError.setWarning(getNode(), tracedFocusWarning(clamp, params.dof.millimetresPerUnit, sceneUnitName(params.dof.millimetresPerUnit)));
+    }
 }
 
 StatusEnum
@@ -8632,10 +8710,11 @@ ZDefocus::readSideInputs(double time,
 
             return eStatusOK;
         }
-        _lensError.set(getNode(), inputs->table ? std::string() : error);
         if (inputs->table) {
+            _lensError.set(getNode(), tracedFocusWarning(inputs->table->focusClamp(), params->dof.millimetresPerUnit, sceneUnitName(params->dof.millimetresPerUnit)), eMessageTypeWarning);
             inputs->stages = tracedStages(*inputs->table, params->traced);
         } else {
+            _lensError.set(getNode(), error);
             inputs->passThrough = true;
         }
     } else {
@@ -9604,6 +9683,11 @@ ZDefocus::knobChanged(KnobI* k,
 {
     if (TracedLensKnobs::affectsDiagram(k, { kZDefocusParamFStop, kZDefocusParamFocalLength, kZDefocusParamFilmFormat, kZDefocusParamFilmBackWidth, kZDefocusParamFocusMethod, kZDefocusParamFilmbackOffset, kZDefocusParamFocalPlane, kZDefocusParamDepthUnits, kZDefocusParamSceneUnit, kZDefocusParamMode })) {
         _tracedLensKnobs.requestDiagramRefresh(this);
+        // A focus the lens reaches can render as an identity, which never reaches the side inputs
+        // that take the hold's warning back; the next traced render posts it again if it still holds.
+        if (reason != eValueChangedReasonTimeChanged) {
+            _lensError.clearWarning(getNode());
+        }
     }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {

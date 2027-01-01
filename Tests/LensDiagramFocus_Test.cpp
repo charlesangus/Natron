@@ -89,7 +89,7 @@ bestFocusInClosedForm(const Optics::Prescription& focused,
     const double planeZ = focused.layout().back().vertexZ + maxSemi + 1.;
     system.setImagePlaneZ(planeZ);
 
-    const double distance = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
+    const double distance = p.focusDistanceMm;
     const Optics::Vec3 origin { 0., 0., facts.entrancePupilZ - distance };
     const double reach = 1.25 * facts.entrancePupilSemiDiameter;
     const int grid = 24;

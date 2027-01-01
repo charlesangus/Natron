@@ -38,6 +38,8 @@
 #include <utility>
 #include <vector>
 
+#include "Global/Enums.h"
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
@@ -181,16 +183,25 @@ public:
     bool knobChanged(KnobI* k) const;
 
     /**
-     * @brief The distance from the entrance pupil, in millimetres, the selected lens focuses at with
-     * its sensor offsetMm beyond the back focus, scaled to table's focal length and measured at the
-     * green wavelength like the table's own focusing. It is signed: +infinity at offset 0 and
-     * negative where the focus is virtual, past infinity. False when the lens cannot be read or
-     * has no paraxial focus.
+     * @brief How near the selected lens focuses at table's focal length, as a table's build
+     * focuses it. For a negative Filmback Offset in table, reach's sensorLimitMm is the table
+     * cache's traced limit: traced here when effect is rendering off the user interface's thread,
+     * else only when already known. False when the lens cannot be read or has no paraxial focus.
      **/
-    bool focusDistanceForOffset(const KnobReader& reader,
-                                const LensTrace::LensTableParams& table,
-                                double offsetMm,
-                                double* focusDistanceMm) const WARN_UNUSED_RETURN;
+    bool focusReach(const EffectInstance* effect,
+                    const KnobReader& reader,
+                    const LensTrace::LensTableParams& table,
+                    LensTrace::LensFocusReach* reach) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Into *clamp, the focus clamp a traced render at table's focus reports, from what is known
+     * without tracing or waiting: the cached table's own clamp, or else an unclamped one when the
+     * lens's paraxial reach and the cached sensor limit show the focus needs no hold. False when
+     * neither settles it, so that a caller on any thread can refresh the render's warning.
+     **/
+    bool knownFocusClamp(const KnobReader& reader,
+                         const LensTrace::LensTableParams& table,
+                         LensTrace::LensFocusClamp* clamp) const WARN_UNUSED_RETURN;
 
     /**
      * @brief What a lens diagram draws for the selected lens as table's geometry and terms set it,
@@ -240,18 +251,30 @@ private:
 };
 
 /**
- * @brief A node's persistent error for a lens that cannot be traced, which only takes back the
- * error it posted itself.
+ * @brief A node's persistent error for a lens that cannot be traced, or warning for one traced at
+ * another focus than asked, which only takes back the message it posted itself.
  **/
 class TracedLensError {
 public:
-    /// Posts message as node's error, or with an empty one takes back the last one posted.
+    /// Posts message as node's message of type, or with an empty one takes back the last one posted.
     void set(const NodePtr& node,
-             const std::string& message);
+             const std::string& message,
+             MessageTypeEnum type = eMessageTypeError);
+
+    /// Takes back the last message posted only when it was a warning.
+    void clearWarning(const NodePtr& node);
+
+    /**
+     * @brief Posts message as node's warning, or with an empty one takes back the last warning
+     * posted; an error posted last stays, for only the render that finds it can take it back.
+     **/
+    void setWarning(const NodePtr& node,
+                    const std::string& message);
 
 private:
     std::mutex _mutex;
     std::string _error;
+    MessageTypeEnum _type = eMessageTypeError;
 };
 
 /**
@@ -320,6 +343,27 @@ PassList tracedStagesOnlyPasses(const TracedLensSettings& settings,
 double tracedFocusDistanceMm(double focusMm) WARN_UNUSED_RETURN;
 
 /**
+ * @brief The warning for a table built at another focus than its params ask, because the lens
+ * cannot reach theirs, or empty: a focus distance in unitName, of millimetresPerUnit, and a Filmback
+ * Offset in millimetres.
+ **/
+std::string tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
+                               double millimetresPerUnit,
+                               const std::string& unitName) WARN_UNUSED_RETURN;
+
+/**
+ * @brief offsetMm held within reach: the Filmback Offset a table's build focuses at, by the
+ * paraxial focus the node's own depth of field reads. A negative offset is held at reach's
+ * sensorLimitMm when known, else at its paraxial smallestOffsetMm.
+ **/
+double tracedReachableOffsetMm(const LensTrace::LensFocusReach& reach,
+                               double offsetMm) WARN_UNUSED_RETURN;
+
+/// focusMm held within reach, as a table's build holds a focus distance.
+double tracedReachableFocusMm(const LensTrace::LensFocusReach& reach,
+                              double focusMm) WARN_UNUSED_RETURN;
+
+/**
  * @brief The film back's half-diagonal in millimetres, filmBackWidthMm spanning an image of
  * imageWidth x imageHeight square pixels; half the width without an image.
  **/
@@ -336,7 +380,8 @@ double tracedRelativeDefocus(double cocAtInfinity,
 
 /**
  * @brief The thin-lens blur radii at infinity in pixels at context's scale for a bokeh aspectRatio
- * wide, 0 when the circle of confusion at infinity is unknown.
+ * wide, signed as the circle of confusion at infinity (negative for a virtual focus), 0 when it is
+ * unknown.
  **/
 void tracedRadiiAtInfinity(double cocAtInfinity,
                            double aspectRatio,
@@ -377,6 +422,19 @@ void tracedChiefSlope(const LensTrace::LensTable& table,
  **/
 double tracedStopScale(const LensTrace::LensTable& table,
                        const TracedLensSettings& settings) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The factor a traced kernel of relative defocus u is scaled by, thin-lens radius and
+ * radius at infinity alike, so that the whole extent of its on-axis kernel matches the thin-lens
+ * radius it is drawn at: Manual Size sets the extent of the light, aberrations included, not the
+ * defocus disc alone. The extent is the disc at Lens Character 0 and table's axialReach() at 1,
+ * blended by the character between; 1 when it is unknown. It is judged on the axis because the
+ * whole field's reach() may be many times larger towards and past the corners, which would shrink
+ * the centre's kernel below a pixel; the kernels off the axis keep their size beside it.
+ **/
+double tracedManualSizeScale(const LensTrace::LensTable& table,
+                             const TracedLensSettings& settings,
+                             double u) WARN_UNUSED_RETURN;
 
 /**
  * @brief The largest offsets of a traced kernel of relative defocus u, thin-lens radii radiusX and

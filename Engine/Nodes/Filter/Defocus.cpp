@@ -662,7 +662,7 @@ Defocus::initializeKnobs()
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(this, tr("Size"));
     sizeKnob->setName(kDefocusParamSize);
     sizeKnob->setValueRole(eValueRoleSize);
-    sizeKnob->setHintToolTip(tr("Diameter of the bokeh, in pixel units (>=0). Below one pixel the image is left unchanged."));
+    sizeKnob->setHintToolTip(tr("Diameter of the bokeh, in pixel units (>=0). With a traced lens, the diameter of its whole kernel at the frame centre, aberrations included, scaled without changing its shape; kernels towards the corners keep their size beside it. Below one pixel the image is left unchanged."));
     sizeKnob->setSpatial(true);
     sizeKnob->setMinimum(0.);
     sizeKnob->setMaximum(kMaxSize);
@@ -1014,6 +1014,7 @@ Defocus::getParams(double time,
     const bool sizeFromLens = reader.value(_sizeFromLens);
     const bool traced = (params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader);
     if (!sizeFromLens) {
+        params.manualSize = true;
         params.inFront = (reader.value(_focusSide) == kFocusSideInFront);
         params.cocAtInfinity = params.size / clampedKnob(reader.value(_relativeDefocus), 0.01, 100., 1.);
     }
@@ -1039,13 +1040,21 @@ Defocus::getParams(double time,
         return params;
     }
 
+    LensTrace::LensFocusReach reach;
+    bool reachable = false;
+    if (traced) {
+        reachable = readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.lens.coverage, &params.traced, &reach);
+    }
     const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    const double focusDistance = reader.value(_focusDistance);
     if (sizeFromLens) {
-        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize);
-        if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
+        const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+        const double distance = reader.value(_focusDistance);
+        const double focusMetres = (!byOffset && reachable) ? tracedReachableFocusMm(reach, distance * 1000.) / 1000. : distance;
+        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusMetres, imageWidth, kMaxSize);
+        if (byOffset) {
+            const double offset = reader.value(_filmbackOffset);
             lensParams.useFocusDistanceMm = true;
-            lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
+            lensParams.focusDistanceMm = reachable ? reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), focalLength) : thinLensFocusDistanceMm(focalLength, offset);
         }
         lensParams.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
         const DepthOfField dof(lensParams);
@@ -1055,13 +1064,11 @@ Defocus::getParams(double time,
         params.cocAtInfinity = dof.uncappedCoc(0.);
     }
     if (traced) {
-        readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.traced);
         const LensTrace::LensTableParams& table = params.traced.table;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
         params.lens.coverage = coverage;
-        params.traced.table.fieldCoverage = coverage;
         params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour || params.apertureMap;
@@ -1073,40 +1080,49 @@ Defocus::getParams(double time,
     return params;
 }
 
-double
-Defocus::offsetFocusDistanceMm(const KnobReader& reader,
-                               bool traced) const
-{
-    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
-    const double offset = reader.value(_filmbackOffset);
-
-    if (traced) {
-        TracedLensSettings settings;
-        _tracedLensKnobs.read(reader, &settings, 1.);
-        settings.table.focalLengthMm = focalLength;
-        double distance = 0.;
-        if (_tracedLensKnobs.focusDistanceForOffset(reader, settings.table, offset, &distance)) {
-            return distance;
-        }
-    }
-
-    return thinLensFocusDistanceMm(focalLength, offset);
-}
-
-void
+bool
 Defocus::readTracedLens(const KnobReader& reader,
                         double imageWidth,
                         double imageHeight,
                         double pixelAspect,
-                        TracedLensSettings* settings) const
+                        const double* coverage,
+                        TracedLensSettings* settings,
+                        LensTrace::LensFocusReach* reach) const
 {
     _tracedLensKnobs.read(reader, settings, pixelAspect);
     _creativeKnobs.apply(reader, settings);
     LensTrace::LensTableParams& table = settings->table;
-    table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    table.focalLengthMm = focalLength;
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    table.focusDistanceMm = tracedFocusDistanceMm((reader.value(_focusMethod) == kFocusMethodFilmbackOffset) ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
     table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
+    if (coverage) {
+        table.fieldCoverage = *coverage;
+    }
+    const bool byOffset = (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+    const double offset = reader.value(_filmbackOffset);
+    // A manual size keeps a positive radius at infinity, which only a real focus's table agrees with.
+    const bool realFocus = byOffset && !reader.value(_sizeFromLens);
+    if (byOffset && !realFocus) {
+        table.filmbackOffsetMm = offset;
+    }
+    LensTrace::LensFocusReach found;
+    const bool reachable = _tracedLensKnobs.focusReach(this, reader, table, &found);
+    if (!byOffset) {
+        table.focusDistanceMm = tracedFocusDistanceMm(reader.value(_focusDistance) * 1000.);
+    } else if (!reachable) {
+        table.focusDistanceMm = tracedFocusDistanceMm(thinLensFocusDistanceMm(focalLength, offset));
+    } else if (realFocus && (offset > found.largestOffsetMm)) {
+        // Nearer than the lens focuses, so that the build holds it and reports the hold.
+        table.focusDistanceMm = 0.5 * found.closestFocusMm;
+    } else {
+        table.focusDistanceMm = tracedFocusDistanceMm(found.focusDistanceForOffsetMm(tracedReachableOffsetMm(found, offset), focalLength));
+    }
+    if (reach) {
+        *reach = found;
+    }
+
+    return reachable;
 }
 
 std::shared_ptr<const Optics::LensPreviewSettings>
@@ -1133,7 +1149,7 @@ Defocus::lensPreview(const KnobReader& reader) const
         }
     }
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
-    readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &preview->settings);
+    readTracedLens(reader, imageWidth, imageHeight, pixelAspect, nullptr, &preview->settings);
 
     return preview;
 }
@@ -1156,7 +1172,7 @@ Defocus::halo(const DefocusParams& params,
     double rx = 0.;
     double ry = 0.;
     radii(params, context, params.lens.maxScale(), &rx, &ry);
-    if (BokehKernel::isIdentityRadius(rx, ry)) {
+    if (sharp(params, context, params.lens.maxScale())) {
         return;
     }
     if (!params.traced.enabled) {
@@ -1167,7 +1183,7 @@ Defocus::halo(const DefocusParams& params,
     }
     double infX = 0.;
     double infY = 0.;
-    tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+    radiiAtInfinity(params, context, &infX, &infY);
     tracedKernelCaps(table, params.traced, tracedDefocus(params), rx, ry, infX, infY, kMaxRadius, haloX, haloY);
 }
 
@@ -1180,6 +1196,27 @@ Defocus::radii(const DefocusParams& params,
     radii(params, context, 1., radiusX, radiusY);
 }
 
+namespace {
+
+void
+radiiAtScale(const DefocusParams& params,
+             const PassContext& context,
+             double scale,
+             double tracedScale,
+             double* radiusX,
+             double* radiusY)
+{
+    const OfxPointD rs = context.scale.toOfxPointD();
+    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
+    // Each channel's size clamps on its own.
+    const double size = ((scale == 1.) ? params.size : std::min(kMaxSize, params.size * scale)) * tracedScale;
+
+    *radiusX = std::min(kMaxRadius, rs.x * size * params.aspectRatio / 2. / par);
+    *radiusY = std::min(kMaxRadius, rs.y * size / 2.);
+}
+
+} // anon namespace
+
 void
 Defocus::radii(const DefocusParams& params,
                const PassContext& context,
@@ -1187,13 +1224,38 @@ Defocus::radii(const DefocusParams& params,
                double* radiusX,
                double* radiusY)
 {
-    const OfxPointD rs = context.scale.toOfxPointD();
-    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
-    // Each channel's size clamps on its own.
-    const double size = (scale == 1.) ? params.size : std::min(kMaxSize, params.size * scale);
+    radiiAtScale(params, context, scale, params.tracedScale, radiusX, radiusY);
+}
 
-    *radiusX = std::min(kMaxRadius, rs.x * size * params.aspectRatio / 2. / par);
-    *radiusY = std::min(kMaxRadius, rs.y * size / 2.);
+bool
+Defocus::sharp(const DefocusParams& params,
+               const PassContext& context,
+               double scale)
+{
+    // A manual size's kernel may draw its disc under a pixel and its aberrations over many.
+    double rx = 0.;
+    double ry = 0.;
+    radiiAtScale(params, context, scale, 1., &rx, &ry);
+
+    return BokehKernel::isIdentityRadius(rx, ry);
+}
+
+void
+Defocus::radiiAtInfinity(const DefocusParams& params,
+                         const PassContext& context,
+                         double* radiusX,
+                         double* radiusY)
+{
+    tracedRadiiAtInfinity(params.cocAtInfinity * params.tracedScale, params.aspectRatio, context, radiusX, radiusY);
+}
+
+void
+Defocus::scaleToManualSize(DefocusParams* params,
+                           const LensTrace::LensTable* table)
+{
+    if (params->manualSize && params->traced.enabled && table) {
+        params->tracedScale = tracedManualSizeScale(*table, params->traced, tracedDefocus(*params));
+    }
 }
 
 PassList
@@ -1208,10 +1270,7 @@ Defocus::passes(const DefocusParams& params,
     // One gather of the source, whose reads past the scratch repeat its edge rows and columns.
     list.stretchReachX = 0;
     list.stretchReachY = 0;
-    double rx = 0.;
-    double ry = 0.;
-    radii(params, context, params.lens.maxScale(), &rx, &ry);
-    if (BokehKernel::isIdentityRadius(rx, ry)) {
+    if (sharp(params, context, params.lens.maxScale())) {
         return list;
     }
     int haloX = 0;
@@ -1267,10 +1326,7 @@ Defocus::lensPasses(const DefocusParams& params,
     // One gather of the source, whose reads past the scratch repeat its edge rows and columns.
     list.stretchReachX = 0;
     list.stretchReachY = 0;
-    double rx = 0.;
-    double ry = 0.;
-    radii(params, context, params.lens.maxScale(), &rx, &ry);
-    if (BokehKernel::isIdentityRadius(rx, ry)) {
+    if (sharp(params, context, params.lens.maxScale())) {
         return list;
     }
     int haloX = 0;
@@ -1421,7 +1477,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     int capY = 0;
     if (traced) {
         u = tracedDefocus(params);
-        tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        radiiAtInfinity(params, context, &infX, &infY);
         halo(params, context, table.get(), &capX, &capY);
         if ((capX > kGpuMaxHalo) || (capY > kGpuMaxHalo)) {
             return eStatusFailed;
@@ -1588,7 +1644,7 @@ Defocus::opPasses(double time,
                   ViewIdx view,
                   const RenderScale& scale) const
 {
-    const DefocusParams params = getParams(time, view);
+    DefocusParams params = getParams(time, view);
     if ((params.shape.shape == BokehShape::Image) && !getInput(kDefocusInputKernel)) {
         return PassList();
     }
@@ -1596,6 +1652,7 @@ Defocus::opPasses(double time,
     std::shared_ptr<const LensTrace::LensTable> table;
     if (params.traced.enabled) {
         table = _tracedLensKnobs.planningTable(this, time, view, params.traced.table);
+        scaleToManualSize(&params, table.get());
     }
     PassList list = passes(params, context, std::shared_ptr<const BokehKernel>(), RectI(), table.get());
     const bool defocuses = !list.empty();
@@ -1637,6 +1694,7 @@ Defocus::opPasses(double time,
                 if ((read.traced.enabled && !table) || ((read.shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
                     return eStatusFailed;
                 }
+                scaleToManualSize(&read, table.get());
                 const std::shared_ptr<const LensTrace::LensStages>& stages = inputs->stages;
                 PassGpuRecorder defocus;
                 if (defocuses) {
@@ -1744,7 +1802,29 @@ Defocus::isOpIdentity(double time,
                       const RectI& /*roi*/,
                       ViewIdx view)
 {
-    return opPasses(time, view, scale).empty();
+    const bool identity = opPasses(time, view, scale).empty();
+    refreshFocusWarning(time, view);
+
+    return identity;
+}
+
+void
+Defocus::refreshFocusWarning(double time,
+                             ViewIdx view)
+{
+    // Outside a render the question comes from the user interface's refreshes at the timeline's
+    // frame, which need not be the frame last rendered, and would post that frame's hold over it.
+    if (!isRenderingTLS()) {
+        return;
+    }
+    const DefocusParams params = getParams(time, view);
+    if (!params.traced.enabled) {
+        return;
+    }
+    LensTrace::LensFocusClamp clamp;
+    if (_tracedLensKnobs.knownFocusClamp(KnobReader(time, view), params.traced.table, &clamp)) {
+        _lensError.setWarning(getNode(), tracedFocusWarning(clamp, 1000., "m"));
+    }
 }
 
 std::shared_ptr<const BokehKernel>
@@ -1919,12 +1999,13 @@ Defocus::readSideInputs(double time,
 
             return eStatusOK;
         }
-        _lensError.set(getNode(), inputs->table ? std::string() : error);
         if (!inputs->table) {
+            _lensError.set(getNode(), error);
             inputs->passThrough = true;
 
             return eStatusOK;
         }
+        _lensError.set(getNode(), tracedFocusWarning(inputs->table->focusClamp(), 1000., "m"), eMessageTypeWarning);
         inputs->stages = tracedStages(*inputs->table, params->traced);
     } else {
         _lensError.set(getNode(), std::string());
@@ -2015,6 +2096,7 @@ Defocus::renderOp(const RenderActionArgs& args,
         return runPassesCpu(*this, plan, args, PassList());
     }
     const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
+    scaleToManualSize(&params, table.get());
     // The traced lens's image stages resample what the defocus computes over the window and their reach.
     const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
     const std::shared_ptr<const LensTrace::LensStages> stages = inputs->stages;
@@ -2059,7 +2141,7 @@ Defocus::renderOp(const RenderActionArgs& args,
         const double u = tracedDefocus(params);
         double infX = 0.;
         double infY = 0.;
-        tracedRadiiAtInfinity(params.cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        radiiAtInfinity(params, context, &infX, &infY);
         int capX = 0;
         int capY = 0;
         halo(params, context, table.get(), &capX, &capY);
@@ -2161,6 +2243,11 @@ Defocus::knobChanged(KnobI* k,
 {
     if (TracedLensKnobs::affectsDiagram(k, { kDefocusParamFStop, kDefocusParamFocalLength, kDefocusParamFilmFormat, kDefocusParamFilmBackWidth, kDefocusParamFocusMethod, kDefocusParamFilmbackOffset, kDefocusParamFocusDistance, kDefocusParamSizeFromLens })) {
         _tracedLensKnobs.requestDiagramRefresh(this);
+        // A focus the lens reaches can render as an identity, which never reaches the side inputs
+        // that take the hold's warning back; the next traced render posts it again if it still holds.
+        if (reason != eValueChangedReasonTimeChanged) {
+            _lensError.clearWarning(getNode());
+        }
     }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {

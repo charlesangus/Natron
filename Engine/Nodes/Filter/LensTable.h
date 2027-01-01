@@ -49,6 +49,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -68,9 +69,11 @@ namespace Optics {
 namespace LensTrace {
 
     // The part of the stop that the rays through every rim but the stop's own reach, as a polar
-    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, +-r sin t), 0 <= t <= pi,
-    // passes every rim for r below radius(t, lower), lower selecting the side of the x axis. The two
-    // sides are equal for a mirror symmetric bundle and differ for an off-axis anamorphic one. Traced out to
+    // outline about a centre (cx, cy): the ray through stop point (cx + r cos t, cy +- r sin t),
+    // 0 <= t <= pi, passes every rim for r below radius(t, lower), lower selecting the side of the
+    // centre's horizontal. The two sides are equal for a mirror symmetric bundle and differ for an
+    // off-axis anamorphic one. A traced outline's centre lies on the x axis; a lookup turned off its
+    // entries' frames moves it off. Traced out to
     // kReach stop radii from the stop's centre, so the cut reaches past the stop's edge for clip
     // feathering and blends smoothly where a rim comes into the stop; past it, the circle of that
     // radius. A default outline cuts nothing.
@@ -79,6 +82,7 @@ namespace LensTrace {
         static constexpr double kReach = 1.5;
 
         double cx = 0.;
+        double cy = 0.;
         // False when no rim reaches within kReach; r then holds that circle.
         bool cuts = false;
         // radius(pi i / (kSamples - 1)).
@@ -103,16 +107,23 @@ namespace LensTrace {
             return s[i] + (f - i) * (s[i + 1] - s[i]);
         }
 
-        void mirror() { std::swap_ranges(r, r + kSamples, rLow); }
+        void mirror()
+        {
+            std::swap_ranges(r, r + kSamples, rLow);
+            cy = -cy;
+        }
+
+        // radius() over the whole turn, t in [-pi, pi]: negative t reads the lower side.
+        double around(double t) const { return t < 0. ? radius(-t, true) : radius(t); }
 
         // radius() less the distance from the centre, along the stop point's own direction: positive
         // inside, in stop radii.
         double edge(double x,
                     double y) const
         {
-            const double dx = x - cx, dy = std::fabs(y);
+            const double dx = x - cx, dy = std::fabs(y - cy);
 
-            return radius(std::atan2(dy, dx), y < 0.) - std::sqrt(dx * dx + dy * dy);
+            return radius(std::atan2(dy, dx), y < cy) - std::sqrt(dx * dx + dy * dy);
         }
 
         // The smallest radius: every point nearer the centre is inside.
@@ -147,10 +158,12 @@ namespace LensTrace {
         // The map (x', y') = a (x, y) from stop coordinates, relative to the thin-lens signed blur
         // radius, so a caller multiplies by the radius it computed from depth.
         double a[4] = { 1., 0., 0., 1. };
-        // Centre offset along the tangential axis, relative like a.
-        double shift = 0.;
-        // Centre of the clipped, profiled outline, in stop coordinates along x.
-        double centroid = 0.;
+        // Centre offset, tangential (x) and sagittal (y), relative like a.
+        double shiftX = 0.;
+        double shiftY = 0.;
+        // Centre of the clipped, profiled outline, in stop coordinates.
+        double centroidX = 0.;
+        double centroidY = 0.;
         // What the other rims cut out of the stop.
         RimOutline rim;
         // Light passed, relative to the unvignetted stop.
@@ -238,7 +251,8 @@ namespace LensTrace {
         };
         std::vector<Ray> rays;
 
-        // From (0, 0, objectZ) through a square of half side halfWidth in the plane at pupilZ.
+        // From (0, 0, objectZ) through a square of half side halfWidth in the plane at pupilZ; an
+        // objectZ of -infinity sends that square's rays parallel to the axis.
         AxialSpot(const Optics::TraceSystem& system,
                   int wavelength,
                   double objectZ,
@@ -253,8 +267,10 @@ namespace LensTrace {
     // use. ringScale and ringWeight point into ringS and ringW.
     struct KernelLookup {
         double a[4];
-        double shift;
-        double centroid;
+        double shiftX;
+        double shiftY;
+        double centroidX;
+        double centroidY;
         double energy;
         RimOutline rim;
         int nRings;
@@ -291,12 +307,23 @@ namespace LensTrace {
         High,
     };
 
+    // The farthest focus distance a table is built at, in mm: a focus at infinity would make the
+    // thin-lens radius at infinity, which every kernel is relative to, 0.
+    constexpr double kFarthestFocusMm = 1e6;
+    // The largest relative defocus a virtual focus's table bakes, nearest the camera: its u axis runs
+    // from just past 1, at infinity, to this.
+    constexpr double kVirtualFocusReach = 5.;
+
     struct LensTableParams {
         // The prescription is scaled to this focal length.
         double focalLengthMm = 50.;
         double fNumber = 2.8;
-        // From the entrance pupil.
+        // From the entrance pupil. Not read when filmbackOffsetMm is set.
         double focusDistanceMm = 5000.;
+        // Focuses by the sensor instead: its travel in mm past the best focus for infinity. Negative
+        // racks past infinity, to a virtual focus that no depth is sharp at. 0 is the table focused
+        // at kFarthestFocusMm, as focusedParams() gives; NaN focuses at focusDistanceMm.
+        double filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
         // Optical centre to the frame corner on the sensor.
         double fieldRadiusMm = 21.6;
         // The table bakes field radii up to max(1, fieldCoverage), 1 being the frame corner.
@@ -335,6 +362,72 @@ namespace LensTrace {
         int meshPasses = 40;
         // For tests: bakes only every so many of the defocuses, for a table too slow to compare whole.
         int defocusStride = 1;
+        // The sensor's limit (see LensSensorLimit) for these params, when already known, so that a
+        // build does not trace it again: every Filmback Offset below it builds at it. NaN traces it
+        // when the offset needs it, and minus infinity holds the sensor at the inside bound alone.
+        // Not part of a table's key, since it follows from the rest.
+        double sensorLimitMm = std::numeric_limits<double>::quiet_NaN();
+    };
+
+    // p with its focus in the one form a build and a cache key read: a Filmback Offset of 0 is the
+    // focus distance kFarthestFocusMm, and a non-finite one is unset.
+    LensTableParams focusedParams(const LensTableParams& p);
+
+    // How near a lens, scaled to a table's focal length, focuses: paraxial, at the green wavelength
+    // like a build's focus. Distances are in mm from the entrance pupil, offsets are the sensor's
+    // travel past the paraxial focus for infinity.
+    struct LensFocusReach {
+        double pupilToFrontFocusMm = 0.;
+        // Unit magnification: Newton's equation puts the object a focal length in front of the front
+        // focal point and the sensor a focal length behind the infinity focus. Never nearer than
+        // twice the focal length, the thin lens's own unit magnification, since the kernels are
+        // looked up by the thin lens's relative defocus.
+        double closestFocusMm = 0.;
+        // The Filmback Offset that focuses at closestFocusMm.
+        double largestOffsetMm = 0.;
+        // The Filmback Offset that puts the sensor where it just clears the last surface, rim
+        // included.
+        double smallestOffsetMm = 0.;
+        // z of the paraxial focus for infinity and of the nearest valid sensor plane, from the first
+        // vertex.
+        double backFocusZ = 0.;
+        double clearZ = 0.;
+        // The traced limit a Filmback Offset is held at (LensSensorLimit::limitMm), when known; NaN
+        // otherwise, where smallestOffsetMm stands in. LensTable::focusReach() leaves it NaN.
+        double sensorLimitMm = std::numeric_limits<double>::quiet_NaN();
+
+        // The focus distance Newton's equation gives for offsetMm: +infinity at 0, negative past
+        // infinity.
+        double focusDistanceForOffsetMm(double offsetMm,
+                                        double focalLengthMm) const;
+    };
+
+    // What a build moved its focus to, to bring it within the lens's reach.
+    struct LensFocusClamp {
+        // The focus was nearer than the lens focuses: by distance, or by a Filmback Offset too large.
+        bool nearFocus = false;
+        // The Filmback Offset put the sensor inside the lens.
+        bool sensorInside = false;
+        // The focus the table is built at, in mm from the entrance pupil: the closest focus when
+        // nearFocus, and by a Filmback Offset the one the reached offset gives.
+        double focusDistanceMm = std::numeric_limits<double>::quiet_NaN();
+        // The Filmback Offset the table is built at, when it focuses by one.
+        double filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
+
+        bool clamped() const { return nearFocus || sensorInside; }
+    };
+
+    // How near the lens a Filmback Offset can bring the sensor: every offset below limitMm builds at
+    // limitMm, as sensorInside, so the focus a build reaches never jumps as the offset moves.
+    struct LensSensorLimit {
+        // Offsets below this put the sensor inside the lens, rim included, measured from the best
+        // focus for infinity.
+        double insideBelowMm = std::numeric_limits<double>::quiet_NaN();
+        // The traced limit, at or above insideBelowMm: the offset nearest the lens at which the first
+        // and last defocus rows trace, on the axis and at the corner of the coverage.
+        double limitMm = std::numeric_limits<double>::quiet_NaN();
+        // Entries traced to find limitMm.
+        int traces = 0;
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
@@ -385,6 +478,9 @@ namespace LensTrace {
             // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
             // lens off its axes): every row of the grids is traced.
             bool symmetric = true;
+            // A radial table's task: its kernels keep the spot's shift along the field direction only,
+            // so the sagittal part is left out of the mesh agreement too.
+            bool radial = false;
             // Whether the build found a chief ray, and where it starts (objectX, objectY), crosses the
             // front vertex plane and lands on the sensor. The tracer takes it as it is, and does not
             // search again for one that was not found.
@@ -603,7 +699,9 @@ namespace LensTrace {
         constexpr uint32_t kEntMesh = 9;
         constexpr uint32_t kEntFootprint = 10;
         constexpr uint32_t kEntSlope = 11;
-        constexpr uint32_t kEntDensity = 12;
+        constexpr uint32_t kEntShiftY = 12;
+        constexpr uint32_t kEntCentroidY = 13;
+        constexpr uint32_t kEntDensity = 14;
         constexpr uint32_t kEntRimR = kEntDensity + TracedKernel::kMaxRings;
         constexpr uint32_t kEntRimRLow = kEntRimR + RimOutline::kSamples;
         constexpr uint32_t kEntryWords = kEntRimRLow + RimOutline::kSamples;
@@ -636,6 +734,7 @@ namespace LensTrace {
         struct LensFocus {
             Optics::Prescription lens;
             double sensorZ = 0.;
+            LensFocusClamp clamp;
         };
         // False with *error set when build() would fail before its sensor plane.
         static bool focus(const Optics::Prescription& lens,
@@ -643,6 +742,31 @@ namespace LensTrace {
                           const LensTableParams& p,
                           LensFocus* out,
                           std::string* error);
+
+        // How near lens focuses at p's focal length, wavelengths, glass and aspheres, as build()
+        // focuses it; false with *error set when it has no paraxial focus.
+        static bool focusReach(const Optics::Prescription& lens,
+                               const Optics::GlassCatalogue& catalogue,
+                               const LensTableParams& p,
+                               LensFocusReach* out,
+                               std::string* error);
+
+        // The sensor's limit for p, whatever its Filmback Offset and sensorLimitMm, always
+        // traced; false with *error set when build() would fail before its sensor plane, or when
+        // cancelled() stops the trace.
+        static bool sensorLimit(const Optics::Prescription& lens,
+                                const Optics::GlassCatalogue& catalogue,
+                                const LensTableParams& p,
+                                LensSensorLimit* out,
+                                std::string* error,
+                                const std::function<bool()>& cancelled = {});
+
+        // Whether the entries the sensor's limit probes trace at p's negative Filmback Offset, taken
+        // as it is, less the probes that fail next to infinity's focus. For tests.
+        static bool holdProbesTraceForTests(const Optics::Prescription& lens,
+                                            const Optics::GlassCatalogue& catalogue,
+                                            const LensTableParams& p,
+                                            std::string* error);
 
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
@@ -683,6 +807,9 @@ namespace LensTrace {
         // when they match, else a table sharing its kernels, serial and lobe tables, whose params()
         // hold the given terms. The serial does not tell such views apart. Null for a null baked.
         static std::shared_ptr<const LensTable> withLookupTerms(const std::shared_ptr<const LensTable>& baked, const Optics::PupilTerms& terms);
+        // A table built at the sensor's limit, as asked for by an offset below it: the same kernels,
+        // its focusClamp() marking the sensor held.
+        static std::shared_ptr<const LensTable> withSensorHeld(const std::shared_ptr<const LensTable>& atLimit);
 
         // For tests: one table with every term traced into it, the lobes at lobeAngle in each field
         // direction's own frame as the radial lookups leave them. No lobe tables. The phase image is
@@ -730,6 +857,11 @@ namespace LensTrace {
         double reach(double u,
                      double radius,
                      double radiusAtInfinity) const;
+        // As reach(), of a lookup() at the field's centre alone: the on-axis kernel, which the
+        // entries towards and past the frame's corners may outreach many times over.
+        double axialReach(double u,
+                          double radius,
+                          double radiusAtInfinity) const;
         // Unique to this table among all built in the process, unlike its address.
         uint64_t serial() const { return _serial; }
 
@@ -770,13 +902,19 @@ namespace LensTrace {
         double backFocusMm() const { return _bfd; }
         // The best-focus image plane, z from the first vertex of the scaled lens in mm.
         double sensorZ() const { return _sensorZ; }
+        // Set when params()' focus is out of the lens's reach and the table is built at the
+        // nearest focus it reaches instead.
+        const LensFocusClamp& focusClamp() const { return _focusClamp; }
         // The thin-lens blur radius on the sensor of a point at infinity, from params()' f-number.
+        // Signed as u: negative for a virtual focus, where infinity is on the near side of it.
         double thinLensRadiusAtInfinityMm() const { return _rInfMm; }
         bool chromatic() const { return _chromatic; }
         // Annuli in every kernel's density profile: TracedKernel::kRings, more when zonal ripple's
         // rings are finer than that many can hold.
         int profileRings() const { return _rings; }
         const LensTableParams& params() const { return _p; }
+        // u = r / thinLensRadiusAtInfinityMm(), r the signed thin-lens radius: (-inf, 1) for a real
+        // focus, past 1 for a virtual one.
         const std::vector<double>& uAxis() const { return _u; }
         const std::vector<double>& rhoAxis() const { return _rho; }
         // Entries that could not be traced; they hold the outermost traced field position, or a
@@ -853,6 +991,7 @@ namespace LensTrace {
 
         LensTableParams _p;
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _sensorZ = 0., _rInfMm = 0.;
+        LensFocusClamp _focusClamp;
         bool _chromatic = false;
         int _rings = TracedKernel::kRings;
         int _failChief = 0, _failSample = 0, _failFit = 0;
@@ -867,6 +1006,9 @@ namespace LensTrace {
         // Per u row, the most any entry of the row reaches, as absMax() is of all of them, and the
         // most its map and shift alone do. _plainRowReach is _rowReach before the phase image.
         std::vector<double> _rowReach, _rowMapReach, _plainRowReach;
+        // As the above, of the entries at the field's centre alone.
+        double _axialAbsMax = 0., _axialRelEnd = 0., _plainAxialAbsMax = 0., _plainAxialRelEnd = 0.;
+        std::vector<double> _rowAxialReach, _rowAxialMapReach, _plainRowAxialReach;
         uint64_t _serial = 0;
         size_t _meshBytes = 0;
         int _meshEntries = 0;

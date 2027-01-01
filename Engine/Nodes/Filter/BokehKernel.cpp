@@ -808,7 +808,7 @@ struct TracedShape {
         const double x = rimCh * rimO * (rimC * qx + rimS * qy);
         const double y = rimCh * rimO * (-rimS * qx + rimC * qy);
         if (dist) {
-            *dist = std::hypot(x - rim->cx, y) / rimCh;
+            *dist = std::hypot(x - rim->cx, y - rim->cy) / rimCh;
         }
 
         return rim->edge(x, y) / rimCh;
@@ -2031,7 +2031,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
         s = traced.fieldY / field;
     }
     const double o = traced.beyondFocus ? -1. : 1.;
-    bool rimFinite = std::isfinite(lens.rim.cx);
+    bool rimFinite = std::isfinite(lens.rim.cx) && std::isfinite(lens.rim.cy);
     for (int i = 0; i < LensTrace::RimOutline::kSamples; ++i) {
         rimFinite = rimFinite && std::isfinite(lens.rim.r[i]) && std::isfinite(lens.rim.rLow[i]);
     }
@@ -2043,7 +2043,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
     };
     const double infX = finiteOr(traced.radiusAtInfinityX, 0.);
     const double infY = finiteOr(traced.radiusAtInfinityY, 0.);
-    if (lens.useMesh && (infX > 0.) && (infY > 0.)) {
+    if (lens.useMesh && (infX != 0.) && (infY != 0.)) {
         const int n = std::clamp(lens.meshSize, 2, LensTrace::TracedKernel::kMeshMax);
         const double step = 2. / (n - 1);
         std::vector<double> vx((std::size_t)n * n), vy((std::size_t)n * n);
@@ -2204,9 +2204,12 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
     k.inv[1] = -p[1] / det;
     k.inv[2] = -p[2] / det;
     k.inv[3] = p[0] / det;
-    const double shift = (traced.beyondFocus ? 1. : -1.) * ch * finiteOr(lens.shift, 0.);
-    k.offX = rx * shift * c;
-    k.offY = ry * shift * s;
+    // The shift is in the field direction's frame: turned by (c, s) like the map, then scaled per axis.
+    const double sign = (traced.beyondFocus ? 1. : -1.) * ch;
+    const double shiftX = sign * finiteOr(lens.shiftX, 0.);
+    const double shiftY = sign * finiteOr(lens.shiftY, 0.);
+    k.offX = rx * shiftX * c - rx * shiftY * s;
+    k.offY = ry * shiftX * s + ry * shiftY * c;
     k.character = ch;
     addClips(&k);
     if ((lens.nRings > 0) && lens.ringScale && lens.ringWeight) {

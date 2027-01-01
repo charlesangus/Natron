@@ -41,6 +41,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
@@ -51,9 +52,13 @@
 using namespace Natron::Optics;
 using Natron::LensTrace::AxialSpot;
 using Natron::LensTrace::KernelLookup;
+using Natron::LensTrace::LensFocusClamp;
+using Natron::LensTrace::LensFocusReach;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
+using Natron::LensTrace::LensSensorLimit;
 using Natron::LensTrace::LensTable;
+using Natron::LensTrace::LensTableCache;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
 using Natron::LensTrace::RimOutline;
@@ -183,8 +188,10 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
             for (int i = 0; i < 4; ++i) {
                 EXPECT_NEAR(a.a[i], b.a[i], 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ") a[" << i << "]";
             }
-            EXPECT_NEAR(a.shift, b.shift, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
-            EXPECT_NEAR(a.centroid, b.centroid, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.shiftX, b.shiftX, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.shiftY, b.shiftY, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.centroidX, b.centroidX, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
+            EXPECT_NEAR(a.centroidY, b.centroidY, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             EXPECT_NEAR(a.energy, b.energy, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             for (int r = 0; r < TracedKernel::kRings; ++r) {
                 EXPECT_NEAR(a.density[r], b.density[r], 0.01) << "u " << u << " at (" << n.x << ", " << n.y << ") ring " << r;
@@ -241,7 +248,7 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
                 EXPECT_EQ(x.dark, y.dark) << "table " << i << " u " << u << " rho " << rho;
                 EXPECT_EQ(x.energy, y.energy) << "table " << i << " u " << u << " rho " << rho;
                 // Chief rays followed through defocus stop within 1e-6 mm of the ones walked to from the axis.
-                EXPECT_NEAR(x.shift, y.shift, 1e-6) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_NEAR(x.shiftX, y.shiftX, 1e-6) << "table " << i << " u " << u << " rho " << rho;
             }
         }
     }
@@ -366,7 +373,10 @@ TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
             EXPECT_DOUBLE_EQ(m.a[1], -k.a[1]);
             EXPECT_DOUBLE_EQ(m.a[2], -k.a[2]);
             EXPECT_DOUBLE_EQ(m.a[3], k.a[3]);
-            EXPECT_DOUBLE_EQ(m.shift, k.shift);
+            EXPECT_DOUBLE_EQ(m.shiftX, k.shiftX);
+            EXPECT_DOUBLE_EQ(m.shiftY, -k.shiftY);
+            EXPECT_DOUBLE_EQ(m.centroidY, -k.centroidY);
+            EXPECT_DOUBLE_EQ(m.rim.cy, -k.rim.cy);
             EXPECT_DOUBLE_EQ(m.energy, k.energy);
             ASSERT_EQ(m.footprint.size(), k.footprint.size());
             ASSERT_FALSE(k.footprint.empty());
@@ -386,9 +396,62 @@ TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
             for (int i = 0; i < 4; ++i) {
                 EXPECT_DOUBLE_EQ(r.a[i], k.a[i]);
             }
-            EXPECT_DOUBLE_EQ(r.shift, k.shift);
+            EXPECT_DOUBLE_EQ(r.shiftX, k.shiftX);
+            EXPECT_DOUBLE_EQ(r.shiftY, k.shiftY);
         }
     }
+}
+
+// Between grid nodes a lookup blends entries traced along other field directions, turned into the
+// lookup's own. A second table on a film back 1.1 times as wide puts a grid node where the first
+// has none, so its entry is the spot traced at that point with nothing blended. The centre is the
+// map applied to the stop centroid plus the shift, a fraction of the spot's radius (the root of the
+// map's determinant): blending neighbours bends it by under 1%, while an off-axis spot of this lens
+// leans sagittally by up to an eighth of its radius, which a blend left in the neighbours' frames
+// or a bake that drops the lean misses. The film back stays inside the fixture's image circle.
+TEST(LensTableFieldGrid, OffAxisBlendMatchesACoincidentGridNode)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 10000.;
+    p.fieldRadiusMm = 4.;
+    const Prescription lens = load(kAnamorphic);
+    std::shared_ptr<const LensTable> blended = build(lens, p);
+    const double wider = 1.1;
+    p.fieldRadiusMm *= wider;
+    std::shared_ptr<const LensTable> node = build(lens, p);
+    ASSERT_TRUE(blended != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(blended->fieldGrid());
+    ASSERT_TRUE(node->fieldGrid());
+
+    const auto centre = [](const KernelLookup& k, double rThin, double* x, double* y) {
+        *x = rThin * (k.a[0] * k.centroidX + k.a[1] * k.centroidY + k.shiftX);
+        *y = rThin * (k.a[2] * k.centroidX + k.a[3] * k.centroidY + k.shiftY);
+    };
+    const double nodes[][2] = { { 0.5, 0.375 }, { 0.375, 0.5 }, { 0.5, 0.25 }, { 0.25, 0.5 } };
+    double lean = 0.;
+    for (double u : { -4., -1.5, -0.5, 0.5 }) {
+        const double rThin = blended->thinLensRadiusAtInfinityMm() * u;
+        for (const auto& n : nodes) {
+            KernelLookup b = {}, k = {};
+            blended->lookup(u, n[0] * wider, n[1] * wider, 1, &b);
+            node->lookup(u, n[0], n[1], 1, &k);
+            ASSERT_FALSE(b.dark);
+            ASSERT_FALSE(k.dark);
+            double bx, by, kx, ky;
+            centre(b, rThin, &bx, &by);
+            centre(k, rThin, &kx, &ky);
+            const double size = std::fabs(rThin) * std::sqrt(std::fabs(k.a[0] * k.a[3] - k.a[1] * k.a[2]));
+            ASSERT_GT(size, 0.);
+            EXPECT_LT(std::hypot(bx - kx, by - ky), 0.02 * size) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
+            EXPECT_LT(std::hypot(b.rim.cx - k.rim.cx, b.rim.cy - k.rim.cy), 0.02) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
+            const double sx = k.shiftX + k.a[0] * k.centroidX, sy = k.a[2] * k.centroidX;
+            lean = std::max(lean, std::hypot(kx - rThin * sx, ky - rThin * sy) / size);
+        }
+    }
+    EXPECT_GT(lean, 0.05);
 }
 
 TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
@@ -416,9 +479,11 @@ TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
             for (int i = 0; i < 4; ++i) {
                 EXPECT_EQ(x.a[i], y.a[i]);
             }
-            EXPECT_EQ(x.shift, y.shift);
+            EXPECT_EQ(x.shiftX, y.shiftX);
+            EXPECT_EQ(x.shiftY, y.shiftY);
             EXPECT_EQ(x.energy, y.energy);
-            EXPECT_EQ(x.centroid, y.centroid);
+            EXPECT_EQ(x.centroidX, y.centroidX);
+            EXPECT_EQ(x.centroidY, y.centroidY);
             for (int r = 0; r < TracedKernel::kMaxRings; ++r) {
                 EXPECT_EQ(x.density[r], y.density[r]);
             }
@@ -426,6 +491,348 @@ TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
             EXPECT_TRUE(x.mesh.empty() || std::memcmp(x.mesh.data(), y.mesh.data(), x.mesh.size() * sizeof(float)) == 0);
         }
     }
+}
+
+TEST(LensTable, NegativeFilmbackOffsetBuildsAVirtualFocus)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -1.;
+    const std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(table != nullptr);
+    EXPECT_LT(table->thinLensRadiusAtInfinityMm(), 0.);
+    ASSERT_FALSE(table->uAxis().empty());
+    for (double u : table->uAxis()) {
+        EXPECT_GT(u, 1.);
+        for (double rho : { 0., 0.6, 1. }) {
+            TracedKernel k;
+            table->kernel(u, rho, 1, &k);
+            EXPECT_TRUE(k.valid) << "u " << u << " rho " << rho;
+            EXPECT_FALSE(k.mesh.empty()) << "u " << u << " rho " << rho;
+            EXPECT_TRUE(std::isfinite(k.shiftX) && std::isfinite(k.shiftY)) << "u " << u << " rho " << rho;
+        }
+    }
+
+    // The sensor sits the offset past the best focus for infinity. Focus by distance stops at
+    // kFarthestFocusMm, whose image is about f^2 / kFarthestFocusMm behind infinity's.
+    std::string error;
+    LensTableParams farthest = tripletParams();
+    farthest.focusDistanceMm = Natron::LensTrace::kFarthestFocusMm;
+    LensTable::LensFocus atFarthest, byOffset;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), farthest, &atFarthest, &error)) << error;
+    const double gap = p.focalLengthMm * p.focalLengthMm / Natron::LensTrace::kFarthestFocusMm;
+    EXPECT_NEAR(table->sensorZ(), atFarthest.sensorZ + p.filmbackOffsetMm, 2. * gap);
+    for (double offset : { -0.25, 0.5 }) {
+        LensTableParams q = p;
+        q.filmbackOffsetMm = offset;
+        ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &byOffset, &error)) << error;
+        EXPECT_NEAR(byOffset.sensorZ, atFarthest.sensorZ + offset, 2. * gap) << "offset " << offset;
+        EXPECT_LT(byOffset.sensorZ - offset, atFarthest.sensorZ) << "infinity images in front of the farthest focus";
+    }
+}
+
+TEST(LensTable, FilmbackOffsetZeroMatchesTheInfinityTable)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams byOffset = tripletParams();
+    byOffset.filmbackOffsetMm = 0.;
+    byOffset.focusDistanceMm = 1200.;
+    LensTableParams byDistance = tripletParams();
+    byDistance.focusDistanceMm = Natron::LensTrace::kFarthestFocusMm;
+    LensTableCache cache(4);
+    std::string error;
+    const std::shared_ptr<const LensTable> cached = cache.get(lens, catalogue(), byDistance, &error);
+    ASSERT_NE(cached, nullptr) << error;
+    EXPECT_EQ(cache.peek(lens, catalogue(), byOffset), cached);
+
+    const std::shared_ptr<const LensTable> a = build(lens, byDistance);
+    const std::shared_ptr<const LensTable> b = build(lens, byOffset);
+    ASSERT_TRUE(a != nullptr && b != nullptr);
+    EXPECT_EQ(a->uAxis(), b->uAxis());
+    EXPECT_EQ(a->sensorZ(), b->sensorZ());
+    EXPECT_EQ(a->thinLensRadiusAtInfinityMm(), b->thinLensRadiusAtInfinityMm());
+    for (double u : a->uAxis()) {
+        for (double rho : { 0., 0.6, 1. }) {
+            TracedKernel x, y;
+            a->kernel(u, rho, 1, &x);
+            b->kernel(u, rho, 1, &y);
+            ASSERT_EQ(x.valid, y.valid);
+            for (int i = 0; i < 4; ++i) {
+                EXPECT_EQ(x.a[i], y.a[i]);
+            }
+            EXPECT_EQ(x.shiftX, y.shiftX);
+            EXPECT_EQ(x.shiftY, y.shiftY);
+            EXPECT_EQ(x.energy, y.energy);
+            ASSERT_EQ(x.mesh.size(), y.mesh.size());
+            EXPECT_TRUE(x.mesh.empty() || std::memcmp(x.mesh.data(), y.mesh.data(), x.mesh.size() * sizeof(float)) == 0);
+        }
+    }
+}
+
+namespace {
+
+// Every kernel of table is traced, with a finite centroid.
+void
+expectValidKernels(const LensTable& table)
+{
+    ASSERT_FALSE(table.uAxis().empty());
+    for (double u : table.uAxis()) {
+        EXPECT_TRUE(std::isfinite(u));
+        for (double rho : { 0., 0.6, 1. }) {
+            TracedKernel k;
+            table.kernel(u, rho, 1, &k);
+            EXPECT_TRUE(k.valid) << "u " << u << " rho " << rho;
+            EXPECT_FALSE(k.mesh.empty()) << "u " << u << " rho " << rho;
+            EXPECT_TRUE(std::isfinite(k.shiftX) && std::isfinite(k.shiftY)) << "u " << u << " rho " << rho;
+        }
+    }
+}
+
+LensFocusReach
+tripletReach(const Prescription& lens,
+             const LensTableParams& p)
+{
+    LensFocusReach reach;
+    std::string error;
+    EXPECT_TRUE(LensTable::focusReach(lens, catalogue(), p, &reach, &error)) << error;
+
+    return reach;
+}
+
+} // namespace
+
+TEST(LensTable, FocusNearerThanTheLensReachesBuildsAtTheClosestFocus)
+{
+    const Prescription lens = load(kTriplet);
+    const LensTableParams unclamped = tripletParams();
+    EXPECT_FALSE(tripletTable()->focusClamp().clamped());
+
+    LensTableParams p = tripletParams();
+    p.focusDistanceMm = 0.5 * p.focalLengthMm;
+    const LensFocusReach reach = tripletReach(lens, p);
+    ASSERT_TRUE(std::isfinite(reach.closestFocusMm));
+    EXPECT_GE(reach.closestFocusMm, 2. * p.focalLengthMm);
+    EXPECT_LT(reach.closestFocusMm, unclamped.focusDistanceMm);
+
+    LensTableCache cache(4);
+    std::string error;
+    const std::shared_ptr<const LensTable> table = cache.get(lens, catalogue(), p, &error);
+    ASSERT_NE(table, nullptr) << error;
+    EXPECT_TRUE(table->focusClamp().nearFocus);
+    EXPECT_FALSE(table->focusClamp().sensorInside);
+    EXPECT_NEAR(reach.closestFocusMm, table->focusClamp().focusDistanceMm, 1e-9 * reach.closestFocusMm);
+    EXPECT_TRUE(std::isnan(table->focusClamp().filmbackOffsetMm));
+    EXPECT_TRUE(std::isfinite(table->thinLensRadiusAtInfinityMm()));
+    EXPECT_GT(table->thinLensRadiusAtInfinityMm(), 0.);
+    expectValidKernels(*table);
+    EXPECT_EQ(cache.get(lens, catalogue(), p, &error), table);
+
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.nearFocus);
+    EXPECT_EQ(table->sensorZ(), focus.sensorZ);
+
+    // The clamp moves only the focus: the table is the one built at the closest focus itself.
+    LensTableParams atClosest = tripletParams();
+    atClosest.focusDistanceMm = table->focusClamp().focusDistanceMm;
+    const std::shared_ptr<const LensTable> reached = build(lens, atClosest);
+    ASSERT_TRUE(reached != nullptr);
+    EXPECT_FALSE(reached->focusClamp().clamped());
+    EXPECT_EQ(reached->sensorZ(), table->sensorZ());
+    EXPECT_EQ(reached->uAxis(), table->uAxis());
+    EXPECT_EQ(reached->thinLensRadiusAtInfinityMm(), table->thinLensRadiusAtInfinityMm());
+}
+
+TEST(LensTable, FilmbackOffsetTooLargeBuildsAtTheClosestFocus)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = 4. * p.focalLengthMm;
+    const LensFocusReach reach = tripletReach(lens, p);
+    ASSERT_LT(reach.largestOffsetMm, p.filmbackOffsetMm);
+
+    const std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(table != nullptr);
+    const LensFocusClamp& clamp = table->focusClamp();
+    EXPECT_TRUE(clamp.nearFocus);
+    EXPECT_FALSE(clamp.sensorInside);
+    EXPECT_EQ(reach.largestOffsetMm, clamp.filmbackOffsetMm);
+    EXPECT_NEAR(reach.closestFocusMm, clamp.focusDistanceMm, 1e-6 * reach.closestFocusMm);
+    EXPECT_GT(table->thinLensRadiusAtInfinityMm(), 0.);
+    expectValidKernels(*table);
+}
+
+TEST(LensTable, FilmbackOffsetInsideTheLensBuildsWithTheSensorClearOfIt)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    const LensFocusReach reach = tripletReach(lens, p);
+    ASSERT_GT(reach.smallestOffsetMm, p.filmbackOffsetMm);
+    EXPECT_LT(reach.smallestOffsetMm, 0.);
+
+    LensTableCache cache(4);
+    std::string error;
+    const std::shared_ptr<const LensTable> table = cache.get(lens, catalogue(), p, &error);
+    ASSERT_NE(table, nullptr) << error;
+    const LensFocusClamp& clamp = table->focusClamp();
+    EXPECT_TRUE(clamp.sensorInside);
+    EXPECT_FALSE(clamp.nearFocus);
+    EXPECT_GE(clamp.filmbackOffsetMm, reach.smallestOffsetMm);
+    EXPECT_LT(clamp.filmbackOffsetMm, 0.);
+    EXPECT_TRUE(std::isfinite(clamp.focusDistanceMm));
+    EXPECT_LT(clamp.focusDistanceMm, 0.) << "an offset past infinity is a virtual focus";
+    EXPECT_GE(table->sensorZ(), reach.clearZ);
+    EXPECT_TRUE(std::isfinite(table->thinLensRadiusAtInfinityMm()));
+    EXPECT_LT(table->thinLensRadiusAtInfinityMm(), 0.);
+    expectValidKernels(*table);
+
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_EQ(table->sensorZ(), focus.sensorZ);
+}
+
+TEST(LensTable, SensorInsideTheLensHoldsAtTheNearestOffsetThatTraces)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    const LensFocusReach reach = tripletReach(lens, p);
+    std::string error;
+    LensSensorLimit limit;
+    ASSERT_TRUE(LensTable::sensorLimit(lens, catalogue(), p, &limit, &error)) << error;
+    ASSERT_TRUE(std::isfinite(limit.insideBelowMm) && std::isfinite(limit.limitMm));
+    EXPECT_GE(limit.insideBelowMm, reach.smallestOffsetMm);
+    EXPECT_GT(limit.limitMm, limit.insideBelowMm) << "just clear of the last surface the extreme entries do not trace";
+    EXPECT_LT(limit.limitMm, 0.);
+    EXPECT_GT(limit.traces, 0);
+
+    LensTableParams at = p;
+    at.filmbackOffsetMm = limit.limitMm;
+    EXPECT_TRUE(LensTable::holdProbesTraceForTests(lens, catalogue(), at, &error)) << error;
+    // The bisection ends within 2^-12 of the inside bound of the last offset that failed, and the
+    // bound itself failed, or nothing would have been bisected.
+    at.filmbackOffsetMm = std::max(limit.insideBelowMm, limit.limitMm - std::ldexp(std::fabs(limit.insideBelowMm), -11));
+    EXPECT_FALSE(LensTable::holdProbesTraceForTests(lens, catalogue(), at, &error)) << "offset " << at.filmbackOffsetMm;
+
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_EQ(limit.limitMm, focus.clamp.filmbackOffsetMm);
+
+    // Between the inside bound and the limit the sensor is outside the lens but the table does not
+    // trace: held at the limit all the same.
+    LensTableParams justPast = p;
+    justPast.filmbackOffsetMm = 0.5 * (limit.insideBelowMm + limit.limitMm);
+    ASSERT_GT(justPast.filmbackOffsetMm, limit.insideBelowMm);
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), justPast, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_TRUE(focus.clamp.clamped());
+    EXPECT_EQ(limit.limitMm, focus.clamp.filmbackOffsetMm);
+
+    // A known limit is taken as given, not traced again.
+    LensTableParams given = p;
+    given.sensorLimitMm = justPast.filmbackOffsetMm;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), given, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.sensorInside);
+    EXPECT_EQ(justPast.filmbackOffsetMm, focus.clamp.filmbackOffsetMm);
+}
+
+// Racking the sensor towards the lens, the focus a build reaches moves one way only and stops at the
+// limit: no offset past it focuses anywhere else.
+TEST(LensTable, HeldFocusIsMonotoneInTheFilmbackOffset)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    std::string error;
+    LensSensorLimit limit;
+    ASSERT_TRUE(LensTable::sensorLimit(lens, catalogue(), p, &limit, &error)) << error;
+    ASSERT_GT(limit.limitMm, limit.insideBelowMm);
+
+    LensTableParams q = p;
+    q.sensorLimitMm = limit.limitMm;
+    q.filmbackOffsetMm = limit.limitMm;
+    LensTable::LensFocus atLimit;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &atLimit, &error)) << error;
+    EXPECT_FALSE(atLimit.clamp.sensorInside);
+
+    double previousOffset = std::numeric_limits<double>::infinity();
+    double previousFocus = -std::numeric_limits<double>::infinity();
+    for (const double offset : { 0.5 * limit.limitMm, 0.99 * limit.limitMm, 1.01 * limit.limitMm, 0.5 * (limit.insideBelowMm + limit.limitMm), limit.insideBelowMm,
+                                 2. * limit.insideBelowMm, 4. * p.filmbackOffsetMm }) {
+        q.filmbackOffsetMm = offset;
+        LensTable::LensFocus focus;
+        ASSERT_TRUE(LensTable::focus(lens, catalogue(), q, &focus, &error)) << offset << ": " << error;
+        const LensFocusClamp& clamp = focus.clamp;
+        EXPECT_EQ(offset < limit.limitMm, clamp.sensorInside) << offset;
+        EXPECT_EQ(std::max(offset, limit.limitMm), clamp.filmbackOffsetMm) << offset;
+        EXPECT_LE(clamp.filmbackOffsetMm, previousOffset) << offset;
+        // A more negative offset focuses a virtual object further behind the lens, nearer the pupil.
+        EXPECT_GE(clamp.focusDistanceMm, previousFocus) << offset;
+        if (clamp.sensorInside) {
+            EXPECT_EQ(atLimit.clamp.focusDistanceMm, clamp.focusDistanceMm) << offset;
+            EXPECT_EQ(atLimit.sensorZ, focus.sensorZ) << offset;
+        }
+        previousOffset = clamp.filmbackOffsetMm;
+        previousFocus = clamp.focusDistanceMm;
+    }
+}
+
+// One limit a lens configuration, whatever the offset or pupil terms, and one bake for every offset
+// past it.
+TEST(LensTableCache, SensorLimitIsTracedOnceAndSharesOneBake)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    LensTableCache cache(4);
+    std::string error;
+    LensSensorLimit limit;
+    LensTableParams outside = p;
+    outside.filmbackOffsetMm = -1.;
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), outside, &limit, &error)) << error;
+    EXPECT_EQ(1, cache.sensorLimitTraceCount());
+    LensSensorLimit again;
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), p, &again, &error)) << error;
+    EXPECT_EQ(limit.limitMm, again.limitMm);
+    LensTableParams coma = p;
+    coma.terms.coma = 0.5;
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), coma, &again, &error)) << error;
+    EXPECT_TRUE(cache.knownSensorLimit(lens, catalogue(), coma, &again));
+    EXPECT_EQ(1, cache.sensorLimitTraceCount());
+    ASSERT_GT(limit.limitMm, limit.insideBelowMm);
+
+    LensTableParams justPast = p;
+    justPast.filmbackOffsetMm = 0.5 * (limit.insideBelowMm + limit.limitMm);
+    EXPECT_FALSE(bool(cache.peek(lens, catalogue(), justPast)));
+    const std::shared_ptr<const LensTable> held = cache.get(lens, catalogue(), justPast, &error);
+    ASSERT_NE(held, nullptr) << error;
+    EXPECT_EQ(1, cache.buildCount());
+    EXPECT_TRUE(held->focusClamp().sensorInside);
+    EXPECT_EQ(limit.limitMm, held->focusClamp().filmbackOffsetMm);
+
+    const std::shared_ptr<const LensTable> deeper = cache.get(lens, catalogue(), p, &error);
+    ASSERT_NE(deeper, nullptr) << error;
+    EXPECT_TRUE(deeper->focusClamp().sensorInside);
+    EXPECT_EQ(held->sensorZ(), deeper->sensorZ());
+    const std::shared_ptr<const LensTable> peeked = cache.peek(lens, catalogue(), p);
+    ASSERT_NE(peeked, nullptr);
+    EXPECT_TRUE(peeked->focusClamp().sensorInside);
+    LensTableParams atLimit = p;
+    atLimit.filmbackOffsetMm = limit.limitMm;
+    const std::shared_ptr<const LensTable> unheld = cache.get(lens, catalogue(), atLimit, &error);
+    ASSERT_NE(unheld, nullptr) << error;
+    EXPECT_FALSE(unheld->focusClamp().sensorInside);
+    EXPECT_EQ(1, cache.buildCount()) << "every offset past the limit shares the bake at the limit";
+    EXPECT_EQ(1, cache.sensorLimitTraceCount());
+
+    LensTableParams slower = p;
+    slower.fNumber = 2. * p.fNumber;
+    EXPECT_FALSE(cache.knownSensorLimit(lens, catalogue(), slower, &again));
+    ASSERT_TRUE(cache.sensorLimit(lens, catalogue(), slower, &again, &error)) << error;
+    EXPECT_EQ(2, cache.sensorLimitTraceCount()) << "the limit is kept by the aperture it probes";
 }
 
 TEST(LensTable, FieldCurvatureShiftsTheOffAxisSpotOnly)
@@ -926,6 +1333,30 @@ TEST(LensTable, FacingLobesAreContinuousAcrossTheFieldAngle)
         EXPECT_GT(scale, 1e-3);
         EXPECT_LT(jump, 0.05 * scale) << "field angle " << seam;
     }
+}
+
+// Lobes at an odd angle make a radial table's bundles lopsided in y, but its kernels keep the spot's
+// shift and centroid along the field direction only, as a lens without lobes does.
+TEST(LensTable, OddLobesLeaveARadialTableWithoutASagittalShift)
+{
+    std::string error;
+    const std::shared_ptr<const LensTable> table = LensTable::buildTraced(doubleGauss(), catalogue(), lobedParams(0.05, 3, 0.4), &error);
+    ASSERT_TRUE(table != nullptr) << error;
+    ASSERT_FALSE(table->fieldGrid());
+    TracedKernel k;
+    int valid = 0;
+    for (double u : { -0.5, 0.5 }) {
+        for (double rho : { 0.3, 0.6, 0.9 }) {
+            table->kernel(u, rho, 1, &k);
+            if (!k.valid) {
+                continue;
+            }
+            ++valid;
+            EXPECT_EQ(0., k.shiftY) << "u " << u << ", rho " << rho;
+            EXPECT_EQ(0., k.centroidY) << "u " << u << ", rho " << rho;
+        }
+    }
+    EXPECT_GT(valid, 0);
 }
 
 // A lookup moves each vertex by the image's sensor travel at its stop point times its ray's slope;
@@ -1556,7 +1987,7 @@ plainAgreement(const TracedKernel& k,
         const auto blend = [&](int c) {
             return (1. - b) * ((1. - a) * v[0][c] + a * v[1][c]) + b * ((1. - a) * v[2][c] + a * v[3][c]);
         };
-        landings.push_back({ rThin * (k.a[0] * x + k.a[1] * y + k.shift), rThin * (k.a[2] * x + k.a[3] * y), blend(0), blend(1) });
+        landings.push_back({ rThin * (k.a[0] * x + k.a[1] * y + k.shiftX), rThin * (k.a[2] * x + k.a[3] * y + k.shiftY), blend(0), blend(1) });
     }
     *draws = !landings.empty();
     if (landings.empty()) {
@@ -1612,11 +2043,14 @@ expectSameKernel(const TracedKernel& a,
     EXPECT_EQ(a.valid, b.valid);
     EXPECT_EQ(a.dark, b.dark);
     EXPECT_EQ(0, std::memcmp(a.a, b.a, sizeof(a.a)));
-    EXPECT_EQ(a.shift, b.shift);
-    EXPECT_EQ(a.centroid, b.centroid);
+    EXPECT_EQ(a.shiftX, b.shiftX);
+    EXPECT_EQ(a.shiftY, b.shiftY);
+    EXPECT_EQ(a.centroidX, b.centroidX);
+    EXPECT_EQ(a.centroidY, b.centroidY);
     EXPECT_EQ(a.energy, b.energy);
     EXPECT_EQ(a.rim.cuts, b.rim.cuts);
     EXPECT_EQ(a.rim.cx, b.rim.cx);
+    EXPECT_EQ(a.rim.cy, b.rim.cy);
     EXPECT_EQ(0, std::memcmp(a.rim.r, b.rim.r, sizeof(a.rim.r)));
     EXPECT_EQ(0, std::memcmp(a.density, b.density, sizeof(a.density)));
     EXPECT_TRUE(sameBits(a.mesh, b.mesh));
@@ -1760,7 +2194,7 @@ TEST(LensTable, RaggedOutlinesAreMeasuredAsTheStraightforwardLoopsDo)
             k.rim.r[i] = (float)(least + (RimOutline::kReach - least) * random());
             k.rim.rLow[i] = t % 5 == 0 ? 0.f : (float)(least + 0.2 * random());
         }
-        k.shift = random();
+        k.shiftX = random();
         k.mesh.resize(2 * n * n);
         for (int v = 0; v < n * n; ++v) {
             const double x = -1. + (v % n) / 6., y = -1. + (v / n) / 6.;
@@ -1937,7 +2371,7 @@ compareEntries(const TracedKernel& a,
     out->worstOutline = std::max(out->worstOutline, outline);
     out->worstEnergy = std::max(out->worstEnergy, std::fabs(a.energy - b.energy) / std::max(1e-9, a.energy));
 
-    double map = std::fabs(a.shift - b.shift), largest = 1e-3;
+    double map = std::hypot(a.shiftX - b.shiftX, a.shiftY - b.shiftY), largest = 1e-3;
     for (int i = 0; i < 4; ++i) {
         map = std::max(map, std::fabs(a.a[i] - b.a[i]));
         largest = std::max(largest, std::fabs(a.a[i]));

@@ -65,8 +65,11 @@ namespace Optics {
                        const std::vector<double>& mediumIndex = {},
                        Meridian meridian = Meridian::YZ);
 
-    // z of the paraxial image of an axial point distanceMm in front of the entrance pupil. False with
-    // *error set when that point is at or inside the front focal point (no real image).
+    // z of the paraxial image of an axial point distanceMm in front of the entrance pupil. A negative
+    // distance is a virtual object past infinity, which images in front of the back focal point; a
+    // point inside the front focal point gives its virtual image, in front of the last vertex, and
+    // the front focal point itself +infinity. False with *error set only for a lens with no stop or
+    // no focusing power.
     bool focusTo(const Prescription& lens,
                  double distanceMm,
                  double* imagePlaneZ,

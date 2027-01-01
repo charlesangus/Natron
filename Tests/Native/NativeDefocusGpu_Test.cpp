@@ -416,6 +416,29 @@ TEST_F(NativeDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
     expectParity(defocus, "traced, high", kLensTolerance);
 }
 
+// A negative Filmback Offset builds the table at a virtual focus, whose radius at infinity and
+// meshes are negative: the GPU draws the kernels and the breathing as the CPU does.
+TEST_F(NativeDefocusGpuTest, TracedNegativeFilmbackOffsetMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { -5. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 10. }));
+
+    expectParity(defocus, "traced, Filmback Offset -5", kLensTolerance);
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+    expectParity(defocus, "traced, Filmback Offset -5, breathing", kLensTolerance);
+}
+
 // Each image stage at 1 on its own, without a defocus, then distortion after one: the GPU's
 // resampling positions are float throughout, the CPU's double until the filter.
 TEST_F(NativeDefocusGpuTest, TracedImageStagesMatchTheCpu)

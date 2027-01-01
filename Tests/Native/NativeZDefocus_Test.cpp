@@ -112,14 +112,15 @@ const RectI kWindow(0, 0, kParitySourceWidth, kParitySourceHeight);
 bool
 renderRGBA(const NodePtr& node,
            const RectI& window,
-           RenderedPlane* plane)
+           RenderedPlane* plane,
+           double time = kTime)
 {
     std::list<ImageLayerDesc> layers;
     std::vector<RenderedPlane> planes;
     std::string error;
 
     layers.push_back(ImageLayerDesc::getRGBAComponents());
-    const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error);
+    const bool ok = renderNodePlanesDirect(node, time, ViewIdx(0), 0, window, layers, &planes, &error);
     EXPECT_TRUE(ok) << error;
     if (!ok || (planes.size() != 1) || (planes[0].channels.size() != 4)) {
         return false;
@@ -463,6 +464,31 @@ protected:
                               bool high = false)
     {
         return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
+    }
+
+    // Two points in metres, far and near, over a traced Double-Gauss whose knob name animates from
+    // before at kTime to after a frame later: rendering the later frame changes the value with no knob
+    // change in between.
+    NodePtr makeAnimatedTracedZDefocus(const char* name,
+                                       double before,
+                                       double after)
+    {
+        NodePtr background = makeConstant(kWindow, { 0., 0., 0., 100. });
+        NodePtr farPoint = makeBoxOver(background, RectI(16, 24, 17, 25), { 1., 1., 1., 100. });
+        NodePtr source = makeBoxOver(farPoint, RectI(46, 24, 47, 25), { 1., 1., 1., 1. });
+        NodePtr zdefocus = source ? makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.) : NodePtr();
+        if (!zdefocus || !setTracedDoubleGauss(zdefocus) || !setKnobValue(zdefocus, kZDefocusParamSceneUnit, std::string(kZDefocusParamSceneUnitMetres))
+            || !setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. })) {
+            return NodePtr();
+        }
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(zdefocus->getKnobByName(name));
+        if (!knob) {
+            return NodePtr();
+        }
+        knob->setValueAtTime(kTime, before, ViewSpec::all(), 0);
+        knob->setValueAtTime(kTime + 1., after, ViewSpec::all(), 0);
+
+        return zdefocus;
     }
 
     // A lens-model node over points 0.3 m away, about 8 pixels across, with the front filter knobs untouched.
@@ -1833,6 +1859,125 @@ TEST_F(NativeZDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
     ASSERT_TRUE(effect != nullptr);
     const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
     EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
+}
+
+// Through the traced Double-Gauss a negative offset racks past infinity as the thin lens does: the
+// table is built at the virtual focus, every depth, infinity included, is in front of it, and a
+// point nearer the camera spreads wider than a far one.
+TEST_F(NativeZDefocusTest, TracedNegativeFilmbackOffsetPutsEveryDepthInFront)
+{
+    NodePtr background = makeConstant(kWindow, { 0., 0., 0., 100. });
+    NodePtr farPoint = makeBoxOver(background, RectI(16, 24, 17, 25), { 1., 1., 1., 100. });
+    NodePtr source = makeBoxOver(farPoint, RectI(46, 24, 47, 25), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { -5. }));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_EQ(-5., params.traced.table.filmbackOffsetMm);
+    ASSERT_TRUE(params.dof.useFocusDistanceMm);
+    EXPECT_LT(params.dof.focusDistanceMm, 0.);
+    const DepthOfField dof(params.dof);
+    double previous = 0.;
+    for (const double depth : { 1000., 100., 10., 1. }) {
+        const double coc = dof.coc(depth);
+        EXPECT_LT(coc, previous) << depth;
+        previous = coc;
+    }
+    EXPECT_LT(dof.coc(0.), 0.);
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const float farPeak = pixelAt(plane, 16, 24, 1);
+    const float nearPeak = pixelAt(plane, 46, 24, 1);
+    EXPECT_LT(farPeak, 0.5f) << "infinity is blurred";
+    EXPECT_GT(farPeak, 0.f);
+    EXPECT_LT(nearPeak, farPeak) << "the nearer point is blurrier";
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;
+        }
+    }
+
+    // A Max Size of twice infinity's circle binds in front of the virtual focus: the capped slices
+    // draw the true defocus from u = 2 to where the table ends, at the cap's size.
+    const double cocAtInfinity = dof.uncappedCoc(0.);
+    ASSERT_LT(cocAtInfinity, 0.);
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 2. * std::abs(cocAtInfinity) }));
+    const ZDefocusParams cappedParams = effect->getParams(kTime, ViewIdx(0));
+    const DepthOfField cappedDof(cappedParams.dof);
+    const double cap = cappedDof.maxSize();
+    ASSERT_GT(cap, 0.);
+    EXPECT_EQ(cocAtInfinity, cappedDof.uncappedCoc(0.));
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    int capped = 0;
+    for (const ZDefocusSlice& slice : ZDefocus::slices(cappedParams, context)) {
+        if (!slice.capped) {
+            continue;
+        }
+        ++capped;
+        const double u = slice.trueCoc / cocAtInfinity;
+        EXPECT_GT(u, 1.) << "slice of circle " << slice.trueCoc;
+        EXPECT_LE(u, LensTrace::kVirtualFocusReach + 1e-9) << "slice of circle " << slice.trueCoc;
+        EXPECT_EQ(-cap, slice.coc) << "slice of circle " << slice.trueCoc;
+    }
+    EXPECT_GT(capped, 0);
+}
+
+// A Focal Plane nearer than the traced Double-Gauss focuses renders at its closest focus, in the
+// scene's unit, with a warning the next render takes back once the plane is in reach.
+TEST_F(NativeZDefocusTest, TracedFocalPlaneNearerThanTheLensFocusesWarns)
+{
+    NodePtr zdefocus = makeAnimatedTracedZDefocus(kZDefocusParamFocalPlane, 0.03, 10.);
+    ASSERT_TRUE(bool(zdefocus));
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+    const QString warning = persistentMessage(zdefocus);
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("cannot focus closer than"))) << warning.toStdString();
+    EXPECT_TRUE(warning.contains(QString::fromUtf8(" m;"))) << warning.toStdString();
+    EXPECT_GT(pixelAt(plane, 46, 24, 1), 0.f);
+
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane, kTime + 1.));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+}
+
+// A Filmback Offset that puts the sensor inside the traced Double-Gauss renders at the nearest offset
+// where the table traces, warning until a render with a valid offset takes the warning back.
+TEST_F(NativeZDefocusTest, TracedFilmbackOffsetInsideTheLensWarns)
+{
+    NodePtr zdefocus = makeAnimatedTracedZDefocus(kZDefocusParamFilmbackOffset, -200., -1.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+    const QString warning = persistentMessage(zdefocus);
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("sensor inside the lens"))) << warning.toStdString();
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;
+        }
+    }
+
+    // The render traced the limit, which the node's own depth of field now holds the offset at.
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const ZDefocusParams held = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_TRUE(held.dof.useFocusDistanceMm);
+    EXPECT_LT(held.dof.focusDistanceMm, 0.);
+
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane, kTime + 1.));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
 }
 
 // Anamorphic Plate's Auto takes a pixel aspect of 1 for a desqueezed plate and any other for a

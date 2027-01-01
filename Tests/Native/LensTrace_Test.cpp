@@ -170,7 +170,7 @@ insideOutline(const TracedKernel& k,
               double rThin,
               const Point& p)
 {
-    const double ex = p.first / rThin - k.shift, ey = p.second / rThin;
+    const double ex = p.first / rThin - k.shiftX, ey = p.second / rThin - k.shiftY;
     const double det = k.a[0] * k.a[3] - k.a[1] * k.a[2];
     const double x = (k.a[3] * ex - k.a[1] * ey) / det, y = (-k.a[2] * ex + k.a[0] * ey) / det;
     if (x * x + y * y > 1.) {
@@ -209,7 +209,7 @@ lookupSpot(const LensTable& table,
                 for (int q = 0; q < k.nRings; ++q) {
                     w += r <= k.ringScale[q] ? k.ringWeight[q] : 0.;
                 }
-                pts->emplace_back(rThin * (k.a[0] * x + k.a[1] * y + k.shift), rThin * (k.a[2] * x + k.a[3] * y));
+                pts->emplace_back(rThin * (k.a[0] * x + k.a[1] * y + k.shiftX), rThin * (k.a[2] * x + k.a[3] * y + k.shiftY));
                 weights->push_back(std::max(0., w));
                 continue;
             }
@@ -769,7 +769,8 @@ expectKernelsWithinTheirBound(int stop)
             for (double& a : scaled->a) {
                 a *= j.stopScale;
             }
-            scaled->shift *= j.stopScale;
+            scaled->shiftX *= j.stopScale;
+            scaled->shiftY *= j.stopScale;
             lookup = scaled.get();
         }
         BokehTracedParams traced;

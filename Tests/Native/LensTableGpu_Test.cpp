@@ -127,7 +127,7 @@ insideOutline(const TracedKernel& k,
     if (std::fabs(det) < 1e-300) {
         return false;
     }
-    const double px = x - k.shift, py = y;
+    const double px = x - k.shiftX, py = y - k.shiftY;
     const double sx = (k.a[3] * px - k.a[1] * py) / det;
     const double sy = (-k.a[2] * px + k.a[0] * py) / det;
 
@@ -140,8 +140,8 @@ outlineIoU(const TracedKernel& a,
            const TracedKernel& b)
 {
     const double ra = columnRadius(a), rb = columnRadius(b);
-    const double x0 = std::min(a.shift - ra, b.shift - rb), x1 = std::max(a.shift + ra, b.shift + rb);
-    const double y1 = std::max(ra, rb);
+    const double x0 = std::min(a.shiftX - ra, b.shiftX - rb), x1 = std::max(a.shiftX + ra, b.shiftX + rb);
+    const double y1 = std::max(std::fabs(a.shiftY) + ra, std::fabs(b.shiftY) + rb);
     int both = 0, either = 0;
     for (int j = 0; j < kIoUGrid; ++j) {
         const double y = -y1 + 2. * y1 * (j + 0.5) / kIoUGrid;
@@ -459,7 +459,7 @@ sameKernel(const TracedKernel& a,
         return x.size() == y.size() && (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
     };
 
-    return a.valid == b.valid && a.dark == b.dark && a.energy == b.energy && a.shift == b.shift && a.agreement == b.agreement
+    return a.valid == b.valid && a.dark == b.dark && a.energy == b.energy && a.shiftX == b.shiftX && a.shiftY == b.shiftY && a.agreement == b.agreement
         && std::equal(std::begin(a.density), std::end(a.density), std::begin(b.density)) && std::equal(std::begin(a.rim.r), std::end(a.rim.r), std::begin(b.rim.r))
         && std::equal(std::begin(a.rim.rLow), std::end(a.rim.rLow), std::begin(b.rim.rLow)) && same(a.mesh, b.mesh) && same(a.slope, b.slope) && same(a.footprint, b.footprint);
 }
@@ -793,7 +793,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     worstRing = std::max(worstRing, ring);
                     EXPECT_LE(ring, kRingEnergyTolerance) << where;
                     const double radius = columnRadius(a);
-                    const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
+                    const double shift = std::hypot(a.shiftX - b.shiftX, a.shiftY - b.shiftY) / std::max(radius, 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
                     compareFootprints(a, b, where, &feetInside, &feet);
@@ -987,7 +987,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     const double ring = ringEnergyDifference(a, b, cpu->profileRings());
                     worstRing = std::max(worstRing, ring);
                     EXPECT_LE(ring, kRingEnergyTolerance) << where;
-                    const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
+                    const double shift = std::hypot(a.shiftX - b.shiftX, a.shiftY - b.shiftY) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
                     compareFootprints(a, b, where, &feetInside, &feet);
@@ -1095,7 +1095,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
                         const double ring = ringEnergyDifference(a, b, cpu->profileRings());
                         worstRing = std::max(worstRing, ring);
                         EXPECT_LE(ring, kRingEnergyTolerance) << where;
-                        const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
+                        const double shift = std::hypot(a.shiftX - b.shiftX, a.shiftY - b.shiftY) / std::max(columnRadius(a), 1e-12);
                         worstShift = std::max(worstShift, shift);
                         EXPECT_LE(shift, kShiftTolerance) << where;
                     }
@@ -1178,7 +1178,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
                             worstMesh = std::max(worstMesh, mesh);
                             EXPECT_LE(mesh, kLobeMeshTolerance) << where;
                             const double radius = std::max(std::hypot(a->a[0], a->a[2]), std::hypot(a->a[1], a->a[3]));
-                            const double shift = std::fabs(a->shift - b->shift) / std::max(radius, 1e-12);
+                            const double shift = std::hypot(a->shiftX - b->shiftX, a->shiftY - b->shiftY) / std::max(radius, 1e-12);
                             worstLobeShift = std::max(worstLobeShift, shift);
                             EXPECT_LE(shift, kShiftTolerance) << where;
                         }

@@ -56,7 +56,9 @@ static const uint kEntEnergy = 6;
 static const uint kEntRimCx = 7;
 static const uint kEntRimCuts = 8;
 static const uint kEntMesh = 9;
-static const uint kEntDensity = 12;
+static const uint kEntShiftY = 12;
+static const uint kEntCentroidY = 13;
+static const uint kEntDensity = 14;
 static const uint kEntRimR = kEntDensity + kMaxRings;
 static const uint kEntRimRLow = kEntRimR + kRimSamples;
 static const uint kEntryWords = kEntRimRLow + kRimSamples;
@@ -358,6 +360,23 @@ float entryScalar(LensEntry e, uint slot)
     return r;
 }
 
+// toFrame() for the entry's v: the shift, the centroid and the rim centre turn with the frame, as
+// the map does.
+float2 entryTurned(LensEntry e, float2 v)
+{
+    return e.turn ? float2(e.cs.x * v.x - e.cs.y * v.y, e.cs.y * v.x + e.cs.x * v.y) : v;
+}
+
+float2 entryShift(LensEntry e)
+{
+    return entryTurned(e, float2(entryScalar(e, kEntShift), entryScalar(e, kEntShiftY)));
+}
+
+float2 entryCentroid(LensEntry e)
+{
+    return entryTurned(e, float2(entryScalar(e, kEntCentroid), entryScalar(e, kEntCentroidY)));
+}
+
 // toFrame(): the map turns with the frame.
 float4 entryMap(LensEntry e)
 {
@@ -542,9 +561,9 @@ float2 cellVertex(LensCell c, GridLobes lobes, uint f, uint v)
                 else if (f == kFieldMesh)
                 {
                     float4 a = entryMap(e);
-                    float shift = entryScalar(e, kEntShift);
+                    float2 shift = entryShift(e);
                     float r = c.blk.rInf * e.uu;
-                    h = float2(r * (a.x * x + a.y * y + shift), r * (a.z * x + a.w * y));
+                    h = float2(r * (a.x * x + a.y * y + shift.x), r * (a.z * x + a.w * y + shift.y));
                 }
             }
             if (!isnan(h.x))
@@ -565,10 +584,10 @@ float2 cellVertex(LensCell c, GridLobes lobes, uint f, uint v)
 struct LensScalars
 {
     float4 a;
-    float shift;
-    float centroid;
+    float2 shift;
+    float2 centroid;
     float energy;
-    float rimCx;
+    float2 rim;
     bool cuts;
 };
 
@@ -576,10 +595,10 @@ LensScalars cellScalars(LensCell c, GridLobes lobes)
 {
     LensScalars r;
     float4 a = float4(0.0, 0.0, 0.0, 0.0);
-    float shift = 0.0;
-    r.centroid = 0.0;
+    float2 shift = float2(0.0, 0.0);
+    r.centroid = float2(0.0, 0.0);
     r.energy = 0.0;
-    r.rimCx = 0.0;
+    r.rim = float2(0.0, 0.0);
     r.cuts = false;
     for (uint b = 0; b < 8; ++b)
     {
@@ -587,13 +606,13 @@ LensScalars cellScalars(LensCell c, GridLobes lobes)
         {
             LensEntry e = entryOf(c, lobes, b);
             a += e.w * entryMap(e) * e.uu;
-            shift += e.w * entryScalar(e, kEntShift) * e.uu;
+            shift += e.w * entryShift(e) * e.uu;
             r.energy += e.w * entryScalar(e, kEntEnergy);
-            r.centroid += e.w * entryScalar(e, kEntCentroid);
+            r.centroid += e.w * entryCentroid(e);
             if (e.w > 0.0)
             {
                 r.cuts = r.cuts || (word(e.at + kEntRimCuts) != 0);
-                r.rimCx += e.w * wordF(e.at + kEntRimCx);
+                r.rim += e.w * entryTurned(e, float2(wordF(e.at + kEntRimCx), 0.0));
             }
         }
     }
@@ -622,8 +641,21 @@ float cellRingWeight(LensCell c, GridLobes lobes, uint i)
     return cellDensity(c, lobes, i) - cellDensity(c, lobes, i + 1);
 }
 
-float cellRim(LensCell c, GridLobes lobes, uint slot)
+// RimOutline::radius() of the entry's own outline.
+float entryRim(LensEntry e, float t, bool lower)
 {
+    float f = clamp(t, 0.0, kPi) * (float(kRimSamples - 1) / kPi);
+    uint i = min(kRimSamples - 2, uint(f));
+    uint at = e.at + (lower ? kEntRimRLow : kEntRimR) + i;
+    float a = wordF(at);
+    return a + (f - float(i)) * (wordF(at + 1) - a);
+}
+
+// The blended radius at sample i of the upper or lower side. A turned entry's outline is read, as
+// turnOutline() does, at the sample's angle less the turn, over the whole turn.
+float cellRim(LensCell c, GridLobes lobes, uint i, bool lower)
+{
+    float t = kPi * float(i) / float(kRimSamples - 1);
     float r = 0.0;
     for (uint b = 0; b < 8; ++b)
     {
@@ -632,7 +664,15 @@ float cellRim(LensCell c, GridLobes lobes, uint slot)
             LensEntry e = entryOf(c, lobes, b);
             if (e.w > 0.0)
             {
-                r += e.w * wordF(e.at + slot);
+                float v = wordF(e.at + (lower ? kEntRimRLow : kEntRimR) + i);
+                if (e.turn)
+                {
+                    float delta = (e.cs.y < 0.0) ? -atan2Upper(-e.cs.y, e.cs.x) : atan2Upper(e.cs.y, e.cs.x);
+                    float a = (lower ? -t : t) - delta;
+                    a = (a > kPi) ? a - 2.0 * kPi : ((a < -kPi) ? a + 2.0 * kPi : a);
+                    v = entryRim(e, abs(a), a < 0.0);
+                }
+                r += e.w * v;
             }
         }
     }
@@ -931,7 +971,10 @@ static const uint kOutUseMesh = 10;
 static const uint kOutMeshSize = 11;
 static const uint kOutUseFootprint = 12;
 static const uint kOutUseSlope = 13;
-static const uint kOutRingS = 16;
+static const uint kOutShiftY = 14;
+static const uint kOutCentroidY = 15;
+static const uint kOutRimCy = 16;
+static const uint kOutRingS = 17;
 static const uint kOutRingW = kOutRingS + kMaxRings;
 static const uint kOutRimR = kOutRingW + kMaxRings;
 static const uint kOutRimRLow = kOutRimR + kRimSamples;
@@ -1027,8 +1070,9 @@ void writeScalars(TracedSetup S, TracedQuery q, uint at)
         LensScalars n = cellScalars(S.sine, S.none);
         s.a = float4(lobedValue(s.a.x, c.a.x, n.a.x, S.wc, S.ws), lobedValue(s.a.y, c.a.y, n.a.y, S.wc, S.ws),
                      lobedValue(s.a.z, c.a.z, n.a.z, S.wc, S.ws), lobedValue(s.a.w, c.a.w, n.a.w, S.wc, S.ws));
-        s.shift = lobedValue(s.shift, c.shift, n.shift, S.wc, S.ws);
-        s.centroid = lobedValue(s.centroid, c.centroid, n.centroid, S.wc, S.ws);
+        s.shift = float2(lobedValue(s.shift.x, c.shift.x, n.shift.x, S.wc, S.ws), lobedValue(s.shift.y, c.shift.y, n.shift.y, S.wc, S.ws));
+        s.centroid = float2(lobedValue(s.centroid.x, c.centroid.x, n.centroid.x, S.wc, S.ws),
+                            lobedValue(s.centroid.y, c.centroid.y, n.centroid.y, S.wc, S.ws));
         s.energy = lobedValue(s.energy, c.energy, n.energy, S.wc, S.ws);
         ringLobes = (S.cosine.blk.rings == rings) && (S.sine.blk.rings == rings);
         pw = profileWeights(S.wc, S.ws);
@@ -1037,15 +1081,21 @@ void writeScalars(TracedSetup S, TracedQuery q, uint at)
     {
         s.a.y = -s.a.y;
         s.a.z = -s.a.z;
+        s.shift.y = -s.shift.y;
+        s.centroid.y = -s.centroid.y;
+        s.rim.y = -s.rim.y;
     }
     lookupBuf[at + kOutA] = s.a.x * q.stopScale;
     lookupBuf[at + kOutA + 1] = s.a.y * q.stopScale;
     lookupBuf[at + kOutA + 2] = s.a.z * q.stopScale;
     lookupBuf[at + kOutA + 3] = s.a.w * q.stopScale;
-    lookupBuf[at + kOutShift] = s.shift * q.stopScale;
-    lookupBuf[at + kOutCentroid] = s.centroid;
+    lookupBuf[at + kOutShift] = s.shift.x * q.stopScale;
+    lookupBuf[at + kOutShiftY] = s.shift.y * q.stopScale;
+    lookupBuf[at + kOutCentroid] = s.centroid.x;
+    lookupBuf[at + kOutCentroidY] = s.centroid.y;
     lookupBuf[at + kOutEnergy] = s.energy;
-    lookupBuf[at + kOutRimCx] = s.rimCx;
+    lookupBuf[at + kOutRimCx] = s.rim.x;
+    lookupBuf[at + kOutRimCy] = s.rim.y;
     lookupBuf[at + kOutRimCuts] = s.cuts ? 1.0 : 0.0;
     lookupBuf[at + kOutRings] = float(rings);
     lookupBuf[at + kOutUseMesh] = S.use.mesh ? 1.0 : 0.0;
@@ -1067,8 +1117,8 @@ void writeScalars(TracedSetup S, TracedQuery q, uint at)
     }
     for (uint i = 0; i < kRimSamples; ++i)
     {
-        float r = cellRim(S.plain, S.lobes, kEntRimR + i);
-        float low = cellRim(S.plain, S.lobes, kEntRimRLow + i);
+        float r = cellRim(S.plain, S.lobes, i, false);
+        float low = cellRim(S.plain, S.lobes, i, true);
         lookupBuf[at + kOutRimR + i] = S.mirrored ? low : r;
         lookupBuf[at + kOutRimRLow + i] = S.mirrored ? r : low;
     }
@@ -1418,6 +1468,7 @@ struct TracedKern
     uint rings;
     bool rim;
     float rimCx;
+    float rimCy;
     float rimMin;
     float rimMax;
     float rimSlope;
@@ -1537,10 +1588,10 @@ float rimEdge(TracedKern K, float2 q, out float dist)
     float x = K.character * K.o * (K.c * q.x + K.s * q.y);
     float y = K.character * K.o * (-K.s * q.x + K.c * q.y);
     float dx = x - K.rimCx;
-    float dy = abs(y);
+    float dy = abs(y - K.rimCy);
     float r = sqrt(dx * dx + dy * dy);
     dist = r / K.character;
-    return (rimRadius(K, atan2Upper(dy, dx), y < 0.0) - r) / K.character;
+    return (rimRadius(K, atan2Upper(dy, dx), y < K.rimCy) - r) / K.character;
 }
 
 float clipValue(TracedKern K, float2 q)
@@ -1574,6 +1625,7 @@ TracedKern setUpKernel(uint k)
     K.rings = 0;
     K.rim = false;
     K.rimCx = 0.0;
+    K.rimCy = 0.0;
     K.rimMin = 0.0;
     K.rimMax = 0.0;
     K.rimSlope = 0.0;
@@ -1604,7 +1656,7 @@ TracedKern setUpKernel(uint k)
     float ry = min(kMaxRadius, abs(radiusY));
     float infX = finiteOr(slF(kSlInfX), 0.0);
     float infY = finiteOr(slF(kSlInfY), 0.0);
-    bool mesh = (lookupBuf[K.lookup + kOutUseMesh] != 0.0) && (infX > 0.0) && (infY > 0.0);
+    bool mesh = (lookupBuf[K.lookup + kOutUseMesh] != 0.0) && (infX != 0.0) && (infY != 0.0);
     bool blocked = ((slU(kSlBlocked) >> min(K.group, 3u)) & 1u) != 0u;
 
     float4 p = float4(0.0, 0.0, 0.0, 0.0);
@@ -1718,8 +1770,11 @@ TracedKern setUpKernel(uint k)
     if (K.path == kPathTraced)
     {
         K.inv = float4(p.w / det, -p.y / det, -p.z / det, p.x / det);
-        float shift = (slFlag(kSlBeyondFocus) ? 1.0 : -1.0) * K.character * finiteOr(lookupBuf[K.lookup + kOutShift], 0.0);
-        K.off = float2(rx * shift * K.c, ry * shift * K.s);
+        // The shift is in the field direction's frame: turned by (c, s) like the map, then scaled per axis.
+        float sign = (slFlag(kSlBeyondFocus) ? 1.0 : -1.0) * K.character;
+        float shiftX = sign * finiteOr(lookupBuf[K.lookup + kOutShift], 0.0);
+        float shiftY = sign * finiteOr(lookupBuf[K.lookup + kOutShiftY], 0.0);
+        K.off = float2(rx * shiftX * K.c - rx * shiftY * K.s, ry * shiftX * K.s + ry * shiftY * K.c);
         K.rings = uint(max(0.0, lookupBuf[K.lookup + kOutRings]));
         K.rings = min(K.rings, kMaxRings);
         K.hx = halo(sqrt(p.x * p.x + p.y * p.y) + abs(K.off.x));
@@ -1735,7 +1790,7 @@ TracedKern setUpKernel(uint k)
     }
     if ((K.path == kPathTraced) || (K.path == kPathMesh))
     {
-        bool finite = isfinite(lookupBuf[K.lookup + kOutRimCx]);
+        bool finite = isfinite(lookupBuf[K.lookup + kOutRimCx]) && isfinite(lookupBuf[K.lookup + kOutRimCy]);
         float lo = 1e30;
         float hi = -1e30;
         float slope = 0.0;
@@ -1753,6 +1808,7 @@ TracedKern setUpKernel(uint k)
         }
         K.rim = (lookupBuf[K.lookup + kOutRimCuts] != 0.0) && finite;
         K.rimCx = lookupBuf[K.lookup + kOutRimCx];
+        K.rimCy = lookupBuf[K.lookup + kOutRimCy];
         K.rimMin = lo;
         K.rimMax = hi;
         K.rimSlope = slope * (float(kRimSamples - 1) / kPi);

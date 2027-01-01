@@ -474,11 +474,51 @@ TEST(OpticsParaxial, ThinLensFacts)
     EXPECT_NEAR(f.entrancePupilSemiDiameter, 10., 1e-12);
 }
 
-TEST(OpticsParaxial, FocusingInsideTheFocalLengthFails)
+// Inside the front focal point the image is virtual, in front of the last vertex, and still where
+// Newton's equation puts it.
+TEST(OpticsParaxial, FocusingInsideTheFocalLengthGivesAVirtualImage)
 {
+    const Prescription lens = biconvex();
+    ParaxialFacts f;
+    std::string error;
+    ASSERT_TRUE(paraxialFacts(lens, &f, &error)) << error;
+    double imageZ = 0.;
+    ASSERT_TRUE(focusTo(lens, 50., &imageZ, &error)) << error;
+    const double x = (f.entrancePupilZ - 50.) - f.frontFocusZ;
+    ASSERT_GT(x, 0.);
+    const double expected = -f.effectiveFocalLength * f.effectiveFocalLength / x;
+    EXPECT_LT(imageZ, lens.layout().back().vertexZ);
+    EXPECT_NEAR(imageZ - f.backFocusZ, expected, 1e-7 * std::fabs(expected));
+}
+
+// A negative distance is a virtual object past infinity: its image is real, in front of the back
+// focal point by Newton's equation.
+TEST(OpticsParaxial, FocusingPastInfinityFollowsNewton)
+{
+    const Prescription lens = biconvex();
+    ParaxialFacts f;
+    std::string error;
+    ASSERT_TRUE(paraxialFacts(lens, &f, &error)) << error;
+    double imageZ = 0.;
+    ASSERT_TRUE(focusTo(lens, -2000., &imageZ, &error)) << error;
+    const double x = (f.entrancePupilZ + 2000.) - f.frontFocusZ;
+    const double expected = -f.effectiveFocalLength * f.effectiveFocalLength / x;
+    const double shift = imageZ - f.backFocusZ;
+    EXPECT_LT(shift, 0.);
+    EXPECT_GT(imageZ, lens.layout().back().vertexZ);
+    EXPECT_NEAR(shift, expected, 1e-7 * std::fabs(expected));
+}
+
+// Only a lens without focusing power has no image: a flat plate.
+TEST(OpticsParaxial, FocusingWithoutPowerFails)
+{
+    Prescription plate;
+    plate.surfaces.push_back(surface(SurfaceType::Stop, 0., 1., 10.));
+    plate.surfaces.push_back(surface(SurfaceType::Standard, 0., 5., 12., 1.5, 60.));
+    plate.surfaces.push_back(surface(SurfaceType::Standard, 0., 10., 12.));
     double z = 0.;
     std::string error;
-    EXPECT_FALSE(focusTo(biconvex(), 50., &z, &error));
+    EXPECT_FALSE(focusTo(plate, 50., &z, &error));
     EXPECT_FALSE(error.empty());
 }
 

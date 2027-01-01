@@ -58,6 +58,23 @@ namespace LensTrace {
                                               const Optics::GlassCatalogue& catalogue,
                                               const LensTableParams& p) const;
 
+        // As LensTable::sensorLimit(), traced once for everything the limit reads, which leaves out
+        // the offset asked for and the pupil terms, so that a drag of the offset traces it once.
+        // Concurrent requests wait as get()'s do. get() serves every offset past the limit the one
+        // bake at the limit, marked sensorInside.
+        bool sensorLimit(const Optics::Prescription& lens,
+                         const Optics::GlassCatalogue& catalogue,
+                         const LensTableParams& p,
+                         LensSensorLimit* out,
+                         std::string* error,
+                         const std::function<bool()>& cancelled = {});
+
+        // The limit sensorLimit() would give when it is already traced: never traces and never waits.
+        bool knownSensorLimit(const Optics::Prescription& lens,
+                              const Optics::GlassCatalogue& catalogue,
+                              const LensTableParams& p,
+                              LensSensorLimit* out) const;
+
         // The table of a lens file, read again when its modification time or size changes.
         std::shared_ptr<const LensTable> getFile(const std::string& path,
                                                  const Optics::GlassCatalogue& catalogue,
@@ -73,12 +90,15 @@ namespace LensTrace {
 
         // Tables traced so far, failed and cancelled ones included.
         int buildCount() const { return _builds.load(); }
+        // Sensor limits traced so far, cancelled ones included.
+        int sensorLimitTraceCount() const { return _limitTraces.load(); }
         void clear();
 
     private:
         struct State;
 
         std::atomic<int> _builds { 0 };
+        std::atomic<int> _limitTraces { 0 };
         std::unique_ptr<State> _s;
     };
 

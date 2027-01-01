@@ -19,6 +19,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - (scan) **Taken, thin: `CacheStressTest.Mip0AndMip1Requests`.** One first-try failure in #908 (`CacheStress_Test.cpp:948-954`, 2560 samples differ), which suggests a real mip cache race; also passed only on retry in M924's gate 53064926880.
 - (scan) **Taken: `USDRenderMoonRayTest.RerunIsIdentical`** (see the 23:40Z bullet).
 - (scan) Watch only: `ParticleGpuBirthPart2` (retry, run 52932715333; T2 covers the family), `LensFlareGpu`, `LensFlareGpuRegionTest`, `Backends/NatronUtilityCancelLatencyPoints` (one retry each, no cause shown).
+- (inbox, 2026-12-31, filed 21:00Z) `USDRenderMoonRayTest` abort cases fail under parallel repeat on unchanged main 8c912c3d45. In run 53000085430 (debug, `:50`, parallel 6), `AbortOfALargeFrameReturnsPromptly` stalled 150 s in 'render after abort' in 4 copies and `AReleasedEngineDoesNotBlockTheRenderThread` failed. On the M810 branch, `AbortEndsTheRenderProcessPromptly` took 2.74 s against its 2.5 s `kShutdownBound` (parallel 6), and `AnAbortEndsARenderWaitingForItsEngine` took 2.57 s (parallel 2); mcrt was OOM-killed with six 2048x2048 frames at once. Evidence: `.local/tmp/flake-evidence/usdrender-moonray-abort-baseline-main-2026-12-31.log`. The 20:00Z OverlayPointMapTest report is covered by T3.
 
 ## Phase 1191.1: Scan and fix
 
@@ -65,10 +66,16 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - verify: 50 release repeats with no FAILED; a remote gate shows no retry.
   - size: M
 
+- [ ] M1191.P1.T9 — Make the USDRenderMoonRayTest abort cases hold under load
+  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (the abort cases and `kShutdownBound`), the MoonRay abort path only if the stall in 'render after abort' is a real bug
+  - approach: first find why the render after an abort stalls 150 s, since that is a hang, not a slow runner: a process not reaped, or an engine still held. Fix that in code. Then cut `AbortOfALargeFrameReturnsPromptly`'s frames to the smallest size that still exercises a long render, and set the shutdown bounds from the measured cost under parallel load. This is a process-exit time rather than a correctness tolerance, so a wider bound is acceptable when the cause is plain process teardown.
+  - verify: `--repeat-test '^USDRenderMoonRayTest$:50' --repeat-parallel 6` (debug) with no FAILED iteration.
+  - size: M
+
 **Verification gate:** `tools/ci/remote/build.sh fast --tests` green with no retry of the taken flakes; then PR CI (debug + release GPU-off) green first try.
 
 ## Decisions
-- 2026-12-31 — Overlap at claim (natron-executor-4): T2 waits on M1181 - Debug Test Time Budget (natron-executor-8, doing), which also edits `Tests/SuiteProperties.cmake` and owns debug-leg timeouts and may absorb T2. T8 waits on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc (both natron-executor-8, doing), which edit `Tests/Scene/USDRenderMoonRay_Test.cpp`. T3-T7 go first.
+- 2026-12-31 — Overlap at claim (natron-executor-4): T2 waits on M1181 - Debug Test Time Budget (natron-executor-8, doing), which also edits `Tests/SuiteProperties.cmake` and owns debug-leg timeouts and may absorb T2. T8 and T9 wait on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc (both natron-executor-8, doing), which edit `Tests/Scene/USDRenderMoonRay_Test.cpp`. T3-T7 go first.
 - 2026-12-31 — T3 root cause: `OverlayMapFetch.cpp` `runJob` kept a function-scope copy of the loaded result past `idle.notify_all()`, so `waitForFetches` could return while the worker still owned it. The worker now resets its copies before releasing the slot (code 76286aea23). Repeat verify rides the milestone gate.
 - 2026-12-31 — T4 root cause: not a kernel hang. lavapipe compiles the CardProject25D pipeline inside the first submit and takes more than 60 s on the debug runner; the thread dump shows LLVM register allocation under `llvmpipe_launch_grid`, and the passing retry took 57.9 s. `cardproject.slang` inlined `cardCoord` five times for the Jacobian taps; it now has one call site in a runtime-trip loop (code 2708d52ee3). If the compile is still near 60 s, de-duplicate `lensMap` the same way.
 - 2026-12-31 — T5 root cause: a lost wake-up in the live-session read loops (`SessionClient.cpp`, `SessionHost.cpp`). Handling a message can run the event loop (the project load on join), and Qt doesn't re-emit `readyRead` while its slot runs, so bytes arriving mid-load sat unread. In `ADuplicateOwnerPicksTheFirst` no later traffic arrives to flush them. Both loops now continue while unread bytes remain (code 3a279b28e0). Gate adds 100 repeats of the case and the whole LiveSession group.

@@ -1912,8 +1912,8 @@ TEST(SceneDrawBoxes, AMovedCameraReusesTheInstancersItClustersAlikeAndMatchesAFu
     EXPECT_EQ(cache.unitsReused(), 0u);
     EXPECT_FALSE(first.clusters.empty());
 
-    // A small move leaves the far instancers, whose instances all cluster, at their level; the near
-    // ones cluster their unbounded instances alone and are placed again.
+    // A small move leaves each prototype of the farther instancers clustered as it was, the bounded
+    // ones apart and the unbounded ones at one level; the nearest spans two levels and is placed again.
     const SceneDrawBoxes::Camera nudged = budgetCameraAt(GfVec3d(0.05, 0, 10));
     SceneDrawBoxes::BudgetBoxSet second;
     ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, nudged, never, &second, &cache, &first));

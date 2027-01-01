@@ -1564,9 +1564,11 @@ struct PlacedExtent {
 };
 
 /**
- * How a camera clusters a placement's instances when it treats them all alike: none clustered, or
- * all clustered at one cell level. A placement made under one camera is then that of any other
- * camera with the same scale, as the cells depend on the camera through their level alone.
+ * How a camera clusters a placement's instances of one prototype when it treats them all alike:
+ * none clustered, or all clustered at one cell level. A placement made under one camera is then
+ * that of any other camera with the same scale for every prototype, as the cells depend on the
+ * camera through their level alone. It is kept per prototype because an instancer mixing sizes
+ * has some prototypes clustered and some not at most distances.
  */
 struct ClusterScale {
     bool uniform = false;
@@ -1580,7 +1582,8 @@ struct ClusterScale {
 };
 
 struct PlacedChunk {
-    PlacedExtent extent;
+    // Per prototype.
+    std::vector<PlacedExtent> extents;
     std::vector<InstancerCluster> clusters;
     // Of each prototype drawn apart in the chunk, in the order the chunk first reaches it.
     std::vector<std::size_t> prototypes;
@@ -1603,8 +1606,9 @@ struct Placed {
     std::vector<InstancerCluster> clusters;
     std::vector<PlacedGroup> groups;
     std::size_t instanceCount = 0;
-    PlacedExtent extent;
-    ClusterScale scale;
+    // Per prototype.
+    std::vector<PlacedExtent> extents;
+    std::vector<ClusterScale> scales;
     bool fromCache = false;
     // Of a placement taken from the cache, the indices of its groups in the set that made it.
     std::vector<std::size_t> groupsAt;
@@ -1631,6 +1635,7 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
             return;
         }
         PlacedChunk& chunk = placed->chunks[at];
+        chunk.extents.assign(instances.prototypes.size(), PlacedExtent());
         const std::size_t begin = at * kInstanceChunk;
         const std::size_t end = (std::min)(size, begin + kInstanceChunk);
         std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
@@ -1650,7 +1655,7 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
             GfVec3d centre;
             double radius = 0.;
             instances.instanceSphere(spheres, index, &centre, &radius);
-            chunk.extent.add(centre, radius);
+            chunk.extents[prototype].add(centre, radius);
             if (focal > 0.) {
                 const double distance = (centre - camera.eye).GetLength();
                 const double cell = SceneDrawBoxes::kBudgetClusterNdc * distance / focal;
@@ -1704,10 +1709,14 @@ placeInstances(const SceneDrawBoxes::Instances& instances,
     std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
     std::vector<std::size_t> groupOf(instances.prototypes.size(), std::size_t(-1));
     placed->slots.resize(placed->chunks.size());
+    placed->extents.assign(instances.prototypes.size(), PlacedExtent());
     for (std::size_t at = 0; at < placed->chunks.size(); ++at) {
         PlacedChunk& chunk = placed->chunks[at];
         placed->instanceCount += chunk.instanceCount;
-        placed->extent.add(chunk.extent);
+        for (std::size_t prototype = 0; prototype < chunk.extents.size(); ++prototype) {
+            placed->extents[prototype].add(chunk.extents[prototype]);
+        }
+        std::vector<PlacedExtent>().swap(chunk.extents);
         for (const InstancerCluster& cluster : chunk.clusters) {
             const auto made = cellOf.emplace(cluster.key, placed->clusters.size());
             if (made.second) {
@@ -1781,6 +1790,38 @@ clusterScale(const PlacedExtent& extent,
     }
 
     return scale;
+}
+
+std::vector<ClusterScale>
+clusterScales(const std::vector<PlacedExtent>& extents,
+              const SceneDrawBoxes::Camera& camera,
+              double focal)
+{
+    std::vector<ClusterScale> scales;
+
+    scales.reserve(extents.size());
+    for (const PlacedExtent& extent : extents) {
+        scales.push_back(clusterScale(extent, camera, focal));
+    }
+
+    return scales;
+}
+
+bool
+sameScales(const Placed& cached,
+           const SceneDrawBoxes::Camera& camera,
+           double focal)
+{
+    if (cached.scales.size() != cached.extents.size()) {
+        return false;
+    }
+    for (std::size_t prototype = 0; prototype < cached.extents.size(); ++prototype) {
+        if (!(cached.scales[prototype] == clusterScale(cached.extents[prototype], camera, focal))) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool
@@ -1947,7 +1988,7 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
         if (before) {
             const auto cached = before->instancers.find(unit.path);
             if ((cached != before->instancers.end()) && samePlacement(cached->second, unit, record)
-                && (sameCamera || (cached->second.scale == clusterScale(cached->second.extent, camera, focal)))) {
+                && (sameCamera || sameScales(cached->second, camera, focal))) {
                 placed = std::move(cached->second);
                 placed.fromCache = true;
                 before->instancers.erase(cached);
@@ -1965,7 +2006,7 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
                 placed.demoted = record.demoted;
                 placed.culled = record.culled;
                 placed.kept = record.kept;
-                placed.scale = clusterScale(placed.extent, camera, focal);
+                placed.scales = clusterScales(placed.extents, camera, focal);
                 cache->data->evaluated += unit.instances->size();
                 ++cache->data->unitsEvaluated;
             }

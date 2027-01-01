@@ -33,7 +33,7 @@ GEOMETRY_IDS = [
     "GeoConnectivity", "GeoConvert", "GeoCopyToPoints", "GeoCurve", "GeoCurvePoints", "GeoDelete", "GeoDisplace",
     "GeoDivide", "GeoEdit", "GeoFile", "GeoFileCache", "GeoFrustumCull", "GeoFuse", "GeoGroup", "GeoImportOBJ",
     "GeoKernelGraph", "GeoLattice", "GeoMaskBuilder", "GeoMaskByCurve", "GeoMaskByFeature",
-    "GeoMaskByGeometry", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPeak",
+    "GeoMaskByGeometry", "GeoMeasure", "GeoMerge", "GeoMountain", "GeoNormals", "GeoPaintSurface", "GeoPeak",
     "GeoPin", "GeoPointDeform", "GeoPointTransform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
     "GeoPrototypes", "GeoPrune",
     "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",

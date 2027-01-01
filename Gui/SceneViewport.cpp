@@ -128,6 +128,7 @@
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
+#include "Engine/Nodes/Geometry/GeoPaintSurface.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoScatter.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
@@ -248,6 +249,7 @@
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoPaintSurfaceTool.h"
 #include "Gui/GeoPinTool.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
@@ -15837,6 +15839,9 @@ struct SceneViewport::Implementation {
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
+    // Painting the GeoPaintSurface node named by its provider.
+    std::unique_ptr<GeoPaintSurfaceTool> paintSurface;
+
     std::unique_ptr<GeoPinTool> geoPin;
 
     // What widget looks through, for the attribute paint tool.
@@ -16487,6 +16492,17 @@ struct SceneViewport::Implementation {
     bool attribPaintActive() const
     {
         return attribPaint && isNodeHandleOf(attribPaint->target());
+    }
+
+    // The GeoPaintSurface the view paints with, under the same rule as getPaintNode().
+    bool paintSurfaceActive() const
+    {
+        return paintSurface && isNodeHandleOf(paintSurface->target());
+    }
+
+    bool paintSurfaceBusy() const
+    {
+        return paintSurface && paintSurface->isBusy();
     }
 
     /**
@@ -19015,6 +19031,7 @@ SceneViewport::~SceneViewport()
         }
     }
     _imp->attribPaint.reset();
+    _imp->paintSurface.reset();
     _imp->geoPin.reset();
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());
@@ -23306,7 +23323,7 @@ SceneViewport::getHandleNode() const
 static bool
 paintsAsNodeHandle(const NodePtr& node)
 {
-    return node && (dynamic_cast<const TexturePaintBase*>(node->getEffectInstance().get()) || (node->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT));
+    return node && (dynamic_cast<const TexturePaintBase*>(node->getEffectInstance().get()) || (node->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT) || (node->getPluginID() == PLUGINID_NATRON_GEOPAINTSURFACE));
 }
 
 bool
@@ -23327,7 +23344,7 @@ SceneViewport::drawsHandleOf(const NodePtr& node) const
     if (dynamic_cast<const TexturePaintBase*>(node->getEffectInstance().get())) {
         return true;
     }
-    if (id == PLUGINID_NATRON_GEOATTRIBPAINT) {
+    if ((id == PLUGINID_NATRON_GEOATTRIBPAINT) || (id == PLUGINID_NATRON_GEOPAINTSURFACE)) {
         return _imp->geometryContext;
     }
     if (!_imp->geometryContext || ((id != PLUGINID_NATRON_GEOTRANSFORM) && (id != PLUGINID_NATRON_GEOUVPROJECT) && (id != PLUGINID_NATRON_GEOPRIMITIVE) && (id != PLUGINID_NATRON_GEOSCATTER))) {
@@ -23360,6 +23377,23 @@ SceneViewport::refreshAttribPaintTarget()
 {
     if (_imp->attribPaint) {
         _imp->attribPaint->followTarget();
+    }
+}
+
+void
+SceneViewport::setPaintSurfaceNodeProvider(const std::function<NodePtr()>& provider)
+{
+    if (!_imp->paintSurface) {
+        _imp->paintSurface = std::make_unique<GeoPaintSurfaceTool>(this);
+    }
+    _imp->paintSurface->setProvider(provider);
+}
+
+void
+SceneViewport::refreshPaintSurfaceTarget()
+{
+    if (_imp->paintSurface) {
+        _imp->paintSurface->followTarget();
     }
 }
 
@@ -23514,7 +23548,7 @@ SceneViewport::setTransformTool(int tool)
     }
     followOpenedPaintNode();
     // A stroke under way ends as the paint it began as.
-    if (_imp->painting || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || (_imp->attribPaint && _imp->attribPaint->isBusy())) {
+    if (_imp->painting || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || (_imp->attribPaint && _imp->attribPaint->isBusy()) || _imp->paintSurfaceBusy()) {
         return;
     }
     if ((tool == SceneTransform::eToolNodeHandle) && !getHandleNode()) {
@@ -24942,7 +24976,8 @@ SceneViewport::refreshTransformHandles()
         // A paint node's panel opening is a wish to paint, which only its Node Handle does. The
         // tool turns at once, so that a tool picked before the next paint is not overridden by it.
         const bool paintOpened = paintsAsNodeHandle(node) && (_imp->handle == SceneGizmo::kNoHandle) && !_imp->painting
-            && (_imp->throughHandle == PaintThroughHandles::eHandleNone) && !(_imp->attribPaint && _imp->attribPaint->isBusy());
+            && (_imp->throughHandle == PaintThroughHandles::eHandleNone) && !(_imp->attribPaint && _imp->attribPaint->isBusy())
+            && !_imp->paintSurfaceBusy();
         if (paintOpened) {
             _imp->renderer.setTransformTool(SceneTransform::eToolNodeHandle);
             _imp->renderer.setHighlightedTransformHandle(SceneGizmo::kNoHandle);
@@ -26352,6 +26387,11 @@ SceneViewport::paintOverlay(QPainter& painter)
     } else if (_imp->attribPaint) {
         _imp->attribPaint->publishInactive();
     }
+    if (_imp->paintSurfaceActive()) {
+        _imp->paintSurface->drawOverlay(painter, _imp->attribPaintView(this), _imp->cursorPos, _imp->cursorInside);
+    } else if (_imp->paintSurface) {
+        _imp->paintSurface->publishInactive();
+    }
     if (_imp->geoPin && _imp->geoPin->target()) {
         _imp->geoPin->draw(painter);
     }
@@ -27124,6 +27164,25 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
             }
         }
     }
+    if (_imp->paintSurface) {
+        _imp->paintSurface->followTarget();
+        if (_imp->paintSurface->isBusy()) {
+            e->accept();
+
+            return;
+        }
+        if (_imp->paintSurfaceActive() && !_imp->spaceHeld) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
+            if (!navigationBinding && _imp->paintSurface->press(_imp->attribPaintView(this), e->position(), e->button(), e->modifiers())) {
+                clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
+    }
     if (_imp->geoPin) {
         if (_imp->geoPin->isDragging()) {
             e->accept();
@@ -27282,6 +27341,22 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
             updateOverlay();
         }
     }
+    if (_imp->paintSurface) {
+        if (_imp->paintSurface->isBusy()) {
+            // A release that went elsewhere still ends the stroke.
+            if (!(e->buttons() & Qt::LeftButton)) {
+                _imp->paintSurface->release(_imp->undoHistory.data(), _imp->frame);
+            } else {
+                _imp->paintSurface->move(_imp->attribPaintView(this), e->position());
+            }
+            e->accept();
+
+            return;
+        }
+        if (_imp->paintSurface->target()) {
+            updateOverlay();
+        }
+    }
     if (_imp->geoPin && _imp->geoPin->isDragging()) {
         // A release that went elsewhere still ends the drag.
         if (!(e->buttons() & Qt::LeftButton)) {
@@ -27410,6 +27485,14 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
         if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
             _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->paintSurfaceBusy()) {
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->paintSurface->release(_imp->undoHistory.data(), _imp->frame);
         }
         e->accept();
 
@@ -28415,7 +28498,7 @@ SceneViewport::leaveEvent(QEvent* e)
     }
     if (_imp->geoDisplay->setPointer(false, 0., 0.)) {
         update();
-    } else if (_imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
+    } else if (_imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target()) || (_imp->paintSurface && _imp->paintSurface->target())) {
         updateOverlay();
     }
     QWidget::leaveEvent(e);
@@ -28432,6 +28515,11 @@ SceneViewport::wheelEvent(QWheelEvent* e)
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
 
     if (_imp->attribPaintActive() && _imp->attribPaint->wheel(steps, e->modifiers(), _imp->undoHistory.data(), _imp->frame)) {
+        e->accept();
+
+        return;
+    }
+    if (_imp->paintSurfaceActive() && _imp->paintSurface->wheel(steps, e->modifiers(), _imp->undoHistory.data(), _imp->frame)) {
         e->accept();
 
         return;
@@ -28959,6 +29047,9 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
         attribPainting = _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
     }
     if (_imp->geoPin && _imp->geoPin->release()) {
+        attribPainting = true;
+    }
+    if (_imp->paintSurface && _imp->paintSurface->release(_imp->undoHistory.data(), _imp->frame)) {
         attribPainting = true;
     }
     if (painting || attribPainting) {

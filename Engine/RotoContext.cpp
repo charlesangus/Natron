@@ -351,12 +351,15 @@ RotoContext::makeStroke(RotoStrokeType type,
     }
     assert(parentLayer);
     RotoStrokeItemPtr curve(new RotoStrokeItem(type, this_shared, name, RotoLayerPtr()));
+    // The insert refreshes the tree, which must see the stroke's nodes and the operator
+    // createNodes() gives it: under the knob's default the tree stops concatenating and
+    // unwires the global Merges, and nothing refreshes it again once the operator is set.
+    curve->createNodes();
     int indexInLayer = -1;
     if (parentLayer) {
         indexInLayer = 0;
         parentLayer->insertItem(curve, 0);
     }
-    curve->createNodes();
 
     _imp->lastInsertedItem = curve;
 

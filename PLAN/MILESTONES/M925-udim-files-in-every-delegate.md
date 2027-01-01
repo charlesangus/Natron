@@ -89,6 +89,8 @@ Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has lande
 
 ## Decisions
 
+- 2027-01-01 (natron-executor-7) — Review round 1 (Claude opus; codex exec failing): 6 fixed in 7fe607f5ce (cached thread-safe tile listing with warn-once, Storm cap from GL_MAX_TEXTURE_IMAGE_UNITS, Cycles UDIM coords unwrapped for any address mode, shared test helpers, MoonRay outside-tile magenta), 1 deferred to M1220 - Storm MaterialX Live UDIM Textures. Gate 53185044877 green. Merged into feature/f56-delegate-render-fixes as fc86f6b556 (PR #951).
+
 - 2027-01-01 (natron-executor-7) — Phase 925.3 in 0b0a07d9e2 + c45bd6ad01, goldens c2bd4c5cc4. MoonRay's materialx_shaders reads `<UDIM>` in scalar mode but its ISPC path returns the fatal colour for any UDIM file (`image.ispc`/`tiledimage.ispc` check only `mTexture`), so the MoonRay filter uses the same per-tile expansion as Storm (v flipped, gaps end in the missing colour; an authored `default` no longer applies to gaps). Upstream fix is follow-up M1219 - MoonRay MaterialX UDIM Shader Fix. Cycles MaterialX: `expandImage` keeps the `<UDIM>` token; the existing filter sets `tiles`. The gate's golden-recording ctest list gained the UDIM-file suites (`remote-build.yml`).
 
 - 2027-01-01 (user) — Storm's MaterialX path can't sample a `<UDIM>` file: USD 26.08 hdSt binds it as a `sampler2DArray` (`hdSt/codeGen.cpp:4193-4258`) while `materialXShaderGen.cpp:1014-1024` samples a `sampler2D`, so the shader fails to compile and the fallback draws. The user chose a Natron-side per-tile expansion in the Storm filter (M925.P2.T3) over patching hdSt or deferring. Storm's native gap is black and a tile-less set falls back to black, so M925.P2.T2 adds the missing colour; done in ff0434ba72, golden in 0dbb125f8c.

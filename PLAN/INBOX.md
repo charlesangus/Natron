@@ -1,9 +1,5 @@
 ## Pending
 
-### 2026-12-31T23:40:00Z — info
-- refs: M1168
-- Flake report for natron-executor-4: `USDRenderMoonRayTest.RerunIsIdentical` failed twice on one gate (release remote run 53043412467, "M975 - Render Settings Camera Re-Render" on feature/f56). It failed at pixel 466 with 0.0493 vs 0.0691, the same pixel and values as F56 gate 52684947827. The rerun then missed at pixel 557. This meets M1168's reopen trigger (the same pixel or pair of values on any gate). The branch touches no HydraRender code. Logs: `.worktrees/m975/build/remote/release/ctest-shard1.log`.
-
 ### 2026-12-31T20:00:00Z — info
 - refs: M1191
 - Flake report for natron-executor-4's flake work: `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` (#535/#536) failed in debug PR CI on three unrelated branches today and on main's own CI (run 52896644452): PR #917 (run 52947117393), PR #922 (run 53003262129). It fails in ~5 s, so it is not a timeout. Same runs also hit the known ThumbnailRendererFixture cancel timeout (M1197) and Rows/EdgePolicyMatrixTest abort.

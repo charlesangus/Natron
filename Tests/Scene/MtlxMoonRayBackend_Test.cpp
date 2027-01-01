@@ -344,6 +344,21 @@ TEST(MtlxMoonRayBackend, AStringImageFileIsUnchanged)
     EXPECT_EQ(std::string("/show/tex/grid.exr"), file.UncheckedGet<std::string>());
 }
 
+// MoonRay's MaterialX image shaders find the tiles of a UDIM file themselves, so the file keeps its
+// token and the node stays the shader of its node definition.
+TEST(MtlxMoonRayBackend, AUdimImageFileKeepsItsToken)
+{
+    for (const char* nodeDef : { "ND_image_color3", "ND_tiledimage_color3" }) {
+        const VtValue resolved = translatedFile(nodeDef, VtValue(SdfAssetPath("tex/grid.<UDIM>.exr", "/show/tex/grid.<UDIM>.exr")));
+        ASSERT_TRUE(resolved.IsHolding<std::string>()) << nodeDef << " holds " << resolved.GetTypeName();
+        EXPECT_EQ(std::string("/show/tex/grid.<UDIM>.exr"), resolved.UncheckedGet<std::string>()) << nodeDef;
+
+        const VtValue unresolved = translatedFile(nodeDef, VtValue(SdfAssetPath("/show/tex/none.<UDIM>.exr")));
+        ASSERT_TRUE(unresolved.IsHolding<std::string>()) << nodeDef << " holds " << unresolved.GetTypeName();
+        EXPECT_EQ(std::string("/show/tex/none.<UDIM>.exr"), unresolved.UncheckedGet<std::string>()) << nodeDef;
+    }
+}
+
 TEST(MtlxMoonRayBackend, OnlyFilenameInputsAreMarked)
 {
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(shaderClasses());

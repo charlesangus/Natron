@@ -290,6 +290,27 @@ Why the spike has no Storm appearance result. These are harness limits, not Mate
 
 A Storm look check belongs with M445 - USDOpenPBR Node's own UAT.
 
+## 8. UDIM files
+
+A texture file whose path holds `<UDIM>` names a set of tiles on disk, one per 1x1 square of texture space: tile 1001 covers u and v from 0 to 1, 1002 the square to its right, and 1011 the one above 1001. `UdimFileTiles` lists the tiles of such a path, resolving each tile's file and the gaps below the highest tile. Each delegate then lays the tiles out in its own way, in the live-texture filter (`LiveTextureSceneIndex`), which runs on the network after the MaterialX translation.
+
+**Relative paths.** A relative path is anchored as USD anchors an asset path: to the layer that authors it, or with no layer to the working directory, where the asset resolver looks for an unanchored path.
+
+**Cycles.** Cycles loads only the tiles an image node lists, and hdCycles lists none for a file on disk. The filter sets the `tiles` parameter of every `cycles_image_texture` with a UDIM file, and that covers MaterialX `image` and `tiledimage` nodes, which the Cycles backend expands into `image_texture`. The expansion keeps the `<UDIM>` token and resolves the path through its tiles (`UsdShadeUdimUtils::ResolveUdimPath`). A UDIM file with no tile on disk still becomes an image node rather than the node's `default` input, so that the filter can give it the missing colour.
+
+**Storm.** Storm binds a UDIM file as a texture array, which the shader MaterialX generates for an image node samples as one texture, so that material would not compile. The filter expands each MaterialX UDIM image into one image node per tile, with the texture coordinates moved into that tile's square, and a chain of `ifequal` nodes keeps the tile the coordinates fall in. Each tile takes a texture unit, and a material has 11 to itself: GL guarantees 16 per shader stage, and Storm keeps five. A material whose tiles would need more than that gets the missing colour and a warning. `UsdUVTexture` UDIM files go to Storm as authored, since Storm finds their tiles itself.
+
+**MoonRay.** The MaterialX image shaders (`ND_image_*`, `ND_tiledimage_*` in materialx_shaders) see `<UDIM>` in their `file` input and read it through MoonRay's `UdimTexture`, which finds the tiles itself and shows the shader's `default` input for a tile with no file. The backend therefore passes the path through with its token, and the filter only sets `default` to the missing colour when a tile in the set is missing.
+
+**Missing tiles.**
+
+| Case | Cycles | Storm | MoonRay |
+|---|---|---|---|
+| Gap below the highest tile | magenta (listed tile with no file), warning | black (sampled as zero), warning | magenta (`default` set to the missing colour), warning |
+| No tile on disk at all | whole texture magenta, warning | whole texture magenta, warning | whole texture magenta, warning |
+
+An authored `default` input loses to the missing colour on a gap, because the missing colour marks an error.
+
 ## Bundle and search paths
 
 The bundle provides:

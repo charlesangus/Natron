@@ -249,6 +249,7 @@ private:
 } // namespace LiveTextureSceneIndex
 
 namespace {
+using LiveTextureSceneIndex::MaterialFilter;
 using LiveTextureSceneIndex::TextureHolds;
 
 const TfToken&
@@ -454,6 +455,10 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
  *
  * Storm finds the tiles itself and samples a gap as zero, so a gap is only warned of there; a set
  * with no tile at all would draw the texture node's fallback.
+ *
+ * MoonRay's MaterialX image shaders find the tiles themselves too, and show their default input
+ * wherever a tile has no file, so with a gap that input gets the missing colour: an authored one
+ * loses to it, as the missing colour signals an error.
  */
 std::string
 udimTextureName(const HdMaterialNetworkInterface* network,
@@ -468,10 +473,14 @@ UdimFileTiles
 layOutUdimFile(HdMaterialNetworkInterface* network,
                const TfToken& node,
                const std::string& path,
-               bool cycles)
+               MaterialFilter::RendererEnum renderer)
 {
     static const TfToken tilesParameter("tiles");
+    static const TfToken defaultParameter("default");
+    static const TfToken out("out");
 
+    const bool cycles = (renderer == MaterialFilter::eRendererCycles);
+    const bool moonRay = (renderer == MaterialFilter::eRendererMoonRay);
     if (!UsdShadeUdimUtils::IsUdimIdentifier(path) || (cycles && !network->GetNodeParameterValue(node, tilesParameter).IsEmpty())) {
         return UdimFileTiles();
     }
@@ -489,7 +498,14 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
         return tiles;
     }
     if (!tiles.gaps.empty()) {
-        qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + (cycles ? ", so they show the missing colour." : ", so they show black."));
+        qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ((cycles || moonRay) ? ", so they show the missing colour." : ", so they show black."));
+        if (moonRay) {
+            const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
+            const VtValue missing = missingOutput(colour, network->GetNodeType(node), out);
+            if (!missing.IsEmpty()) {
+                network->SetNodeParameterValue(node, defaultParameter, missing);
+            }
+        }
     }
     if (cycles) {
         const std::vector<int> laidOut = tiles.laidOut();
@@ -539,7 +555,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 // left relative is looked for in the working directory, where the resolver looks for
                 // an unanchored path and Cycles opens a relative file name.
                 const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                layOutUdimFile(network, node, resolved.empty() ? uri : resolved, true);
+                layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererCycles);
+            } else if (!cycles && !materialXImageType(type).empty()) {
+                const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
+                layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
             }
             continue;
         }
@@ -809,7 +828,7 @@ filterStormNetwork(HdMaterialNetworkInterface* network)
             units += nodeUnits;
             continue;
         }
-        UdimFileTiles tiles = layOutUdimFile(network, node, path, false);
+        UdimFileTiles tiles = layOutUdimFile(network, node, path, MaterialFilter::eRendererStorm);
         if (tiles.found.empty()) {
             continue;
         }

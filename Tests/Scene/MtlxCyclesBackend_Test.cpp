@@ -1196,6 +1196,32 @@ TEST(MtlxCyclesFidelity, ConstantAddressModeReturnsTheDefaultOutsideTheImage)
     EXPECT_EQ(0, countNodes(plain, "cycles_mix"));
 }
 
+// A UDIM file is looked for through its tiles and keeps its token for the live-texture filter to lay
+// the tiles out; with no tile on disk it stays an image, which that filter gives the missing colour.
+TEST(MtlxCyclesFidelity, AUdimImageFileStaysAnImageWithItsToken)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    std::ofstream(dir + "/albedo.1002.exr").put('\0');
+    const std::pair<std::string, std::string> cases[] = {
+        { dir + "/albedo.<UDIM>.exr", dir + "/albedo.<UDIM>.exr" },
+        { dir + "/absent.<UDIM>.exr", std::string() },
+    };
+    for (const std::pair<std::string, std::string>& c : cases) {
+        const MtlxTranslation translation = translate("ND_image_color3", { { "file", VtValue(SdfAssetPath(c.first)) } });
+        ASSERT_TRUE(translation.translated()) << describe(translation);
+        const std::vector<const MtlxNode*> textures = nodesOf(translation, "cycles_image_texture");
+        ASSERT_EQ(1u, textures.size()) << c.first;
+        const auto filename = textures.front()->parameters.find("filename");
+        ASSERT_TRUE(filename != textures.front()->parameters.end()) << c.first;
+        ASSERT_TRUE(filename->second.value.IsHolding<SdfAssetPath>()) << c.first;
+        const SdfAssetPath& asset = filename->second.value.UncheckedGet<SdfAssetPath>();
+        EXPECT_EQ(c.first, asset.GetAssetPath());
+        EXPECT_EQ(c.second, asset.GetResolvedPath()) << c.first;
+    }
+}
+
 TEST(MtlxCyclesFidelity, ImageLayerAndFrameControlsAreReportedAsApproximations)
 {
     std::map<std::string, VtValue> image = { { "file", VtValue(SdfAssetPath(kTexture)) } };

@@ -42,3 +42,4 @@ USDAssignMaterial with a blank Prim Pattern binds nothing and says nothing (inbo
 
 - 2026-12-15 — Planner default: warn only; the match-everything default is not adopted (no user decision recorded; the inbox said "consider").
 - 2026-12-31 — P1.T1+T2 landed as ce430e0896 on milestone/m921-empty-prim-pattern-warning. The "no material to bind" message lived only in the non-blank branch, so a blank pattern with a blank material was silent; it now emits that existing message (the edge case's intent). Replace mode ignores Prim Pattern and gets no new warning.
+- 2026-12-31 — Review round 1 (3 findings, all fixed in ed61cd2ee0): a blank pattern with a blank material stays silent (no warning on a freshly created node); tests added for a connected Material input and Replace mode. Merged to main as d983bc65f3 (PR #935); PR CI 53078492055 green.

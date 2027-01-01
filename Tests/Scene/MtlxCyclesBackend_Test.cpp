@@ -1222,6 +1222,37 @@ TEST(MtlxCyclesFidelity, AUdimImageFileStaysAnImageWithItsToken)
     }
 }
 
+// Wrapping an axis into 0..1, or replacing what leaves 0..1 by the default, would fold a UDIM set's
+// coordinates into tile 1001: the extension applies within each tile instead.
+TEST(MtlxCyclesFidelity, AUdimImageKeepsItsCoordinatesWhateverItsAddressModes)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    std::ofstream(dir + "/albedo.1001.exr").put('\0');
+    std::ofstream(dir + "/albedo.1002.exr").put('\0');
+    const std::string pattern = dir + "/albedo.<UDIM>.exr";
+    const char* const cases[][3] = {
+        { "clamp", "periodic", "clamp" },
+        { "mirror", "periodic", "clamp" },
+        { "constant", "periodic", "clamp" },
+        { "constant", "constant", "black" },
+        { "periodic", "periodic", "periodic" },
+    };
+    for (const auto& c : cases) {
+        const std::map<std::string, VtValue> image = { { "file", VtValue(SdfAssetPath(pattern)) }, { "default", VtValue(GfVec3f(0.25f, 0.5f, 0.75f)) }, { "uaddressmode", VtValue(std::string(c[0])) }, { "vaddressmode", VtValue(std::string(c[1])) } };
+        const MtlxTranslation translation = translate("ND_image_color3", image);
+        ASSERT_TRUE(translation.translated()) << describe(translation);
+        const std::vector<const MtlxNode*> textures = nodesOf(translation, "cycles_image_texture");
+        ASSERT_EQ(1u, textures.size()) << c[0] << " " << c[1];
+        EXPECT_EQ(c[2], stringParameterOf(*textures.front(), "extension")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countMath(translation, "fraction")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countMath(translation, "pingpong")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countMath(translation, "less_than")) << c[0] << " " << c[1];
+        EXPECT_EQ(0, countNodes(translation, "cycles_mix")) << c[0] << " " << c[1];
+    }
+}
+
 TEST(MtlxCyclesFidelity, ImageLayerAndFrameControlsAreReportedAsApproximations)
 {
     std::map<std::string, VtValue> image = { { "file", VtValue(SdfAssetPath(kTexture)) } };

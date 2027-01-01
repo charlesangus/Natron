@@ -27,10 +27,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -161,7 +163,76 @@ resolvedPattern(const std::string& path,
 
     return resolved.substr(0, resolved.size() - suffix.size() - digits) + token + suffix;
 }
+// The directory whose entries are the tiles of path, or the directories holding them when the token
+// is in a directory's name.
+std::string
+tileDirectory(const std::string& path,
+              const PXR_NS::SdfLayerHandle& anchor)
+{
+    const std::string anchored = anchorPath(path, anchor);
+    const std::size_t at = anchored.find(kLiveTextureUdimToken);
+    const std::size_t slash = (at == std::string::npos) ? std::string::npos : anchored.rfind('/', at);
+
+    if (slash == std::string::npos) {
+        return std::string();
+    }
+
+    return anchored.substr(0, std::max<std::size_t>(slash, 1));
+}
+
+// When directory last changed, or the earliest time for one that cannot be read.
+std::filesystem::file_time_type
+lastChanged(const std::string& directory)
+{
+    std::error_code error;
+    const std::filesystem::file_time_type changed = directory.empty() ? std::filesystem::file_time_type::min() : std::filesystem::last_write_time(directory, error);
+
+    return error ? std::filesystem::file_time_type::min() : changed;
+}
+
+// Whether a listing read with the directory changed at stamp still holds. A file system keeping
+// coarse times can show the same time after another file comes in within it, so a recent time
+// proves nothing.
+bool
+settled(std::filesystem::file_time_type stamp)
+{
+    const std::chrono::seconds coarsest(2);
+
+    return (stamp == std::filesystem::file_time_type::min()) || (std::filesystem::file_time_type::clock::now() - stamp > coarsest);
+}
 } // anonymous namespace
+
+UdimFileTiles
+UdimFileTilesCache::get(const std::string& path,
+                        const PXR_NS::SdfLayerHandle& anchor)
+{
+    if (path.empty() || !PXR_NS::UsdShadeUdimUtils::IsUdimIdentifier(path)) {
+        return UdimFileTiles();
+    }
+    const std::string key = (anchor ? anchor->GetIdentifier() : std::string()) + '\n' + path;
+    const std::filesystem::file_time_type stamp = lastChanged(tileDirectory(path, anchor));
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::map<std::string, Entry>::const_iterator found = _entries.find(key);
+        if ((found != _entries.end()) && (found->second.stamp == stamp) && settled(stamp)) {
+            return found->second.tiles;
+        }
+    }
+    // Outside the lock: other materials' listings must not wait on this one's disk reads.
+    UdimFileTiles tiles = listUdimFileTiles(path, anchor);
+    std::lock_guard<std::mutex> lock(_mutex);
+    _entries[key] = Entry { tiles, stamp };
+
+    return tiles;
+}
+
+void
+UdimFileTilesCache::clear()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    _entries.clear();
+}
 
 std::vector<int>
 UdimFileTiles::laidOut() const

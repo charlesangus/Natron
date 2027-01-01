@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <filesystem>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -64,6 +67,29 @@ struct UdimFileTiles {
  **/
 UdimFileTiles listUdimFileTiles(const std::string& path,
                                 const PXR_NS::SdfLayerHandle& anchor = PXR_NS::SdfLayerHandle());
+
+/**
+ * @brief listUdimFileTiles() remembered per path and anchor, so that a material filtered on every
+ * read of its network does not read the disk each time. A listing is read again once the directory
+ * whose entries name the tiles has changed since, or when it changed too recently for its time to
+ * tell. A tile added inside a directory the token names is not seen until clear(). MT-safe.
+ **/
+class UdimFileTilesCache {
+public:
+    UdimFileTiles get(const std::string& path,
+                      const PXR_NS::SdfLayerHandle& anchor = PXR_NS::SdfLayerHandle());
+
+    void clear();
+
+private:
+    struct Entry {
+        UdimFileTiles tiles;
+        std::filesystem::file_time_type stamp;
+    };
+
+    std::mutex _mutex;
+    std::map<std::string, Entry> _entries;
+};
 
 // tiles as "1001, 1002, 1003", as the live-texture warnings list them.
 std::string joinUdimTiles(const std::vector<int>& tiles);

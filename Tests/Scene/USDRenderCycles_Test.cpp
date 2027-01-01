@@ -127,16 +127,22 @@
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
+#include "ParityGoldenTestUtils.h"
 #include "ProjectionTestUtils.h"
 #include "QtWarningCollector.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
 #include "Tests/Native/NativeGolden.h"
 #include "Tests/Scene/LiveViewerRender.h"
+#include "UdimFileTestUtils.h"
 #include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
+
+using UdimFileTestUtils::writeQuadWithUdimFile;
+using UdimFileTestUtils::writeTileExr;
+using UdimFileTestUtils::writeUdimQuad;
 
 namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles.usda";
@@ -1416,54 +1422,7 @@ static void
 matchGolden(const RenderedPlane& rgba,
             const char* goldenCase)
 {
-    const ImageLayerDesc layer = ImageLayerDesc::getRGBAComponents();
-    const std::string recordDir = goldenRecordDir();
-    if (!recordDir.empty()) {
-        ParityF32Image image;
-        image.width = rgba.window.width();
-        image.height = rgba.window.height();
-        image.nComps = (int)rgba.channels.size();
-        image.pixels = rgba.pixels;
-        const std::string path = parityReferencePath(recordDir, kGoldenGroup, goldenCase, 0, layer);
-        std::string error;
-        EXPECT_TRUE(writeParityF32(path, image, &error)) << "cannot record: " << error;
-        std::cout << "[ golden ] recorded " << path << std::endl;
-
-        return;
-    }
-    const std::string refDir = goldenReferenceDir();
-    const std::string path = parityReferencePath(refDir, kGoldenGroup, goldenCase, 0, layer);
-    ParityF32Image reference;
-    std::string error;
-    if (!readParityF32(path, &reference, &error)) {
-        ADD_FAILURE() << "no golden reference " << path << " (" << error << "). Record it in the published build image "
-                      << "by running this test with NATRON_GOLDEN_RECORD_DIR=" << refDir << " and commit the file.";
-
-        return;
-    }
-    ASSERT_EQ(rgba.window.width(), reference.width) << path;
-    ASSERT_EQ(rgba.window.height(), reference.height) << path;
-    ASSERT_EQ((int)rgba.channels.size(), reference.nComps) << path;
-    ASSERT_EQ(rgba.pixels.size(), reference.pixels.size()) << path;
-
-    const int nComps = reference.nComps;
-    const std::size_t pixels = reference.pixels.size() / (std::size_t)nComps;
-    std::size_t differing = 0;
-    double sum = 0.;
-    float worst = 0.f;
-    for (std::size_t p = 0; p < pixels; ++p) {
-        bool differs = false;
-        for (int k = 0; k < nComps; ++k) {
-            const float d = std::fabs(rgba.pixels[p * nComps + k] - reference.pixels[p * nComps + k]);
-            sum += d;
-            differs = differs || !(d <= kChannelTolerance);
-            worst = std::max(worst, d);
-        }
-        differing += differs ? 1 : 0;
-    }
-    const double mean = sum / (double)reference.pixels.size();
-    EXPECT_LE((double)differing, kDifferingFraction * (double)pixels) << differing << " of " << pixels << " pixels differ from " << path << "; worst " << worst;
-    EXPECT_LE(mean, kMeanTolerance) << "mean difference from " << path << "; worst " << worst;
+    ParityGoldenTestUtils::matchParityGolden(rgba, kGoldenGroup, goldenCase, { kChannelTolerance, kDifferingFraction, kMeanTolerance });
 }
 
 // The fixture's rgba against the reference, within the tolerances above, and a second render on
@@ -2964,74 +2923,6 @@ protected:
         return message.toStdString();
     }
 
-    // A quad whose texture coordinates run 0 to 2 in u, so its left half shows tile 1001 and its
-    // right half tile 1002, bound to /Live.
-    static bool writeUdimQuad(const std::string& path)
-    {
-        std::ofstream file(path.c_str());
-
-        file << "#usda 1.0\n"
-                "(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
-                "def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
-                "    int[] faceVertexCounts = [4]\n"
-                "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
-                "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
-                "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
-                "    uniform token subdivisionScheme = \"none\"\n"
-                "    rel material:binding = </Live>\n"
-                "}\n";
-
-        return bool(file);
-    }
-
-    // A quad like writeUdimQuad()'s bound instead to a material of its own layer, which shows the
-    // UDIM file texturePath, as written, as its emission.
-    static bool writeQuadWithUdimFile(const std::string& path,
-                                      const std::string& texturePath)
-    {
-        std::ofstream file(path.c_str());
-
-        file << "#usda 1.0\n"
-                "(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
-                "def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
-                "    int[] faceVertexCounts = [4]\n"
-                "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
-                "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
-                "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
-                "    uniform token subdivisionScheme = \"none\"\n"
-                "    rel material:binding = </Saved>\n"
-                "}\n"
-                "def Material \"Saved\"\n{\n"
-                "    token outputs:surface.connect = </Saved/Surface.outputs:surface>\n"
-                "    def Shader \"Surface\"\n    {\n"
-                "        uniform token info:id = \"UsdPreviewSurface\"\n"
-                "        color3f inputs:diffuseColor = (0, 0, 0)\n"
-                "        float inputs:metallic = 0\n"
-                "        float inputs:roughness = 1\n"
-                "        int inputs:useSpecularWorkflow = 1\n"
-                "        color3f inputs:specularColor = (0, 0, 0)\n"
-                "        color3f inputs:emissiveColor.connect = </Saved/Texture.outputs:rgb>\n"
-                "        token outputs:surface\n"
-                "    }\n"
-                "    def Shader \"Texture\"\n    {\n"
-                "        uniform token info:id = \"UsdUVTexture\"\n"
-                "        asset inputs:file = @"
-             << texturePath
-             << "@\n"
-                "        token inputs:sourceColorSpace = \"auto\"\n"
-                "        float2 inputs:st.connect = </Saved/St.outputs:result>\n"
-                "        float3 outputs:rgb\n"
-                "    }\n"
-                "    def Shader \"St\"\n    {\n"
-                "        uniform token info:id = \"UsdPrimvarReader_float2\"\n"
-                "        string inputs:varname = \"st\"\n"
-                "        float2 outputs:result\n"
-                "    }\n"
-                "}\n";
-
-        return bool(file);
-    }
-
     // source on an emissive material over the quad of writeUdimQuad(), seen by Cycles from 5 units.
     // With no source, the material reads the file texturePath instead, and with neither it has no
     // texture.
@@ -3090,34 +2981,6 @@ protected:
         graph.render = render;
 
         return graph;
-    }
-
-    // A small opaque EXR of one colour, a tile of a UDIM file set.
-    static bool writeTileExr(const std::string& path,
-                             float r,
-                             float g,
-                             float b)
-    {
-        const int size = 4;
-        std::vector<float> pixels(std::size_t(size) * size * 4);
-        for (std::size_t i = 0; i < pixels.size(); i += 4) {
-            pixels[i + 0] = r;
-            pixels[i + 1] = g;
-            pixels[i + 2] = b;
-            pixels[i + 3] = 1.f;
-        }
-        std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
-        if (!out) {
-            ADD_FAILURE() << OIIO::geterror();
-
-            return false;
-        }
-        const OIIO::ImageSpec spec(size, size, 4, OIIO::TypeDesc::FLOAT);
-        const bool written = out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data());
-        const bool closed = out->close();
-        EXPECT_TRUE(written && closed) << out->geterror();
-
-        return written && closed;
     }
 
     /*

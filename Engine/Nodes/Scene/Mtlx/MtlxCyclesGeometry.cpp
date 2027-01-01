@@ -366,7 +366,11 @@ expandImage(MtlxExpansion& e)
     const std::string va = stringInput(e, "vaddressmode", "periodic");
     std::string extension = extensionOf(ua);
     Value outside;
-    if (ua != va || ua == "constant") {
+    if (udim) {
+        // Cycles picks a UDIM tile from the coordinates' integer part and applies the extension
+        // within it: wrapping an axis into 0..1, or testing it against 0..1, would leave one tile.
+        extension = (ua == va) ? extension : "clamp";
+    } else if (ua != va || ua == "constant") {
         // The extension serves both axes, so the axis that disagrees is wrapped before the lookup.
         // A constant axis is read through the black extension and replaced by the default input
         // wherever its coordinate leaves 0..1; with no constant axis the extension clamps.

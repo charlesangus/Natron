@@ -128,10 +128,15 @@
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "SceneTestEffect.h"
 #include "Tests/Native/NativeGolden.h"
+#include "UdimFileTestUtils.h"
 #include "UdimTilesTestEffect.h"
 #include "ofxNatron.h"
 
 NATRON_NAMESPACE_USING
+
+using UdimFileTestUtils::writeQuadWithUdimFile;
+using UdimFileTestUtils::writeTileExr;
+using UdimFileTestUtils::writeUdimQuad;
 
 namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda";
@@ -1701,97 +1706,6 @@ protected:
         layers.push_back(ImageLayerDesc("primId", std::vector<std::string>(1, "id")));
 
         return layers;
-    }
-
-    // A small opaque EXR of one colour, a tile of a UDIM file set.
-    static bool writeTileExr(const std::string& path,
-                             float r,
-                             float g,
-                             float b)
-    {
-        const int size = 4;
-        std::vector<float> pixels((std::size_t)size * (std::size_t)size * 4);
-        for (std::size_t i = 0; i < pixels.size(); i += 4) {
-            pixels[i + 0] = r;
-            pixels[i + 1] = g;
-            pixels[i + 2] = b;
-            pixels[i + 3] = 1.f;
-        }
-        std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
-        if (!out) {
-            ADD_FAILURE() << OIIO::geterror();
-
-            return false;
-        }
-        const OIIO::ImageSpec spec(size, size, 4, OIIO::TypeDesc::FLOAT);
-        const bool written = out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data());
-        const bool closed = out->close();
-        EXPECT_TRUE(written && closed) << out->geterror();
-
-        return written && closed;
-    }
-
-    // The mesh of a quad whose texture coordinates run 0 to 2 in u, so its left half shows tile 1001
-    // and its right half tile 1002, bound to material.
-    static std::string udimQuadMesh(const char* material)
-    {
-        return std::string("def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
-                           "    int[] faceVertexCounts = [4]\n"
-                           "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
-                           "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
-                           "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
-                           "    uniform token subdivisionScheme = \"none\"\n"
-                           "    rel material:binding = <")
-            + material + ">\n}\n";
-    }
-
-    // udimQuadMesh() bound to /Live, which the graph's material authors.
-    static bool writeUdimQuad(const std::string& path)
-    {
-        std::ofstream file(path.c_str());
-        file << "#usda 1.0\n(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
-             << udimQuadMesh("/Live");
-
-        return bool(file);
-    }
-
-    // udimQuadMesh() bound instead to an emissive UsdPreviewSurface of its own layer, which reads
-    // the UDIM file texturePath as written.
-    static bool writeQuadWithUdimFile(const std::string& path,
-                                      const std::string& texturePath)
-    {
-        std::ofstream file(path.c_str());
-        file << "#usda 1.0\n(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
-             << udimQuadMesh("/Saved")
-             << "def Material \"Saved\"\n{\n"
-                "    token outputs:surface.connect = </Saved/Surface.outputs:surface>\n"
-                "    def Shader \"Surface\"\n    {\n"
-                "        uniform token info:id = \"UsdPreviewSurface\"\n"
-                "        color3f inputs:diffuseColor = (0, 0, 0)\n"
-                "        float inputs:metallic = 0\n"
-                "        float inputs:roughness = 1\n"
-                "        int inputs:useSpecularWorkflow = 1\n"
-                "        color3f inputs:specularColor = (0, 0, 0)\n"
-                "        color3f inputs:emissiveColor.connect = </Saved/Texture.outputs:rgb>\n"
-                "        token outputs:surface\n"
-                "    }\n"
-                "    def Shader \"Texture\"\n    {\n"
-                "        uniform token info:id = \"UsdUVTexture\"\n"
-                "        asset inputs:file = @"
-             << texturePath
-             << "@\n"
-                "        token inputs:sourceColorSpace = \"auto\"\n"
-                "        float2 inputs:st.connect = </Saved/St.outputs:result>\n"
-                "        float3 outputs:rgb\n"
-                "    }\n"
-                "    def Shader \"St\"\n    {\n"
-                "        uniform token info:id = \"UsdPrimvarReader_float2\"\n"
-                "        string inputs:varname = \"st\"\n"
-                "        float2 outputs:result\n"
-                "    }\n"
-                "}\n";
-
-        return bool(file);
     }
 
     /**

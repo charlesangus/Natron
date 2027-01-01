@@ -26,12 +26,14 @@
 #include "LiveTextureSceneIndex.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -246,11 +248,76 @@ private:
     // The files of the materials the last forget() removed.
     std::vector<LiveTextureBufferConstPtr> _retired;
 };
+
+/*
+ * Hydra filters a material's network again on every read of it, so the tiles of its UDIM files on
+ * disk are remembered, and a warning about them is posted once until what it says changes.
+ */
+class UdimFiles {
+public:
+    enum ConcernEnum {
+        eConcernBeyondUsd,
+        eConcernNoTile,
+        eConcernGaps,
+        eConcernTooManyTiles
+    };
+
+    UdimFileTiles tiles(const std::string& path)
+    {
+        return _listings.get(path);
+    }
+
+    // Posts message about concern for node of material unless it was the last posted for it; an
+    // empty message says the concern no longer applies, so that it is posted again if it returns.
+    void report(const SdfPath& material,
+                const TfToken& node,
+                ConcernEnum concern,
+                const std::string& message)
+    {
+        const Key key(material, node, concern);
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (message.empty()) {
+                _posted.erase(key);
+
+                return;
+            }
+            std::string& posted = _posted[key];
+            if (posted == message) {
+                return;
+            }
+            posted = message;
+        }
+        qWarning().noquote() << QString::fromStdString(message);
+    }
+
+    void forget(const SdfPathVector& paths)
+    {
+        _listings.clear();
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (std::map<Key, std::string>::iterator it = _posted.begin(); it != _posted.end();) {
+            const SdfPath& material = std::get<0>(it->first);
+            if (std::any_of(paths.begin(), paths.end(), [&material](const SdfPath& path) { return material.HasPrefix(path); })) {
+                it = _posted.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+private:
+    typedef std::tuple<SdfPath, TfToken, int> Key;
+
+    UdimFileTilesCache _listings;
+    std::mutex _mutex;
+    std::map<Key, std::string> _posted;
+};
 } // namespace LiveTextureSceneIndex
 
 namespace {
 using LiveTextureSceneIndex::MaterialFilter;
 using LiveTextureSceneIndex::TextureHolds;
+using LiveTextureSceneIndex::UdimFiles;
 
 const TfToken&
 usdTextureType()
@@ -458,7 +525,7 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
  *
  * MoonRay's MaterialX image shaders find the tiles themselves only in scalar mode: vectorized, their
  * image shader returns the fatal colour for every UDIM file. The filter expands the node per tile,
- * as for Storm (expandUdimImage()), with the gaps in the missing colour.
+ * as for Storm (expandUdimImage()), with the missing colour wherever no tile is.
  */
 std::string
 udimTextureName(const HdMaterialNetworkInterface* network,
@@ -471,6 +538,7 @@ udimTextureName(const HdMaterialNetworkInterface* network,
 // The tiles found, none when the node was given the missing colour or was left as it is.
 UdimFileTiles
 layOutUdimFile(HdMaterialNetworkInterface* network,
+               UdimFiles& udimFiles,
                const TfToken& node,
                const std::string& path,
                MaterialFilter::RendererEnum renderer)
@@ -482,22 +550,24 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
     if (!UsdShadeUdimUtils::IsUdimIdentifier(path) || (cycles && !network->GetNodeParameterValue(node, tilesParameter).IsEmpty())) {
         return UdimFileTiles();
     }
-    UdimFileTiles tiles = listUdimFileTiles(path);
+    UdimFileTiles tiles = udimFiles.tiles(path);
     const std::string texture = udimTextureName(network, node, path);
+    const SdfPath material = network->GetMaterialPrimPath();
 
-    if (!tiles.beyond.empty()) {
-        qWarning().noquote() << QString::fromStdString(texture + " has tiles " + joinUdimTiles(tiles.beyond) + " above " + std::to_string(LiveTextureSource::kLastUsdUdimTile)
-                                                       + ", the last tile USD looks for, and they do not show.");
-    }
+    udimFiles.report(material, node, UdimFiles::eConcernBeyondUsd,
+                     tiles.beyond.empty() ? std::string()
+                                          : texture + " has tiles " + joinUdimTiles(tiles.beyond) + " above " + std::to_string(LiveTextureSource::kLastUsdUdimTile)
+                             + ", the last tile USD looks for, and they do not show.");
+    udimFiles.report(material, node, UdimFiles::eConcernNoTile, tiles.found.empty() ? texture + " has no tile on disk, so the missing colour is used." : std::string());
     if (tiles.found.empty()) {
-        qWarning().noquote() << QString::fromStdString(texture + " has no tile on disk, so the missing colour is used.");
+        udimFiles.report(material, node, UdimFiles::eConcernGaps, std::string());
         replaceWithMissingColour(network, node, cycles);
 
         return tiles;
     }
-    if (!tiles.gaps.empty()) {
-        qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ((cycles || moonRay) ? ", so they show the missing colour." : ", so they show black."));
-    }
+    udimFiles.report(material, node, UdimFiles::eConcernGaps,
+                     tiles.gaps.empty() ? std::string()
+                                        : texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ((cycles || moonRay) ? ", so they show the missing colour." : ", so they show black."));
     if (cycles) {
         const std::vector<int> laidOut = tiles.laidOut();
         network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(laidOut.begin(), laidOut.end())));
@@ -511,6 +581,7 @@ void expandUdimImage(HdMaterialNetworkInterface* network, const TfToken& node, c
 void
 filterNetwork(HdMaterialNetworkInterface* network,
               TextureHolds& holds,
+              UdimFiles& udimFiles,
               bool cycles)
 {
     static const TfToken sourceColorSpace("sourceColorSpace");
@@ -549,10 +620,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 // left relative is looked for in the working directory, where the resolver looks for
                 // an unanchored path and Cycles opens a relative file name.
                 const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererCycles);
+                layOutUdimFile(network, udimFiles, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererCycles);
             } else if (!cycles && !materialXImageType(type).empty()) {
                 const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                UdimFileTiles tiles = layOutUdimFile(network, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
+                UdimFileTiles tiles = layOutUdimFile(network, udimFiles, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
                 if (!tiles.found.empty()) {
                     expansions.emplace_back(node, std::move(tiles));
                 }
@@ -619,11 +690,23 @@ filterNetwork(HdMaterialNetworkInterface* network,
 }
 
 /*
- * The texture units a Storm material can have to itself: GL guarantees a shader stage 16, and
- * Storm binds up to five of its own beside the material's, the dome light's four and the texture
- * a MaterialX material's environment lighting falls back to.
+ * Storm binds up to five textures of its own beside a material's: the dome light's four and the
+ * texture a MaterialX material's environment lighting falls back to.
  */
-const std::size_t kStormMaterialTextureUnits = 11;
+const int kStormOwnTextureUnits = 5;
+// What GL guarantees a fragment shader, for when no Storm context has been seen yet.
+const int kGlMinimumTextureUnits = 16;
+
+std::atomic<int> g_stormTextureUnits(0);
+
+// The texture units a Storm material can have to itself on the GPU Storm last drew with.
+std::size_t
+stormMaterialTextureUnits()
+{
+    const int perStage = g_stormTextureUnits.load();
+
+    return (std::size_t)std::max(0, ((perStage > 0) ? perStage : kGlMinimumTextureUnits) - kStormOwnTextureUnits);
+}
 
 /*
  * Storm binds a UDIM file as a texture array, which the shader MaterialX generates for an image node
@@ -636,7 +719,7 @@ const std::size_t kStormMaterialTextureUnits = 11;
  *
  * For MoonRay the network is already MoonRay's, whose texcoord shader returns v negated, so the
  * coordinates read for a node that connects none are flipped back; and there the texture is the
- * missing colour wherever no tile is, once the set has a gap.
+ * missing colour wherever no tile is, the gaps and outside the set alike, as in Cycles.
  */
 void
 expandUdimImage(HdMaterialNetworkInterface* network,
@@ -774,7 +857,7 @@ expandUdimImage(HdMaterialNetworkInterface* network,
         network->SetNodeInputConnection(pick, in1Name, output(image));
         if (!previous.IsEmpty()) {
             network->SetNodeInputConnection(pick, in2Name, output(previous));
-        } else if (moonRay && !tiles.gaps.empty()) {
+        } else if (moonRay) {
             const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
             const VtValue missing = missingOutput(colour, type, outName);
             if (!missing.IsEmpty()) {
@@ -821,9 +904,11 @@ expandUdimImage(HdMaterialNetworkInterface* network,
  * get the missing colour: past the limit, the whole material would not compile.
  */
 void
-filterStormNetwork(HdMaterialNetworkInterface* network)
+filterStormNetwork(HdMaterialNetworkInterface* network,
+                   UdimFiles& udimFiles)
 {
     const std::string prefix = kLiveTextureScheme "://";
+    const std::size_t materialUnits = stormMaterialTextureUnits();
     std::size_t units = 0;
     std::vector<std::pair<TfToken, std::pair<std::string, UdimFileTiles>>> expansions;
 
@@ -847,7 +932,7 @@ filterStormNetwork(HdMaterialNetworkInterface* network)
             units += nodeUnits;
             continue;
         }
-        UdimFileTiles tiles = layOutUdimFile(network, node, path, MaterialFilter::eRendererStorm);
+        UdimFileTiles tiles = layOutUdimFile(network, udimFiles, node, path, MaterialFilter::eRendererStorm);
         if (tiles.found.empty()) {
             continue;
         }
@@ -859,14 +944,16 @@ filterStormNetwork(HdMaterialNetworkInterface* network)
     }
     for (const std::pair<TfToken, std::pair<std::string, UdimFileTiles>>& expansion : expansions) {
         const UdimFileTiles& tiles = expansion.second.second;
-        if (units + tiles.found.size() > kStormMaterialTextureUnits) {
-            const std::size_t room = (units < kStormMaterialTextureUnits) ? kStormMaterialTextureUnits - units : 0;
-            qWarning().noquote() << QString::fromStdString(udimTextureName(network, expansion.first, expansion.second.first) + " has " + std::to_string(tiles.found.size())
-                                                           + " tiles, too many UDIM tiles for Storm's MaterialX path, which binds a texture per tile and has room for "
-                                                           + std::to_string(room) + " more in this material, so the missing colour is used.");
+        if (units + tiles.found.size() > materialUnits) {
+            const std::size_t room = (units < materialUnits) ? materialUnits - units : 0;
+            udimFiles.report(network->GetMaterialPrimPath(), expansion.first, UdimFiles::eConcernTooManyTiles,
+                             udimTextureName(network, expansion.first, expansion.second.first) + " has " + std::to_string(tiles.found.size())
+                                 + " tiles, too many UDIM tiles for Storm's MaterialX path, which binds a texture per tile and has room for " + std::to_string(room)
+                                 + " more in this material on this GPU, so the missing colour is used.");
             replaceWithMissingColour(network, expansion.first, false);
             continue;
         }
+        udimFiles.report(network->GetMaterialPrimPath(), expansion.first, UdimFiles::eConcernTooManyTiles, std::string());
         units += tiles.found.size();
         expandUdimImage(network, expansion.first, tiles, false);
     }
@@ -1053,9 +1140,16 @@ registerSceneIndices()
     });
 }
 
+void
+setStormTextureImageUnits(int units)
+{
+    g_stormTextureUnits = units;
+}
+
 MaterialFilter::MaterialFilter(RendererEnum renderer)
     : _holds(std::make_shared<TextureHolds>())
     , _vdbHolds(std::make_shared<VdbMapSceneIndex::VdbMapHolds>())
+    , _udimFiles(std::make_shared<UdimFiles>())
     , _renderer(renderer)
 {
 }
@@ -1064,12 +1158,12 @@ void
 MaterialFilter::operator()(HdMaterialNetworkInterface* network) const
 {
     if (_renderer == eRendererStorm) {
-        filterStormNetwork(network);
+        filterStormNetwork(network, *_udimFiles);
 
         return;
     }
     const bool cycles = (_renderer == eRendererCycles);
-    filterNetwork(network, *_holds, cycles);
+    filterNetwork(network, *_holds, *_udimFiles, cycles);
     if (cycles) {
         transformsToMappingNodes(network);
     } else {
@@ -1082,6 +1176,7 @@ MaterialFilter::forget(const SdfPathVector& paths) const
 {
     _holds->forget(paths);
     _vdbHolds->forget(paths);
+    _udimFiles->forget(paths);
 }
 
 MaterialFilter

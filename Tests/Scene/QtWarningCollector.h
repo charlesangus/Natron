@@ -87,6 +87,17 @@ public:
         });
     }
 
+    // How many warnings hold both a and b.
+    std::size_t count(const std::string& a,
+                      const std::string& b) const
+    {
+        std::lock_guard<std::mutex> lock(QtWarningCollectorState::mutex);
+
+        return (std::size_t)std::count_if(_warnings.begin(), _warnings.end(), [&](const std::string& warning) {
+            return (warning.find(a) != std::string::npos) && (warning.find(b) != std::string::npos);
+        });
+    }
+
     // Every warning kept, one per line, for a failure's message.
     std::string all() const
     {

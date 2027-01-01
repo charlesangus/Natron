@@ -63,7 +63,7 @@ class VdbMapHolds;
  *
  * MoonRay's filter also gives its VDB maps their files (VdbMapSceneIndex.h). MoonRay's vectorized
  * MaterialX image shaders cannot read a UDIM file, so the filter expands such an image node into one
- * per tile, as for Storm, with the missing colour where the set has a gap; with no tile on disk at
+ * per tile, as for Storm, with the missing colour wherever no tile is; with no tile on disk at
  * all, the image node gives way to the missing colour.
  *
  * Storm's filter only sees to UDIM files on disk: with no tile on disk, Storm would draw the texture
@@ -75,8 +75,16 @@ class VdbMapHolds;
  **/
 namespace LiveTextureSceneIndex {
 class TextureHolds;
+class UdimFiles;
 
 void registerSceneIndices();
+
+/**
+ * @brief Gives the texture units a fragment shader has on the GPU Storm draws with, from which the
+ * tiles a Storm MaterialX material can bind are known; until it is called, GL's guaranteed 16.
+ * MT-safe.
+ **/
+void setStormTextureImageUnits(int units);
 
 /**
  * @brief The filter one scene index applies, whose copies share what it holds: every file it hands
@@ -111,6 +119,7 @@ public:
 private:
     std::shared_ptr<TextureHolds> _holds;
     std::shared_ptr<VdbMapSceneIndex::VdbMapHolds> _vdbHolds;
+    std::shared_ptr<UdimFiles> _udimFiles;
     RendererEnum _renderer;
 };
 

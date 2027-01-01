@@ -78,14 +78,19 @@
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 #include "LightLevelsTestUtils.h"
+#include "ParityGoldenTestUtils.h"
 #include "QtWarningCollector.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "Tests/Native/NativeGolden.h"
 #include "Tests/TestWatchdog.h"
+#include "UdimFileTestUtils.h"
 
 NATRON_NAMESPACE_USING
+
+using UdimFileTestUtils::writeTileExr;
+using UdimFileTestUtils::writeUdimQuad;
 
 namespace {
 const int kSize = 64;
@@ -98,17 +103,10 @@ const double kTileTo = 0.4;
 // colours shown unlit, so only sampling noise and filtering at the quad's edges tell them apart.
 const double kAcrossDelegatesTolerance = 0.05;
 
-/*
- * The tolerances of a delegate's render against its golden: a pixel differs when a channel is off
- * by more than channel, up to differing of them may, and the mean difference stays under mean.
- * Cycles' run-time-picked CPU kernels and fast math move a pixel by a sixteenth of what it carries
- * at 16 samples; MoonRay at 2 samples by one half step of its fine passes.
- */
-struct GoldenTolerance {
-    float channel;
-    double differing;
-    double mean;
-};
+typedef ParityGoldenTestUtils::Tolerance GoldenTolerance;
+
+// Cycles' run-time-picked CPU kernels and fast math move a pixel by a sixteenth of what it carries
+// at 16 samples; MoonRay at 2 samples by one half step of its fine passes.
 
 const GoldenTolerance kCyclesTolerance = { 0.08f, 0.01, 0.005 };
 const GoldenTolerance kMoonRayTolerance = { 0.02f, 0.01, 0.005 };
@@ -122,60 +120,12 @@ moonRaySamples(int samples)
     return settings;
 }
 
-// Records rgba as the golden case when NATRON_GOLDEN_RECORD_DIR is set, otherwise compares it to the
-// recorded one within tolerance.
 void
 matchGolden(const RenderedPlane& rgba,
             const char* goldenCase,
             const GoldenTolerance& tolerance)
 {
-    const ImageLayerDesc layer = ImageLayerDesc::getRGBAComponents();
-    const std::string recordDir = goldenRecordDir();
-    std::string error;
-    if (!recordDir.empty()) {
-        ParityF32Image image;
-        image.width = rgba.window.width();
-        image.height = rgba.window.height();
-        image.nComps = (int)rgba.channels.size();
-        image.pixels = rgba.pixels;
-        const std::string path = parityReferencePath(recordDir, kGoldenGroup, goldenCase, 0, layer);
-        EXPECT_TRUE(writeParityF32(path, image, &error)) << "cannot record: " << error;
-        std::cout << "[ golden ] recorded " << path << std::endl;
-
-        return;
-    }
-    const std::string refDir = goldenReferenceDir();
-    const std::string path = parityReferencePath(refDir, kGoldenGroup, goldenCase, 0, layer);
-    ParityF32Image reference;
-    if (!readParityF32(path, &reference, &error)) {
-        ADD_FAILURE() << "no golden reference " << path << " (" << error << "). Record it in the published build image "
-                      << "by running this test with NATRON_GOLDEN_RECORD_DIR=" << refDir << " and commit the file.";
-
-        return;
-    }
-    ASSERT_EQ(rgba.window.width(), reference.width) << path;
-    ASSERT_EQ(rgba.window.height(), reference.height) << path;
-    ASSERT_EQ((int)rgba.channels.size(), reference.nComps) << path;
-    ASSERT_EQ(rgba.pixels.size(), reference.pixels.size()) << path;
-
-    const int nComps = reference.nComps;
-    const std::size_t pixels = reference.pixels.size() / (std::size_t)nComps;
-    std::size_t differing = 0;
-    double sum = 0.;
-    float worst = 0.f;
-    for (std::size_t p = 0; p < pixels; ++p) {
-        bool differs = false;
-        for (int k = 0; k < nComps; ++k) {
-            const float d = std::fabs(rgba.pixels[p * nComps + k] - reference.pixels[p * nComps + k]);
-            sum += d;
-            differs = differs || !(d <= tolerance.channel);
-            worst = std::max(worst, d);
-        }
-        differing += differs ? 1 : 0;
-    }
-    const double mean = sum / (double)reference.pixels.size();
-    EXPECT_LE((double)differing, tolerance.differing * (double)pixels) << differing << " of " << pixels << " pixels differ from " << path << "; worst " << worst;
-    EXPECT_LE(mean, tolerance.mean) << "mean difference from " << path << "; worst " << worst;
+    ParityGoldenTestUtils::matchParityGolden(rgba, kGoldenGroup, goldenCase, tolerance);
 }
 
 // The mean colour of each tile's pixels on the quad, tile 1001 on its left half, 1002 on its right.
@@ -271,52 +221,6 @@ protected:
         node->getPersistentMessage(&message, &type, false);
 
         return message.toStdString();
-    }
-
-    static bool writeUdimQuad(const std::string& path)
-    {
-        std::ofstream file(path.c_str());
-
-        file << "#usda 1.0\n"
-                "(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
-                "def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
-                "    int[] faceVertexCounts = [4]\n"
-                "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
-                "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
-                "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
-                "    uniform token subdivisionScheme = \"none\"\n"
-                "    rel material:binding = </Live>\n"
-                "}\n";
-
-        return bool(file);
-    }
-
-    // A small opaque EXR of one colour, a tile of a UDIM file set.
-    static bool writeTileExr(const std::string& path,
-                             float r,
-                             float g,
-                             float b)
-    {
-        const int size = 4;
-        std::vector<float> pixels(std::size_t(size) * size * 4);
-        for (std::size_t i = 0; i < pixels.size(); i += 4) {
-            pixels[i + 0] = r;
-            pixels[i + 1] = g;
-            pixels[i + 2] = b;
-            pixels[i + 3] = 1.f;
-        }
-        std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
-        if (!out) {
-            ADD_FAILURE() << OIIO::geterror();
-
-            return false;
-        }
-        const OIIO::ImageSpec spec(size, size, 4, OIIO::TypeDesc::FLOAT);
-        const bool written = out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data());
-        const bool closed = out->close();
-        EXPECT_TRUE(written && closed) << out->geterror();
-
-        return written && closed;
     }
 
     /*

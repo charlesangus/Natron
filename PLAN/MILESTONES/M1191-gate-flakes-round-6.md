@@ -73,7 +73,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - verify: `--repeat-test '^USDRenderMoonRayTest$:50' --repeat-parallel 6` (debug) with no FAILED iteration.
   - size: M
 
-- [ ] M1191.P1.T10 — Dock the Scene Graph panel in scene_armed_pick.py before reading its rows
+- [x] M1191.P1.T10 — Dock the Scene Graph panel in scene_armed_pick.py before reading its rows
   - files: `Tests/gui/scene_armed_pick.py`
   - approach: dock the panel first with a pane split and `app.moveTab("sceneGraph", ...)`, as `Tests/gui/m600_nodes_selection.py:388-401` does, then wait for its rows.
   - verify: the script passes under a local GUI run from a gate AppImage (gui-local.sh), then in the remote gate's `--gui` step.
@@ -88,3 +88,4 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2026-12-31 — T5 root cause: a lost wake-up in the live-session read loops (`SessionClient.cpp`, `SessionHost.cpp`). Handling a message can run the event loop (the project load on join), and Qt doesn't re-emit `readyRead` while its slot runs, so bytes arriving mid-load sat unread. In `ADuplicateOwnerPicksTheFirst` no later traffic arrives to flush them. Both loops now continue while unread bytes remain (code 3a279b28e0). Gate adds 100 repeats of the case and the whole LiveSession group.
 - 2026-12-31 — T6: no code bug found. The prepare/stop orderings, the wake-ups and `pumpUntil` all check out. The #911 log shows the whole suite at about 2x its retry time, with a neighbour's single prepare at 9.4 s against the 10 s bound, so the failure is most likely a slow prepare under debug/llvmpipe load. An alternative, unproven: a queued input change runs `cancelPaintPrepare()` (`TexturePaintBase.cpp` `onInputChanged`) and nothing re-requests it. The bound stays; the two assertions now print prepareActive, generation and waitedMs (code 93c1600843), so the next failure tells the two apart. Follow up then.
 - 2026-12-31 — T7 root cause: the wrong mip-1 values were level 0 halved. An entry built by the earlier mip-1 request survived `clearEverything()` because `Cache::clear` skips held entries, and the pool thread's `FrameFuture` still held a copy of the root planes after `finish()` (`RenderScheduler.cpp` `runOneTask`; the test helper copied them with `getRootPlanes()`). New `FrameFuture::takeRootPlanes()` moves them out, and `Tests/RenderBothWays.cpp` uses it (code 525ec5600d). The `RenderScheduler.cpp` edit is a new additive method, away from M492 - Image-Driven Warp Providers' ranges (natron-executor-5). The ~40 other `getRootPlanes()` callers keep copy semantics.
+- 2026-12-31 — T10 (code 626156614c): the script docks the Scene Graph to the right of the viewer pane before waiting for its rows. It is verified by the gate's `--gui Tests/gui/scene_armed_pick.py` step.

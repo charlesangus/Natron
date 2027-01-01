@@ -51,6 +51,31 @@
 using std::cout; using std::endl;
 NATRON_NAMESPACE_ENTER
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// A label whose minimum and maximum sizes are equal posts no layout request when its text changes,
+// so the text of a pointer move repaints that label alone instead of laying the bar and the viewer
+// out again. The width only ever grows, to fit plain, which is measured in the label's font: the
+// rich text is set in the same face at a size no larger.
+void
+setFixedSizeText(Label* label,
+                 const QString& richText,
+                 const QString& plain)
+{
+    if (label->text() == richText) {
+        return;
+    }
+    const QMargins margins = label->contentsMargins();
+    const QFontMetrics fm = label->fontMetrics();
+    const int needed = fm.horizontalAdvance(plain) + fm.horizontalAdvance(QLatin1Char(' ')) + margins.left() + margins.right() + 2 * label->margin();
+    if (needed > label->minimumWidth()) {
+        label->setFixedWidth(needed);
+    }
+    label->setText(richText);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 InfoViewerWidget::InfoViewerWidget(const QString& description,
                                    QWidget* parent)
     : QWidget(parent)
@@ -160,21 +185,21 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
     {
         QFontMetrics fm = coordMouse->fontMetrics();
         int width = fm.horizontalAdvance( QString::fromUtf8("x=00000 y=00000") );
-        coordMouse->setMinimumWidth(width);
+        coordMouse->setFixedSize(width, fm.height());
     }
 
     colorSource = new Label(this);
     {
         QFontMetrics fm = colorSource->fontMetrics();
         int width = fm.horizontalAdvance(QString::fromUtf8("out "));
-        colorSource->setMinimumWidth(width);
+        colorSource->setFixedSize(width, fm.height());
     }
 
     rgbaValues = new Label(this);
     {
         QFontMetrics fm = rgbaValues->fontMetrics();
         int width = fm.horizontalAdvance( QString::fromUtf8("0.00000 0.00000 0.00000 ~ ") );
-        rgbaValues->setMinimumWidth(width);
+        rgbaValues->setFixedSize(width, fm.height());
     }
 
     color = new Label(this);
@@ -184,7 +209,7 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
     {
         QFontMetrics fm = hvl_lastOption->fontMetrics();
         int width = fm.horizontalAdvance( QString::fromUtf8("H:000 S:0.00 V:0.00 L:0.00000") );
-        hvl_lastOption->setMinimumWidth(width);
+        hvl_lastOption->setFixedSize(width, fm.height());
     }
 
     layout->addWidget(descriptionLabel);
@@ -368,8 +393,24 @@ InfoViewerWidget::setColor(float r,
     if (_colorApprox) {
         values.prepend( QString::fromUtf8("<b> ~ </b>") );
     }
-    rgbaValues->setText(values);
-    rgbaValues->update();
+    QString plainValues = _colorApprox ? QString::fromUtf8(" ~ ") : QString();
+    switch (_comp.getNumComponents()) {
+    case 1:
+        plainValues += aS;
+        break;
+    case 2:
+        plainValues += rS + QString::fromUtf8("  ") + gS + QString::fromUtf8("  ");
+        break;
+    case 3:
+        plainValues += rS + QString::fromUtf8("  ") + gS + QString::fromUtf8("  ") + bS;
+        break;
+    case 4:
+        plainValues += rS + QString::fromUtf8("  ") + gS + QString::fromUtf8("  ") + bS + QString::fromUtf8("  ") + aS;
+        break;
+    default:
+        break;
+    }
+    setFixedSizeText(rgbaValues, values, plainValues);
     float h, s, v, l;
     // Nuke's HSV display is based on sRGB until Nuke 8, an L is Rec.709.
     // see https://community.foundry.com/discuss/topic/100271
@@ -384,10 +425,12 @@ InfoViewerWidget::setColor(float r,
     }
     QColor col;
     col.setRgbF(Image::clamp<double>(pick[0], 0., 1.), Image::clamp<double>(pick[1], 0., 1.), Image::clamp<double>(pick[2], 0., 1.));
-    QPixmap pix(15, 15);
-    pix.fill(col);
-    color->setPixmap(pix);
-    color->update();
+    if (col != _swatchColor) {
+        _swatchColor = col;
+        QPixmap pix(15, 15);
+        pix.fill(col);
+        color->setPixmap(pix);
+    }
 
     const QFont &hsvFont = hvl_lastOption->font();
     // Nuke 5-8 version used sRGB colors to compute HSV
@@ -418,8 +461,7 @@ InfoViewerWidget::setColor(float r,
                      .arg(hsvFont.family())
                      .arg(hsvFont.pixelSize());
 
-    hvl_lastOption->setText(hsvlValues);
-    hvl_lastOption->update();
+    setFixedSizeText(hvl_lastOption, hsvlValues, QString::fromUtf8("H:%1 S:%2 V:%3  L:%4").arg(hS).arg(sS).arg(vS).arg(lS));
 } // setColor
 
 void
@@ -432,10 +474,12 @@ InfoViewerWidget::setColorSource(bool fromInput,
         source += tr(" before Viewer Process");
     }
 
-    colorSource->setText(QString::fromUtf8("<font color=\"#DBE0E0\" face=\"%2\" size=%3>%1</font>")
-                             .arg(source)
-                             .arg(font.family())
-                             .arg(font.pixelSize()));
+    setFixedSizeText(colorSource,
+                     QString::fromUtf8("<font color=\"#DBE0E0\" face=\"%2\" size=%3>%1</font>")
+                         .arg(source)
+                         .arg(font.family())
+                         .arg(font.pixelSize()),
+                     source);
 }
 
 void
@@ -461,7 +505,7 @@ InfoViewerWidget::setMousePos(QPoint p)
                 .arg(p.y())
                 .arg(font.family())
                 .arg(font.pixelSize());
-    coordMouse->setText(coord);
+    setFixedSizeText(coordMouse, coord, QString::fromUtf8("x=%1 y=%2").arg(p.x()).arg(p.y()));
 }
 
 

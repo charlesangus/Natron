@@ -617,6 +617,15 @@ public:
     // The image the picker reads: the Viewer Process's input while one applies, else the one drawn.
     ImagePtr getPickedImage(int textureIndex, unsigned int mipmapLevel) const;
 
+#ifdef NATRON_HAVE_GPU
+private:
+    void startRootDownload(int textureIndex, unsigned int mipmapLevel, const GpuDeviceImagePtr& root) const;
+    // Installs a root downloaded in the background as the level's RAM image, then picks again.
+    void takeDownloadedRoot(int textureIndex, unsigned int mipmapLevel, const DeviceImagePtr& root, const ImagePtr& image);
+
+public:
+#endif
+
     /**
      * @brief Get the color of the currently displayed image at position x,y.
      * r, g, b and a are the rendered image's scene-referred values, before gain, gamma

@@ -3536,7 +3536,14 @@ ViewerGL::updateColorPicker(int textureIndex,
                    ( imgPosCanonical.y() >= formatCanonical.bottom() ) &&
                    ( imgPosCanonical.y() < formatCanonical.top() ) ) ) {
                 //imgPos must be in canonical coordinates
+#ifdef NATRON_HAVE_GPU
+                const bool pickedWithoutWaiting = _imp->pickWithoutWaiting;
+                _imp->pickWithoutWaiting = true;
+#endif
                 picked = pickColorAt(imgPosCanonical.x(), imgPosCanonical.y(), textureIndex, resolvePickOutput(_imp->viewerTab->getGui(), false), &r, &g, &b, &a, &mmLevel, &fromInput);
+#ifdef NATRON_HAVE_GPU
+                _imp->pickWithoutWaiting = pickedWithoutWaiting;
+#endif
             }
         }
     }
@@ -6129,6 +6136,55 @@ lastRenderedTileAt(TextureInfo& info,
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+#ifdef NATRON_HAVE_GPU
+void
+ViewerGL::startRootDownload(int textureIndex,
+                            unsigned int mipmapLevel,
+                            const GpuDeviceImagePtr& root) const
+{
+    ViewerGL* self = const_cast<ViewerGL*>(this);
+    _imp->rootDownload.start(root, [self, textureIndex, mipmapLevel](const DeviceImagePtr& downloadedRoot, const ImagePtr& image) {
+        self->takeDownloadedRoot(textureIndex, mipmapLevel, downloadedRoot, image);
+    });
+}
+
+void
+ViewerGL::takeDownloadedRoot(int textureIndex,
+                             unsigned int mipmapLevel,
+                             const DeviceImagePtr& root,
+                             const ImagePtr& image)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    {
+        QMutexLocker l(&_imp->lastRenderedImageMutex);
+        TextureInfo& info = _imp->displayTextures[textureIndex];
+        // A newer frame replaced the root while it downloaded.
+        if ((mipmapLevel >= info.lastRenderedDeviceTiles.size()) || (info.lastRenderedDeviceTiles[mipmapLevel].get() != root.get())) {
+            return;
+        }
+        if (image) {
+            info.lastRenderedDeviceTiles[mipmapLevel].reset();
+            info.lastRenderedTiles[mipmapLevel] = image;
+            info.memoryHeldByLastRenderedImages += image->size();
+            getInternalNode()->registerPluginMemory(image->size());
+            _imp->failedRootDownload[textureIndex] = NULL;
+        } else if (_imp->failedRootDownload[textureIndex] == root.get()) {
+            return;
+        } else {
+            _imp->failedRootDownload[textureIndex] = root.get();
+        }
+    }
+    // A root the hand-off still pins refuses the download, so it is released for the retry the
+    // picker makes below.
+    if (!image && _imp->handoff) {
+        _imp->handoff->unpinRoots();
+    }
+    if (underMouse()) {
+        updateColorPicker(textureIndex);
+    }
+}
+#endif
+
 ImagePtr
 ViewerGL::getLastRenderedImage(int textureIndex) const
 {
@@ -6191,6 +6247,17 @@ ViewerGL::getLastRenderedImageByMipmapLevel(int textureIndex,
     assert(info.lastRenderedTiles.size() > mipmapLevel);
 
     ViewerInstance* internalNode = getInternalNode();
+#ifdef NATRON_HAVE_GPU
+    if (_imp->pickWithoutWaiting && !info.lastRenderedTiles[mipmapLevel] && info.lastRenderedDeviceTiles[mipmapLevel]) {
+        // The download waits for the device to finish the frame, which the main thread must not do
+        // on every pointer move.
+        const GpuDeviceImagePtr root = info.lastRenderedDeviceTiles[mipmapLevel];
+        l.unlock();
+        startRootDownload(textureIndex, mipmapLevel, root);
+
+        return ImagePtr();
+    }
+#endif
     bool failedDownload = false;
     ImagePtr mipmap = lastRenderedTileAt(info, mipmapLevel, internalNode, handoff, &failedDownload);
     if (mipmap) {

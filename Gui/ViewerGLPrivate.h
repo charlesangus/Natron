@@ -60,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/OverlayImageRenderer.h"
 #include "Gui/TextRenderer.h"
 #include "Gui/ViewerGL.h"
+#include "Gui/ViewerRootDownload.h"
 #include "Gui/ZoomContext.h"
 
 #define WIPE_MIX_HANDLE_LENGTH 50.
@@ -232,6 +233,13 @@ struct ViewerGL::Implementation
     std::unique_ptr<ViewerHandoff> handoff;
     // Releases the hand-off when the widget's context goes away, as it does when the viewer moves to another window.
     QMetaObject::Connection handoffContextConnection;
+    // Downloads the roots of lastRenderedDeviceTiles the hover picker reads, off the main thread.
+    ViewerRootDownload rootDownload;
+    // Set while the hover picker reads a pixel: a level still on the device is then downloaded in
+    // the background, and the picker asks again once it has arrived.
+    bool pickWithoutWaiting = false;
+    // Per texture, the root whose background download last failed, so that it is retried only once.
+    const DeviceImage* failedRootDownload[2] = { NULL, NULL };
 #endif
     InfoViewerWidget* infoViewer[2]; /*!< Pointer to the info bar below the viewer holding pixel/mouse/format related info*/
     ViewerTab* const viewerTab; /*!< Pointer to the viewer tab GUI*/

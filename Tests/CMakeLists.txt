@@ -610,6 +610,7 @@ set(GuiTests_SOURCES
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
     HotboxMenu_Test.cpp
+    InfoViewerWidget_Test.cpp
     KernelCodeEditEditing_Test.cpp
     KernelCodeEditSync_Test.cpp
     KernelCompletion_Test.cpp
@@ -675,6 +676,7 @@ set(GuiTests_SOURCES
     ValueKnobEditModeTarget_Test.cpp
     VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
+    ViewerRootDownload_Test.cpp
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp

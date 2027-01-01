@@ -33,10 +33,11 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QWidget>
+#include <QColor>
 #include <QPoint>
 #include <QSize>
 #include <QVector4D>
+#include <QWidget>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -124,6 +125,7 @@ private:
     bool _colorValid;
     bool _colorApprox;
     double currentColor[4];
+    QColor _swatchColor;
 };
 
 NATRON_NAMESPACE_EXIT

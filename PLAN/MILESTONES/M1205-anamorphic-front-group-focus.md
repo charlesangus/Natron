@@ -11,6 +11,7 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
 - 2027-01-01 — **Focus gap found automatically** from the prescription (no `#META` metadata), so database lenses need no new data.
 - 2027-01-01 — **Gap rule (consultant):** candidate gaps lie between anamorphic surfaces ahead of the stop; if the stop precedes every anamorphic surface, use all of them, but only when no powered surface precedes the first anamorphic one (fixture → idx 2, Servicevision rear → -1, Zeiss → 10). Indices are prescription indices (Zemax number − 1). Among candidates, pick the gap whose travel reaches the nearest object distance; ties go to sensitivity.
 - 2027-01-01 — **Travel bound (consultant):** clearance is measured pointwise per meridian (X sag vs X sag, Y vs Y) out to the paraxial beam footprint (marginal + full-field chief ray, capped by the semi-diameter), not by summing each surface's worst rim sag. Lenses still clamped after this keep the clamp + warning; the audit asserts `limited`, a much smaller split than sensor-only, and lists their ids for the user.
+- 2027-01-01 — **P1 audit (f401f85e90):** every bundled anamorphic converges at 2 m, 12 m and its recorded close focus except `Venus Laowa/nanomorph-35mm-t2.4` (clamped at 2 m: needs gap 10.22 mm, can close only to 10.34; split 0.043 mm vs 0.304 mm sensor-only). Servicevision is rear (-1). Database holds 37 anamorphics. Full field = widest chief ray clearing every semi-diameter; "well below" = < 0.25× the sensor-only split; reach ties within 1%.
 - 2027-01-01 — **No bit-exact 5 m requirement:** with the Schott catalogue the fixture's 5 m split is 2.47e-6·f, so 5 m tables move the gap by ~3e-4 mm and fixture goldens get re-recorded. The keep-if-within-tolerance shortcut stays (repeat solves are exact). Spherical lenses stay bit-exact.
 
 ## Scope
@@ -38,7 +39,7 @@ Feature: F13 - ZDefocus Rework. Work happens on `feature/f13-zdefocus-rework`.
 
 ## Phase 1205.1: Front-group focus solve
 
-- [ ] M1205.P1.T1 — Add `Optics::frontFocusGap(lens, ior)`, which returns the moving gap's surface index or -1
+- [x] M1205.P1.T1 — Add `Optics::frontFocusGap(lens, ior)`, which returns the moving gap's surface index or -1
   - files: Engine/Optics/Paraxial.{h,cpp}; Tests/Native/OpticsTrace_Test.cpp
   - approach: apply the Scope rule, using per-meridian focusTo (Meridian::XZ/YZ) and a finite-difference sensitivity.
   - verify: new OpticsFrontFocus.* tests: the fixture gives 3 (the 36.24 mm gap); a spherical builtin gives -1; a rear-cylinder prescription built in code gives -1. Old gtest only.

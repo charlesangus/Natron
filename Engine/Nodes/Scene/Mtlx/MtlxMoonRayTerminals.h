@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <set>
+#include <string>
+
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
 
 NATRON_NAMESPACE_ENTER
@@ -42,11 +45,22 @@ NATRON_NAMESPACE_ENTER
  *
  * volume becomes a BaseVolume built from the VDF and EDF it joins. absorption_vdf gives the
  * attenuation colour; anisotropic_vdf adds the scattering albedo and anisotropy and needs constant
- * coefficients; uniform_edf gives the emission colour; multiply by a float weight scales the
- * attenuation or emission intensity. MoonRay reads a volume's density from its grid, so a connected
- * weight is passed over and the material notes the approximation.
+ * coefficients; multiply by a float weight scales the attenuation. MoonRay reads a volume's density
+ * from its grid, so a connected weight is passed over and the material notes the approximation.
+ *
+ * An EDF translates to the colour it emits: uniform_edf is its colour, and mix, add and multiply of
+ * EDFs are the colour nodes of the same names, which needs shaderClasses to have them. A volume puts
+ * that colour and its constant intensity on its emission; ND_surface puts it on its edf.
  **/
-void mapMtlxMoonRayTerminals(MtlxBackend& backend);
+void mapMtlxMoonRayTerminals(MtlxBackend& backend, const std::set<std::string>& shaderClasses);
+
+/**
+ * @brief Puts the colour an EDF input of e's source emits on the attribute colourAttribute of to,
+ * with its intensity folded in, or, when intensityAttribute is not null, on that attribute and
+ * left unfolded when it is constant. Does nothing when the input is not connected, and fails e when
+ * it is connected to anything but an EDF translated to a colour.
+ **/
+bool mtlxMoonRayCarryEmission(MtlxExpansion& e, const std::set<std::string>& shaderClasses, const char* input, MtlxNode* to, const char* colourAttribute, const char* intensityAttribute);
 
 NATRON_NAMESPACE_EXIT
 

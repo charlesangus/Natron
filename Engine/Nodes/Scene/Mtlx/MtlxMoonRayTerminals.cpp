@@ -25,8 +25,11 @@
 
 #include "MtlxMoonRayTerminals.h"
 
+#include <memory>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -47,6 +50,9 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const char kBaseVolume[] = "BaseVolume";
+// Stands in the network for an EDF until a surface or a volume reads it: a colour, and an intensity
+// kept apart so a volume can put it on its own attribute. It has no shader, so it is pruned.
+const char kEdfColour[] = "EdfColour";
 const char kNormalDisplacement[] = "NormalDisplacement";
 const char kVectorDisplacement[] = "VectorDisplacement";
 
@@ -161,16 +167,7 @@ expandAnisotropicVdf(MtlxExpansion& e)
     return true;
 }
 
-bool
-expandUniformEdf(MtlxExpansion& e)
-{
-    MtlxNode volume = volumeNode();
-    carry(e.source(), "color", "emission_color", &volume);
-    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(volume)), "out" });
-    return true;
-}
-
-// Scales a VDF's attenuation or an EDF's emission by a constant weight.
+// Scales a VDF's attenuation by a constant weight.
 bool
 expandWeight(MtlxExpansion& e, const char* intensity)
 {
@@ -192,23 +189,256 @@ expandWeight(MtlxExpansion& e, const char* intensity)
     return true;
 }
 
+// An input as either a connection or a value.
+struct Operand {
+    bool valid = false;
+    bool connected = false;
+    MtlxConnection connection;
+    MtlxParameter value;
+};
+
+Operand
+operandOf(const MtlxNode& node, const char* input)
+{
+    Operand operand;
+    const auto connection = node.connections.find(input);
+    if (connection != node.connections.end()) {
+        operand.valid = operand.connected = true;
+        operand.connection = connection->second;
+        return operand;
+    }
+    const auto value = node.parameters.find(input);
+    if (value != node.parameters.end()) {
+        operand.valid = true;
+        operand.value = value->second;
+    }
+    return operand;
+}
+
+void
+put(MtlxNode* to, const char* input, const Operand& operand)
+{
+    if (!operand.valid) {
+        return;
+    }
+    if (operand.connected) {
+        to->parameters.erase(input);
+        to->connections[input] = operand.connection;
+    } else {
+        to->connections.erase(input);
+        to->parameters[input] = operand.value;
+    }
+}
+
+Operand
+colourOperand(const GfVec3f& colour)
+{
+    Operand operand;
+    operand.valid = true;
+    operand.value = parameter(VtValue(colour), "color3");
+    return operand;
+}
+
 bool
-expandVolume(MtlxExpansion& e)
+constantColour(const Operand& operand, GfVec3f* out)
+{
+    if (!operand.valid || operand.connected || !operand.value.value.IsHolding<GfVec3f>()) {
+        return false;
+    }
+    *out = operand.value.value.UncheckedGet<GfVec3f>();
+    return true;
+}
+
+using Classes = std::shared_ptr<const std::set<std::string>>;
+
+bool
+requireClass(MtlxExpansion& e, const std::set<std::string>& classes, const char* nodeDef)
+{
+    if (classes.count(nodeDef) == 0) {
+        return e.fail(std::string("MoonRay computes this emission with ") + nodeDef + ", which is not installed");
+    }
+    return true;
+}
+
+Operand
+addColourNode(MtlxExpansion& e, const char* nodeDef, const char* category, const std::vector<std::pair<const char*, Operand>>& inputs)
+{
+    MtlxNode node = nativeNode(nodeDef, "color3");
+    node.category = category;
+    for (const auto& input : inputs) {
+        put(&node, input.first, input.second);
+    }
+    Operand result;
+    result.valid = result.connected = true;
+    result.connection = MtlxConnection { e.addNode(std::string(), std::move(node)), "out" };
+    return result;
+}
+
+// The colour an EDF carrier emits, its intensity applied, or invalid when it carries none.
+bool
+emittedColour(MtlxExpansion& e, const std::set<std::string>& classes, const MtlxNode& edf, Operand* out)
+{
+    *out = operandOf(edf, "color");
+    float intensity = 1.f;
+    if (!out->valid || !floatValue(edf, "intensity", &intensity) || intensity == 1.f) {
+        return true;
+    }
+    GfVec3f colour;
+    if (constantColour(*out, &colour)) {
+        *out = colourOperand(colour * intensity);
+        return true;
+    }
+    if (!requireClass(e, classes, "ND_multiply_color3FA")) {
+        return false;
+    }
+    Operand weight;
+    weight.valid = true;
+    weight.value = parameter(VtValue(intensity), "float");
+    *out = addColourNode(e, "ND_multiply_color3FA", "multiply", { { "in1", *out }, { "in2", weight } });
+    return true;
+}
+
+const MtlxNode*
+upstreamEdf(const MtlxExpansion& e, const char* input, bool* connected)
+{
+    const auto connection = e.source().connections.find(input);
+    *connected = connection != e.source().connections.end();
+    if (!*connected) {
+        return nullptr;
+    }
+    const MtlxNode* node = e.nativeNode(connection->second.node);
+    return (node && node->nodeDef == kEdfColour) ? node : nullptr;
+}
+
+constexpr const char* kNotAnEmission = "the closure is not an emission MoonRay can carry as a colour";
+
+// An EDF input as the colour it emits; black when the input is not connected.
+bool
+edfOperand(MtlxExpansion& e, const std::set<std::string>& classes, const char* input, Operand* out)
+{
+    bool connected = false;
+    const MtlxNode* edf = upstreamEdf(e, input, &connected);
+    if (connected && !edf) {
+        return e.fail(kNotAnEmission);
+    }
+    if (!edf) {
+        *out = colourOperand(GfVec3f(0.f));
+        return true;
+    }
+    if (!emittedColour(e, classes, *edf, out)) {
+        return false;
+    }
+    if (!out->valid) {
+        *out = colourOperand(GfVec3f(0.f));
+    }
+    return true;
+}
+
+void
+setEdf(MtlxExpansion& e, const Operand& colour, float intensity)
+{
+    MtlxNode carrier = nativeNode(kEdfColour, "EDF");
+    put(&carrier, "color", colour);
+    if (intensity != 1.f) {
+        carrier.parameters["intensity"] = parameter(VtValue(intensity), "float");
+    }
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(carrier)), "out" });
+}
+
+bool
+expandUniformEdf(MtlxExpansion& e)
+{
+    setEdf(e, operandOf(e.source(), "color"), 1.f);
+    return true;
+}
+
+bool
+expandMixEdf(MtlxExpansion& e, const std::set<std::string>& classes)
+{
+    Operand bg;
+    Operand fg;
+    if (!requireClass(e, classes, "ND_mix_color3") || !edfOperand(e, classes, "bg", &bg) || !edfOperand(e, classes, "fg", &fg)) {
+        return false;
+    }
+    Operand mix = operandOf(e.source(), "mix");
+    if (!mix.valid) {
+        mix.valid = true;
+        mix.value = parameter(VtValue(0.f), "float");
+    }
+    setEdf(e, addColourNode(e, "ND_mix_color3", "mix", { { "fg", fg }, { "bg", bg }, { "mix", mix } }), 1.f);
+    return true;
+}
+
+bool
+expandAddEdf(MtlxExpansion& e, const std::set<std::string>& classes)
+{
+    Operand first;
+    Operand second;
+    if (!requireClass(e, classes, "ND_add_color3") || !edfOperand(e, classes, "in1", &first) || !edfOperand(e, classes, "in2", &second)) {
+        return false;
+    }
+    setEdf(e, addColourNode(e, "ND_add_color3", "add", { { "in1", first }, { "in2", second } }), 1.f);
+    return true;
+}
+
+// A constant weight stays on the carrier's intensity, where a volume reads it; a connected one
+// multiplies the colour.
+bool
+expandMultiplyEdfFloat(MtlxExpansion& e, const std::set<std::string>& classes)
+{
+    bool connected = false;
+    const MtlxNode* base = upstreamEdf(e, "in1", &connected);
+    if (!base) {
+        return e.fail(kNotAnEmission);
+    }
+    const Operand weight = operandOf(e.source(), "in2");
+    if (weight.valid && !weight.connected && weight.value.value.IsHolding<float>()) {
+        float current = 1.f;
+        floatValue(*base, "intensity", &current);
+        setEdf(e, operandOf(*base, "color"), current * weight.value.value.UncheckedGet<float>());
+        return true;
+    }
+    Operand colour;
+    if (!emittedColour(e, classes, *base, &colour)) {
+        return false;
+    }
+    if (!weight.valid) {
+        setEdf(e, colour, 1.f);
+        return true;
+    }
+    if (!requireClass(e, classes, "ND_multiply_color3FA")) {
+        return false;
+    }
+    setEdf(e, addColourNode(e, "ND_multiply_color3FA", "multiply", { { "in1", colour }, { "in2", weight } }), 1.f);
+    return true;
+}
+
+bool
+expandMultiplyEdfColour(MtlxExpansion& e, const std::set<std::string>& classes)
+{
+    Operand colour;
+    if (!requireClass(e, classes, "ND_multiply_color3") || !edfOperand(e, classes, "in1", &colour)) {
+        return false;
+    }
+    const Operand weight = operandOf(e.source(), "in2");
+    setEdf(e, weight.valid ? addColourNode(e, "ND_multiply_color3", "multiply", { { "in1", colour }, { "in2", weight } }) : colour, 1.f);
+    return true;
+}
+
+bool
+expandVolume(MtlxExpansion& e, const std::set<std::string>& classes)
 {
     bool vdfConnected = false;
-    bool edfConnected = false;
     const MtlxNode* vdf = upstreamVolume(e, "vdf", &vdfConnected);
-    const MtlxNode* edf = upstreamVolume(e, "edf", &edfConnected);
-    if ((vdfConnected && !vdf) || (edfConnected && !edf)) {
+    if (vdfConnected && !vdf) {
         return e.fail("the closure is not one MoonRay's BaseVolume can express");
     }
     MtlxNode volume = vdf ? *vdf : volumeNode();
     if (!vdf) {
         volume.parameters["attenuation_intensity"] = parameter(VtValue(0.f), "float");
     }
-    if (edf) {
-        carry(*edf, "emission_color", "emission_color", &volume);
-        carry(*edf, "emission_intensity", "emission_intensity", &volume);
+    if (!mtlxMoonRayCarryEmission(e, classes, "edf", &volume, "emission_color", "emission_intensity")) {
+        return false;
     }
     e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(volume)), "out" });
     return true;
@@ -251,17 +481,48 @@ normalDisplacement()
 }
 } // anon namespace
 
-void
-mapMtlxMoonRayTerminals(MtlxBackend& backend)
+bool
+mtlxMoonRayCarryEmission(MtlxExpansion& e, const std::set<std::string>& classes, const char* input, MtlxNode* to, const char* colourAttribute, const char* intensityAttribute)
 {
+    bool connected = false;
+    const MtlxNode* edf = upstreamEdf(e, input, &connected);
+    if (!connected) {
+        return true;
+    }
+    if (!edf) {
+        return e.fail(kNotAnEmission);
+    }
+    if (intensityAttribute) {
+        put(to, colourAttribute, operandOf(*edf, "color"));
+        const auto intensity = edf->parameters.find("intensity");
+        if (intensity != edf->parameters.end()) {
+            to->parameters[intensityAttribute] = intensity->second;
+        }
+        return true;
+    }
+    Operand colour;
+    if (!emittedColour(e, classes, *edf, &colour)) {
+        return false;
+    }
+    put(to, colourAttribute, colour);
+    return true;
+}
+
+void
+mapMtlxMoonRayTerminals(MtlxBackend& backend, const std::set<std::string>& shaderClasses)
+{
+    const Classes classes = std::make_shared<const std::set<std::string>>(shaderClasses);
     backend.map("ND_displacement_float", normalDisplacement());
     backend.map("ND_displacement_vector3", direct(expandDisplacementVector3));
     backend.map("ND_absorption_vdf", direct(expandAbsorptionVdf));
     backend.map("ND_anisotropic_vdf", direct(expandAnisotropicVdf));
     backend.map("ND_uniform_edf", direct(expandUniformEdf));
     backend.map("ND_multiply_vdfF", direct([](MtlxExpansion& e) { return expandWeight(e, "attenuation_intensity"); }));
-    backend.map("ND_multiply_edfF", direct([](MtlxExpansion& e) { return expandWeight(e, "emission_intensity"); }));
-    backend.map("ND_volume", direct(expandVolume));
+    backend.map("ND_mix_edf", direct([classes](MtlxExpansion& e) { return expandMixEdf(e, *classes); }));
+    backend.map("ND_add_edf", direct([classes](MtlxExpansion& e) { return expandAddEdf(e, *classes); }));
+    backend.map("ND_multiply_edfF", direct([classes](MtlxExpansion& e) { return expandMultiplyEdfFloat(e, *classes); }));
+    backend.map("ND_multiply_edfC", direct([classes](MtlxExpansion& e) { return expandMultiplyEdfColour(e, *classes); }));
+    backend.map("ND_volume", direct([classes](MtlxExpansion& e) { return expandVolume(e, *classes); }));
     backend.setTerminal(MtlxTerminal::Displacement, "displacement");
     backend.setTerminal(MtlxTerminal::Volume, "volume");
 }

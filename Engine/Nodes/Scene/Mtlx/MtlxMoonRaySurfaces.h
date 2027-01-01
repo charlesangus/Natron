@@ -86,8 +86,9 @@ struct MtlxMoonRayUnsupportedSurface {
 };
 
 /**
- * @brief The lama nodedefs DwaBaseMaterial cannot express, each mapped directly so that a material
- * using one falls back with the reason in its warning.
+ * @brief The lama nodedefs MoonRay can neither express on a DwaBaseMaterial nor build from its
+ * closure shaders, each mapped directly so that a material using one falls back with the reason in
+ * its warning.
  **/
 const std::vector<MtlxMoonRayUnsupportedSurface>& mtlxMoonRayUnsupportedSurfaces();
 
@@ -100,7 +101,10 @@ MtlxNode mtlxMoonRayMaterialNode();
  * @brief Maps every table of mtlxMoonRaySurfaceTables() and every unsupported surface onto
  * kMtlxMoonRayMaterial, each kept whole as a direct mapping with an expand hook. A connected input
  * that needs arithmetic is built from the ND_* map shaders in shaderClasses; when the one it needs
- * is missing the material cannot be translated.
+ * is missing the material cannot be translated. When shaderClasses has MoonRay's closure shaders,
+ * ND_surface over any closure network other than a lama lobe becomes MoonRay's ND_surface, and the
+ * closure leaves and ND_layer_bsdf get expand hooks that bind their normal maps, note the inputs
+ * MoonRay approximates, and make a transmitting dielectric over a connected base reflect only.
  **/
 void mapMtlxMoonRaySurfaces(MtlxBackend& backend, const std::set<std::string>& shaderClasses);
 

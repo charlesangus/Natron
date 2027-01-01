@@ -57,6 +57,7 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/plug/registry.h>
+#include <pxr/base/tf/diagnosticMgr.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
@@ -66,12 +67,14 @@
 #endif
 
 #include "BaseTest.h"
+#include "CyclesTestUtils.h"
 
 #include "Engine/AppManager.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
@@ -132,7 +135,7 @@ const char* const kNoiseSurface = "<?xml version=\"1.0\"?>\n<materialx version=\
                                   "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
                                   "  </surfacematerial>\n</materialx>\n";
 
-// A pbrlib closure wired by hand into a surface constructor: MoonRay has no closure shaders.
+// A pbrlib closure wired by hand into a surface constructor.
 const char* const kClosureSurface = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
                                     "  <dielectric_bsdf name=\"Glass\" type=\"BSDF\">\n"
                                     "    <input name=\"tint\" type=\"color3\" value=\"0.2, 0.6, 0.9\" />\n"
@@ -290,13 +293,15 @@ protected:
         return renderStageFile(stage, kSize, rgba, render);
     }
 
-    // Renders the stage file through kCamera at size x size pixels with MoonRay; *seconds, when
-    // given, gets the wall time of the render call alone. False after a gtest failure.
+    // Renders the stage file through kCamera at size x size pixels with the renderer, MoonRay
+    // unless given; *seconds, when given, gets the wall time of the render call alone. False after
+    // a gtest failure.
     bool renderStageFile(const QString& stage,
                          int size,
                          RenderedPlane* rgba,
                          NodePtr* render,
-                         double* seconds = nullptr)
+                         double* seconds = nullptr,
+                         const char* rendererId = kMoonRayRendererId)
     {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
@@ -314,8 +319,8 @@ protected:
             return false;
         }
         file->setValue(stage.toStdString());
-        if (!selectRenderer(renderer, kMoonRayRendererId)) {
-            ADD_FAILURE() << "the Renderer menu has no " << kMoonRayRendererId;
+        if (!selectRenderer(renderer, rendererId)) {
+            ADD_FAILURE() << "the Renderer menu has no " << rendererId;
 
             return false;
         }
@@ -372,14 +377,26 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     // matrix44 input. inside and outside each run the other's shader.
     const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4", "normalmap" };
     const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2", "ND_adobergb_to_lin_rec709_color3",
-                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3" };
+                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3",
+                                                   "ND_artistic_ior" };
+    // The closure shaders that bind their normal maps and note the inputs MoonRay approximates. They
+    // keep their own shader, so their inputs are flagged approximate, never dropped or bound as files.
+    const std::set<std::string> closureClasses = { "ND_oren_nayar_diffuse_bsdf", "ND_burley_diffuse_bsdf", "ND_translucent_bsdf", "ND_dielectric_bsdf", "ND_conductor_bsdf",
+                                                   "ND_generalized_schlick_bsdf", "ND_sheen_bsdf", "ND_subsurface_bsdf", "ND_layer_bsdf" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
-        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
         const MtlxNodeMapping* mapping = backend->mapping(shaderClass);
         ASSERT_TRUE(mapping != nullptr) << shaderClass;
+        if (shaderClass == "ND_surface") {
+            // The root is built from the surface constructor's table, not passed through.
+            EXPECT_TRUE(backend->mapsDirectly(shaderClass));
+            EXPECT_TRUE(bool(mapping->expand));
+            continue;
+        }
+        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
+        const bool closure = closureClasses.count(shaderClass) != 0;
         const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(shaderClass);
         const std::string category = nodeDef ? nodeDef->getNodeString() : std::string();
-        bool adapted = adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
+        bool adapted = closure || adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
         for (const MaterialX::InputPtr& input : nodeDef ? nodeDef->getActiveInputs() : std::vector<MaterialX::InputPtr>()) {
             adapted = adapted || input->getType() == "matrix44";
         }
@@ -395,6 +412,10 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
         }
         EXPECT_EQ(target, mapping->target);
         for (const auto& input : mapping->inputs) {
+            if (closure) {
+                EXPECT_TRUE(input.second.approximate && !input.second.assetAsString && !input.second.drop) << shaderClass << " input " << input.first;
+                continue;
+            }
             const MaterialX::InputPtr declared = nodeDef ? nodeDef->getActiveInput(input.first) : MaterialX::InputPtr();
             EXPECT_TRUE(declared != nullptr && declared->getType() == "filename" && input.second.assetAsString) << shaderClass << " input " << input.first;
         }
@@ -408,8 +429,8 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     }
 }
 
-// Only ND_*.so files count, a missing directory is skipped, and a rejected category, an unusable
-// class, a closure or artistic_ior stays out of the atomic set even when MoonRay ships a DSO for it.
+// Only ND_*.so files count, a missing directory is skipped, and a rejected category or an unusable
+// class stays out of the atomic set even when MoonRay ships a DSO for it.
 TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
 {
     QTemporaryDir first;
@@ -423,7 +444,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     const std::string path = first.path().toStdString() + ":" + first.path().toStdString() + "/missing::" + second.path().toStdString();
 
     const std::set<std::string> classes = mtlxMoonRayShaderClasses(path);
-    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_noise3d_color3" }), classes);
+    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_artistic_ior", "ND_mix_bsdf", "ND_mix_surfaceshader", "ND_noise3d_color3", "ND_surface" }), classes);
     EXPECT_TRUE(mtlxMoonRayShaderClasses(std::string()).empty());
 
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(classes);
@@ -432,8 +453,8 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     EXPECT_FALSE(backend->isAtomic("ND_multiply_color3"));
     EXPECT_FALSE(backend->isAtomic("ND_blur_float"));
     EXPECT_FALSE(backend->isAtomic("ND_remap_color4"));
-    EXPECT_FALSE(backend->isAtomic("ND_mix_bsdf"));
-    EXPECT_FALSE(backend->isAtomic("ND_artistic_ior"));
+    EXPECT_TRUE(backend->isAtomic("ND_mix_bsdf"));
+    EXPECT_TRUE(backend->isAtomic("ND_artistic_ior"));
 }
 
 TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)
@@ -521,9 +542,10 @@ TEST_F(USDRenderMoonRayMtlxTest, GoldenNoiseIntoMultiplyIntoStandardSurface)
     ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), kGoldenNoiseSurface);
 }
 
-// The closure network cannot be translated, so the sphere gets the flat magenta fallback and the
-// render names the closure that stopped it.
-TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
+// The closure translates onto MoonRay's closure shaders: the sphere is not the flat magenta
+// fallback and the render raises no warning. Its dielectric tint reaches transmitted light alone,
+// which is only noted.
+TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersWithoutTheMagentaFallback)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -536,14 +558,12 @@ TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
     const float red = rgba.pixels[centre];
     const float green = rgba.pixels[centre + 1];
     const float blue = rgba.pixels[centre + 2];
-    EXPECT_GT(red, 0.5f);
-    EXPECT_NEAR(red, blue, 0.1f * red);
-    EXPECT_LT(green, 0.1f * red);
+    const bool magenta = red > 0.5f && std::abs(red - blue) < 0.1f * red && green < 0.1f * red;
+    EXPECT_FALSE(magenta);
 
-    ASSERT_TRUE(hasWarning(render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
     const std::string message = messageOf(render);
-    EXPECT_NE(std::string::npos, message.find("cannot translate MaterialX node ND_dielectric_bsdf")) << message;
-    EXPECT_EQ(std::string::npos, message.find("ND_surface ")) << message;
+    EXPECT_EQ(std::string::npos, message.find("cannot translate")) << message;
 }
 
 namespace {
@@ -1718,4 +1738,148 @@ TEST_F(USDRenderMoonRayMtlxBumpTest, HeightOnA2KImageCostIsPrinted)
     std::printf("[ timing ] heighttonormal on a 2048 x 2048 height, %d x %d px: bumped %.3f s, no normal input %.3f s "
                 "(ratio %.2f), the image read once %.3f s (ratio %.2f)\n",
                 kTimingSize, kTimingSize, best[0], best[2], best[0] / best[2], best[1], best[0] / best[1]);
+}
+
+namespace {
+const char* const kBlenderFixture = NATRON_TESTS_FIXTURES_DIR "/mtlx/blender-shaped.usda";
+// The camera frames four units across, so each material's quadrant, its crop, is 64 pixels.
+const int kBlenderSize = 128;
+const int kQuadrant = kBlenderSize / 2;
+
+struct BlenderMaterial {
+    const char* name;
+    const char* golden;
+    // The quadrant's lower left corner, rows counted from the bottom.
+    int x;
+    int y;
+    // Half the side of the square measured for the mean, inside the object's silhouette.
+    int halfWidth;
+};
+
+const BlenderMaterial kBlenderMaterials[] = {
+    { "Mixed", "MoonRayMtlxBlenderMixedStacks", 0, kQuadrant, 20 },
+    { "Metal", "MoonRayMtlxBlenderMetal", kQuadrant, kQuadrant, 14 },
+    { "Plastic", "MoonRayMtlxBlenderFlatBump", 0, 0, 14 },
+    { "Glow", "MoonRayMtlxBlenderEmission", kQuadrant, 0, 14 },
+};
+
+// The emission-only material's EDF colour in the fixture: with no BSDF, the dome adds nothing.
+const double kGlowColour[3] = { 1., 0.45, 0.15 };
+const double kGlowTolerance = 0.03;
+
+// The delegates differ in their diffuse and microfacet models, in the energy compensation of rough
+// lobes and in the inputs MoonRay only approximates, which moves a material's mean by a few percent;
+// a lost or doubled lobe moves it by a quarter or more. Colour is each channel's share of the sum.
+const double kCyclesLuminanceTolerance = 0.15;
+const double kCyclesShareTolerance = 0.05;
+
+RectI
+quadrant(const BlenderMaterial& material)
+{
+    return RectI(material.x, material.y, material.x + kQuadrant, material.y + kQuadrant);
+}
+
+std::vector<double>
+materialMean(const RenderedPlane& plane,
+             const BlenderMaterial& material)
+{
+    const int cx = material.x + kQuadrant / 2;
+    const int cy = material.y + kQuadrant / 2;
+    return ProjectionTestUtils::meanIn(plane, RectI(cx - material.halfWidth, cy - material.halfWidth, cx + material.halfWidth, cy + material.halfWidth));
+}
+
+double
+luminance(const std::vector<double>& rgba)
+{
+    return 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+}
+
+std::string
+describeMean(const std::vector<double>& rgba)
+{
+    return "(" + std::to_string(rgba[0]) + ", " + std::to_string(rgba[1]) + ", " + std::to_string(rgba[2]) + ")";
+}
+
+bool
+isFallbackMagenta(const std::vector<double>& rgba)
+{
+    return rgba[0] > 0.5 && std::fabs(rgba[0] - rgba[2]) < 0.1 * rgba[0] && rgba[1] < 0.1 * rgba[0];
+}
+} // anon namespace
+
+class USDRenderMoonRayMtlxBlenderTest
+    : public USDRenderMoonRayMtlxTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderMoonRayMtlxTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        USDRenderMoonRayMtlxTest::TearDown();
+    }
+
+    bool renderFixture(const char* rendererId,
+                       RenderedPlane* rgba)
+    {
+        HydraRender::releaseAllCpuEngines();
+        NodePtr render;
+        if (!renderStageFile(QString::fromUtf8(kBlenderFixture), kBlenderSize, rgba, &render, nullptr, rendererId)) {
+            return false;
+        }
+        EXPECT_FALSE(hasWarning(render)) << rendererId << ": " << messageOf(render);
+        for (const BlenderMaterial& material : kBlenderMaterials) {
+            const std::vector<double> mean = materialMean(*rgba, material);
+            EXPECT_FALSE(isFallbackMagenta(mean)) << rendererId << ", " << material.name << " " << describeMean(mean);
+            EXPECT_GT(luminance(mean), 0.05) << rendererId << ", " << material.name << " renders black: " << describeMean(mean);
+        }
+        return true;
+    }
+};
+
+// Principled stacks of about nine closures each, most of them switched off by constant weights,
+// two of them mixed by a texture, a metal fed by artistic_ior, a flat bump and an emission-only
+// surface all translate, and each renders as its recorded crop.
+TEST_F(USDRenderMoonRayMtlxBlenderTest, GoldenBlenderShapedMaterialsRenderWithoutFallback)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    RenderedPlane rgba;
+    ASSERT_TRUE(renderFixture(kMoonRayRendererId, &rgba));
+
+    const std::vector<double> glow = materialMean(rgba, kBlenderMaterials[3]);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kGlowColour[c], glow[c], kGlowTolerance) << "Glow, channel " << c << ": " << describeMean(glow);
+    }
+    for (const BlenderMaterial& material : kBlenderMaterials) {
+        ProjectionTestUtils::matchGoldenCrop(rgba, quadrant(material), material.golden);
+    }
+}
+
+TEST_F(USDRenderMoonRayMtlxBlenderTest, BlenderShapedMaterialsMatchCyclesInMeanBrightnessAndColour)
+{
+    if (!moonRayOrSkip() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    RenderedPlane moonRay;
+    RenderedPlane cycles;
+    ASSERT_TRUE(renderFixture(kMoonRayRendererId, &moonRay));
+    ASSERT_TRUE(renderFixture(kRenderDelegateCyclesId, &cycles));
+    for (const BlenderMaterial& material : kBlenderMaterials) {
+        const std::vector<double> ours = materialMean(moonRay, material);
+        const std::vector<double> theirs = materialMean(cycles, material);
+        const std::string where = std::string(material.name) + ": MoonRay " + describeMean(ours) + ", Cycles " + describeMean(theirs);
+        EXPECT_NEAR(luminance(theirs), luminance(ours), kCyclesLuminanceTolerance * luminance(theirs)) << where;
+        const double ourSum = ours[0] + ours[1] + ours[2];
+        const double theirSum = theirs[0] + theirs[1] + theirs[2];
+        ASSERT_GT(ourSum, 0.) << where;
+        ASSERT_GT(theirSum, 0.) << where;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(theirs[c] / theirSum, ours[c] / ourSum, kCyclesShareTolerance) << where << ", channel " << c;
+        }
+    }
 }

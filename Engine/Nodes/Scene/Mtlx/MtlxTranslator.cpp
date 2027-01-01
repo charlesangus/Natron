@@ -394,7 +394,6 @@ struct Scope {
 
 struct Entry {
     bool inProgress = false;
-    bool failed = false;
     mx::NodeDefPtr nodeDef;
     std::string name;
     mx::NodeGraphPtr graph;
@@ -459,6 +458,7 @@ public:
 
     MtlxTranslation finish()
     {
+        dropDeadClosures();
         if (_errors.empty()) {
             const MtlxScopedStageTimer timer(MtlxTranslationStage::ConvertColours);
             convertColours();
@@ -504,6 +504,211 @@ private:
         }
         for (auto it = network->nodes.begin(); it != network->nodes.end();) {
             it = reached.count(it->first) ? std::next(it) : network->nodes.erase(it);
+        }
+    }
+
+    static bool isClosureType(const std::string& type)
+    {
+        return type == "BSDF" || type == "EDF" || type == "VDF";
+    }
+
+    // The nodes the terminals reach. Without throughStandIns the walk stops at a stand-in, since a
+    // node that fails names itself and not what lies behind it.
+    std::set<std::string> reachable(bool throughStandIns) const
+    {
+        std::set<std::string> reached;
+        std::vector<std::string> pending;
+        for (const auto& terminal : _result.terminals) {
+            pending.push_back(terminal.second.node);
+        }
+        while (!pending.empty()) {
+            const std::string name = std::move(pending.back());
+            pending.pop_back();
+            const auto node = _result.nodes.find(name);
+            if (node == _result.nodes.end() || !reached.insert(name).second) {
+                continue;
+            }
+            if (!throughStandIns && _deferred.count(name)) {
+                continue;
+            }
+            for (const auto& connection : node->second.connections) {
+                pending.push_back(connection.second.node);
+            }
+        }
+        return reached;
+    }
+
+    // Whether input holds value in every component, directly or through a chain of constant nodes. A
+    // colour in a space of its own only counts as zero, which no conversion moves.
+    bool inputIs(const MtlxNode& node, const std::string& input, float value, int depth = 0) const
+    {
+        const auto connection = node.connections.find(input);
+        if (connection != node.connections.end()) {
+            const auto upstream = _result.nodes.find(connection->second.node);
+            if (upstream == _result.nodes.end() || upstream->second.category != "constant" || _deferred.count(upstream->first)
+                || depth >= kMaxPortHops) {
+                return false;
+            }
+            return inputIs(upstream->second, "value", value, depth + 1);
+        }
+        const auto parameter = node.parameters.find(input);
+        if (parameter == node.parameters.end()) {
+            return false;
+        }
+        const std::string& type = parameter->second.type;
+        if (value != 0.f && (type == "color3" || type == "color4") && !parameter->second.colorSpace.empty()) {
+            return false;
+        }
+        float c[4];
+        const int count = components(parameter->second.value, c);
+        if (count == 0) {
+            return false;
+        }
+        for (int i = 0; i < count; ++i) {
+            if (c[i] != value) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    struct Folded {
+        enum class Kind {
+            Keep,
+            Nothing,
+            Alias
+        };
+
+        Kind kind = Kind::Keep;
+        MtlxConnection alias;
+    };
+
+    Folded nothing() const
+    {
+        Folded folded;
+        folded.kind = Folded::Kind::Nothing;
+        return folded;
+    }
+
+    // The closure becomes what input reads. A layer's VDF base cannot stand in for the BSDF the
+    // layer makes, so a side of another type is kept where it is.
+    Folded aliasOf(const MtlxNode& node, const std::string& input) const
+    {
+        const MtlxConnection& connection = node.connections.at(input);
+        const auto upstream = _result.nodes.find(connection.node);
+        Folded folded;
+        if (upstream != _result.nodes.end() && upstream->second.type == node.type) {
+            folded.kind = Folded::Kind::Alias;
+            folded.alias = connection;
+        }
+        return folded;
+    }
+
+    // MaterialX's mix is fg * mix + bg * (1 - mix), and an unconnected closure input adds nothing.
+    Folded foldClosure(const MtlxNode& node) const
+    {
+        const auto has = [&node](const char* input) { return node.connections.count(input) != 0; };
+        const std::string& category = node.category;
+        if (category == "mix") {
+            if (inputIs(node, "mix", 0.f)) {
+                return has("bg") ? aliasOf(node, "bg") : nothing();
+            }
+            if (inputIs(node, "mix", 1.f)) {
+                return has("fg") ? aliasOf(node, "fg") : nothing();
+            }
+            return has("fg") || has("bg") ? Folded() : nothing();
+        }
+        if (category == "multiply") {
+            if (!has("in1") || inputIs(node, "in2", 0.f)) {
+                return nothing();
+            }
+            return inputIs(node, "in2", 1.f) ? aliasOf(node, "in1") : Folded();
+        }
+        if (category == "add") {
+            if (!has("in1") || !has("in2")) {
+                return has("in1") ? aliasOf(node, "in1") : has("in2") ? aliasOf(node, "in2")
+                                                                      : nothing();
+            }
+            return Folded();
+        }
+        if (category == "layer") {
+            if (!has("top") || !has("base")) {
+                return has("top") ? aliasOf(node, "top") : has("base") ? aliasOf(node, "base")
+                                                                       : nothing();
+            }
+            return Folded();
+        }
+        if (inputIs(node, "weight", 0.f) || (category == "uniform_edf" && inputIs(node, "color", 0.f))) {
+            return nothing();
+        }
+        return Folded();
+    }
+
+    // Rewrites the closure inputs of name to what their upstream folds to, then folds name itself.
+    // Every reader of a shared node sees the same rewrite, which means the same thing for all of them.
+    Folded fold(const std::string& name, std::map<std::string, Folded>& memo, std::set<std::string>& visiting)
+    {
+        const auto known = memo.find(name);
+        if (known != memo.end()) {
+            return known->second;
+        }
+        const auto found = _result.nodes.find(name);
+        if (found == _result.nodes.end() || !visiting.insert(name).second) {
+            return Folded();
+        }
+        MtlxNode& node = found->second;
+        std::map<std::string, MtlxConnection> connections;
+        for (const auto& connection : node.connections) {
+            const Folded upstream = fold(connection.second.node, memo, visiting);
+            if (upstream.kind == Folded::Kind::Nothing) {
+                node.defaulted.erase(connection.first);
+            } else {
+                connections[connection.first] = upstream.kind == Folded::Kind::Alias ? upstream.alias : connection.second;
+            }
+        }
+        node.connections = std::move(connections);
+        visiting.erase(name);
+        // A stand-in without a nodedef never had its inputs resolved, so it reads as unconnected
+        // and would fold away with its error.
+        const auto deferred = _deferred.find(name);
+        const bool opaque = deferred != _deferred.end() && deferred->second.opaque;
+        const Folded folded = isClosureType(node.type) && !opaque ? foldClosure(node) : Folded();
+        memo[name] = folded;
+        return folded;
+    }
+
+    // Drops the closure branches a constant weight or mix turns off, then the nodes only they reached,
+    // so neither their mapping nor an untranslatable node among them stops the material. A closure
+    // read by a terminal stays even when it adds nothing, as the terminal must read something.
+    // Nodes no terminal reached in the first place are left as they were.
+    void dropDeadClosures()
+    {
+        const std::set<std::string> before = reachable(true);
+        std::map<std::string, Folded> memo;
+        std::set<std::string> visiting;
+        for (auto& terminal : _result.terminals) {
+            const Folded folded = fold(terminal.second.node, memo, visiting);
+            if (folded.kind == Folded::Kind::Alias) {
+                terminal.second = folded.alias;
+            }
+        }
+        const std::set<std::string> after = reachable(true);
+        for (const std::string& name : before) {
+            if (!after.count(name)) {
+                _result.nodes.erase(name);
+            }
+        }
+        const std::set<std::string> frontier = reachable(false);
+        for (const std::string& name : _deferredOrder) {
+            const Deferred& deferred = _deferred.at(name);
+            if (frontier.count(name) || (!deferred.shadow && !before.count(name))) {
+                report(deferred.error.reason, deferred.error.node, deferred.error.nodeDef, deferred.error.detail);
+            }
+        }
+        if (_errors.empty()) {
+            for (const auto& deferred : _deferred) {
+                _result.nodes.erase(deferred.first);
+            }
         }
     }
 
@@ -740,8 +945,7 @@ private:
             if (!hydra.empty()) {
                 missing = _network->GetNodeType(TfToken(hydra)).GetString();
             }
-            report(MtlxUntranslatable::Reason::UnknownNodeDef, authoredNode, missing, "no MaterialX nodedef");
-            entry->failed = true;
+            defer(scope, node, entry, MtlxUntranslatable { MtlxUntranslatable::Reason::UnknownNodeDef, authoredNode, missing, "no MaterialX nodedef" });
             return entry;
         }
         entry->nodeDef = nodeDef;
@@ -755,26 +959,14 @@ private:
             emitted.nodeDef = qualified;
             emitted.category = nodeDef->getNodeString();
             emitted.type = nodeDef->getType();
-            for (const mx::InputPtr& nodeDefInput : nodeDef->getActiveInputs()) {
-                const Resolved resolved = resolveInput(scope, node, nodeDefInput);
-                if (resolved.kind == Resolved::Kind::Connection) {
-                    emitted.connections[nodeDefInput->getName()] = resolved.connection;
-                    if (!node->getInput(nodeDefInput->getName()) && nodeDefInput->hasDefaultGeomPropString()) {
-                        emitted.defaulted.insert(nodeDefInput->getName());
-                    }
-                } else if (resolved.kind == Resolved::Kind::Value) {
-                    emitted.parameters[nodeDefInput->getName()] = resolved.parameter;
-                }
-            }
+            resolveInputs(scope, node, nodeDef, &emitted);
             _result.nodes[entry->name] = std::move(emitted);
         } else if (decision.kind == NodeDefClass::Kind::Rejected) {
-            report(MtlxUntranslatable::Reason::Rejected, authoredNode, qualified, std::string());
-            entry->failed = true;
+            defer(scope, node, entry, MtlxUntranslatable { MtlxUntranslatable::Reason::Rejected, authoredNode, qualified, std::string() });
         } else if (decision.kind == NodeDefClass::Kind::Graph) {
             const mx::NodeGraphPtr& graph = decision.graph;
             if (scope.depth >= kMaxInlineDepth) {
-                report(MtlxUntranslatable::Reason::BadGraph, authoredNode, qualified, "nodegraphs nest too deeply");
-                entry->failed = true;
+                defer(scope, node, entry, MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, authoredNode, qualified, "nodegraphs nest too deeply" });
             } else {
                 entry->graph = graph;
                 entry->inlined = std::make_unique<Scope>();
@@ -787,14 +979,48 @@ private:
                 }
             }
         } else if (decision.kind == NodeDefClass::Kind::NotSupported) {
-            report(MtlxUntranslatable::Reason::NotSupported, authoredNode, qualified, std::string());
-            entry->failed = true;
+            defer(scope, node, entry, MtlxUntranslatable { MtlxUntranslatable::Reason::NotSupported, authoredNode, qualified, std::string() });
         } else {
-            report(MtlxUntranslatable::Reason::NoImplementation, authoredNode, qualified, std::string());
-            entry->failed = true;
+            defer(scope, node, entry, MtlxUntranslatable { MtlxUntranslatable::Reason::NoImplementation, authoredNode, qualified, std::string() });
         }
         entry->inProgress = false;
         return entry;
+    }
+
+    void resolveInputs(Scope& scope, const mx::NodePtr& node, const mx::NodeDefPtr& nodeDef, MtlxNode* emitted)
+    {
+        for (const mx::InputPtr& nodeDefInput : nodeDef->getActiveInputs()) {
+            const Resolved resolved = resolveInput(scope, node, nodeDefInput);
+            if (resolved.kind == Resolved::Kind::Connection) {
+                emitted->connections[nodeDefInput->getName()] = resolved.connection;
+                if (!node->getInput(nodeDefInput->getName()) && nodeDefInput->hasDefaultGeomPropString()) {
+                    emitted->defaulted.insert(nodeDefInput->getName());
+                }
+            } else if (resolved.kind == Resolved::Kind::Value) {
+                emitted->parameters[nodeDefInput->getName()] = resolved.parameter;
+            }
+        }
+    }
+
+    // A node that cannot translate stays in the network as a stand-in, wired like any other, so that
+    // dropping dead closure branches can take it away; its error is only reported if it survives.
+    // Its inputs are resolved too, which lets a combiner the backend lacks still be folded, but what
+    // only they reach is shadowed: a failure there is reported only when something else reaches it.
+    void defer(Scope& scope, const mx::NodePtr& node, Entry* entry, MtlxUntranslatable error)
+    {
+        entry->name = uniqueName(nameHint(scope, node));
+        MtlxNode standIn;
+        standIn.nodeDef = error.nodeDef;
+        standIn.category = entry->nodeDef ? entry->nodeDef->getNodeString() : node->getCategory();
+        standIn.type = entry->nodeDef ? entry->nodeDef->getType() : node->getType();
+        _deferred[entry->name] = Deferred { std::move(error), _shadowDepth > 0, !entry->nodeDef };
+        _deferredOrder.push_back(entry->name);
+        if (entry->nodeDef) {
+            ++_shadowDepth;
+            resolveInputs(scope, node, entry->nodeDef, &standIn);
+            --_shadowDepth;
+        }
+        _result.nodes[entry->name] = std::move(standIn);
     }
 
     Resolved resolveOutput(Scope& scope, const mx::NodePtr& node, const std::string& outputName)
@@ -809,10 +1035,8 @@ private:
         if (!entry) {
             entry = createEntry(scope, node, slot);
         }
-        if (entry->failed) {
-            return Resolved();
-        }
-        const std::string output = outputName.empty() ? defaultOutputName(entry->nodeDef) : outputName;
+        const std::string output = !outputName.empty() ? outputName : entry->nodeDef ? defaultOutputName(entry->nodeDef)
+                                                                                     : std::string("out");
         Resolved resolved;
         if (!entry->inlined) {
             resolved.kind = Resolved::Kind::Connection;
@@ -1154,6 +1378,14 @@ private:
     std::map<std::string, MtlxConnection> _shared;
     std::set<std::string> _reported;
     std::vector<MtlxUntranslatable> _errors;
+    struct Deferred {
+        MtlxUntranslatable error;
+        bool shadow = false;
+        bool opaque = false;
+    };
+    std::map<std::string, Deferred> _deferred;
+    std::vector<std::string> _deferredOrder;
+    int _shadowDepth = 0;
     MtlxNetwork _result;
     std::map<std::string, Origin> _origins;
     std::map<std::string, Mapped> _mapped;

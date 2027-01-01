@@ -27,8 +27,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -45,6 +48,7 @@
 #endif
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayTerminals.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -70,7 +74,6 @@ const char kAnisotropyCurve[] = "DwaBaseMaterial stretches the roughness by a di
 const char kIsotropicCoat[] = "DwaBaseMaterial's clearcoat is isotropic";
 const char kIsotropicScattering[] = "DwaBaseMaterial's diffusion profile is isotropic";
 const char kNoEnergyCompensation[] = "DwaBaseMaterial has no energy compensation control";
-const char kCombinesClosures[] = "combines closures, and MoonRay has no closure shaders to compose while a DwaBaseMaterial's lobes are fixed";
 
 // From DwaBaseMaterial's class JSON: the attributes the tables write that are not bindable.
 const char* const kUnbindable[] = { "refractive_index", "clearcoat_refractive_index", "thin_geometry", "dispersion_abbe_number", "use_dispersion", "independent_transmission_refractive_index", "use_independent_transmission_refractive_index", "use_independent_transmission_roughness", "use_independent_clearcoat_normal", "bssrdf", "show_diffuse", "show_specular", "show_transmission", "show_clearcoat", "show_fuzz", "show_emission" };
@@ -380,7 +383,7 @@ const Table&
 surfaceConstructorTable()
 {
     static const Table table = {
-        { "bsdf", "", Conversion::Computed, "the DwaBaseMaterial of a lama lobe; any other closure cannot be translated", false },
+        { "bsdf", "", Conversion::Computed, "the DwaBaseMaterial of a lama lobe, or any other closure network under MoonRay's own surface shader", false },
         { "edf", "emission", Conversion::Computed, "a lama emission's colour, shown on the material", false },
         { "opacity", "presence", Conversion::Direct, "", false },
         { "thin_walled", "thin_geometry", Conversion::Direct, "", false },
@@ -505,6 +508,100 @@ indexOfReflectance(float f0)
     return (1.f + root) / (1.f - root);
 }
 
+// MoonRay's shading normals are NormalMap scene objects bound to a material's normal attributes
+// (input_normal and independent_clearcoat_normal on DwaBaseMaterial, normal on a closure leaf),
+// which a Map cannot stand in for, so a normalmap node feeding input hands its decoded normal to
+// an RgbToNormalMap bound to attribute on target instead. Returns whether the input was taken that
+// way; a missing decoder class is left in missing, which the caller fails on.
+bool
+bindMoonRayNormalMap(MtlxExpansion& e,
+                     const std::set<std::string>& classes,
+                     const char* input,
+                     MtlxNode* target,
+                     const char* attribute,
+                     const char* dial,
+                     std::string* missing)
+{
+    const MtlxNode& source = e.source();
+    const auto connection = source.connections.find(input);
+    if (connection == source.connections.end() || source.defaulted.count(input)) {
+        return false;
+    }
+    const MtlxNode* map = e.nativeNode(connection->second.node);
+    if (!map || map->nodeDef.compare(0, 13, "ND_normalmap_") != 0) {
+        return false;
+    }
+    static const char* const kDecoder = "ND_normalmap_vector2";
+    if (!classes.count(kDecoder)) {
+        if (missing->empty()) {
+            *missing = kDecoder;
+        }
+        return true;
+    }
+    // MoonRay takes what a NormalMap returns as a render-space normal, so the tangent-space
+    // colour goes through MoonRay's own normalmap first, which decodes it against the shading
+    // normal and dPds. With no bitangent bound, that decoder's bitangent is dPds x N, where
+    // MaterialX's is N x dPds, so its scale of (1, -1) mirrors the green axis back. With a dial its
+    // scale is otherwise 1, because the dial carries the scale. Without one the decoder keeps the
+    // map's own scale, whose y the normalmap expansion has already negated.
+    MtlxNode decoder;
+    decoder.nodeDef = kDecoder;
+    decoder.category = "normalmap";
+    decoder.type = "vector3";
+    const auto colour = map->connections.find("in");
+    const auto value = map->parameters.find("in");
+    if (colour != map->connections.end()) {
+        decoder.connections["in"] = colour->second;
+    } else if (value != map->parameters.end()) {
+        decoder.parameters["in"] = MtlxParameter { value->second.value, "vector3", value->second.colorSpace };
+    }
+    for (const char* dropped : { "normal", "tangent", "bitangent" }) {
+        if (map->connections.count(dropped) && !map->defaulted.count(dropped)) {
+            e.approximate(input);
+        }
+    }
+    decoder.parameters["scale"] = MtlxParameter { VtValue(GfVec2f(1.f, -1.f)), "vector2", std::string() };
+    const auto amount = map->parameters.find("scale");
+    const auto amountConnection = map->connections.find("scale");
+    if (!dial) {
+        if (amountConnection != map->connections.end()) {
+            decoder.parameters.erase("scale");
+            decoder.connections["scale"] = amountConnection->second;
+        } else if (amount != map->parameters.end() && amount->second.value.IsHolding<GfVec2f>()) {
+            decoder.parameters["scale"] = amount->second;
+        }
+    }
+    MtlxNode converter;
+    converter.nodeDef = "RgbToNormalMap";
+    converter.category = "RgbToNormalMap";
+    converter.type = "vector3";
+    converter.connections["input"] = MtlxConnection { e.addNode(std::string(input) + "_decode", std::move(decoder)), "out" };
+    if (dial) {
+        // The dial is one strength for both tangent axes, so a vector2 scale with unequal
+        // components takes their mean. The normalmap expansion has already negated the y of the
+        // scale, so it is negated back here.
+        float scale = 1.f;
+        bool uneven = false;
+        if (amountConnection != map->connections.end()) {
+            e.approximate(input);
+        } else if (amount != map->parameters.end() && amount->second.value.IsHolding<GfVec2f>()) {
+            const GfVec2f& axes = amount->second.value.UncheckedGet<GfVec2f>();
+            scale = 0.5f * (axes[0] - axes[1]);
+            uneven = axes[0] != -axes[1];
+        }
+        if (uneven) {
+            e.approximate(input);
+        }
+        if (scale != 1.f) {
+            e.approximate(input);
+            target->parameters[dial] = MtlxParameter { VtValue(std::min(std::max(scale, 0.f), 1.f)), "float", std::string() };
+        }
+    }
+    target->parameters.erase(attribute);
+    target->connections[attribute] = MtlxConnection { e.addNode(std::string(input) + "_map", std::move(converter)), "out" };
+    return true;
+}
+
 // A DwaBaseMaterial under construction, with the arithmetic its inputs need. Constants fold, so a
 // surface whose computed inputs are all values needs no node besides the material.
 class Builder {
@@ -581,79 +678,14 @@ public:
         }
     }
 
-    // MoonRay's shading normals are NormalMap scene objects bound to input_normal and
-    // independent_clearcoat_normal, which a Map cannot stand in for, so a normalmap node feeding
-    // the surface's normal input hands its decoded normal to an RgbToNormalMap instead. Returns
-    // whether the input was taken that way.
+    // Returns whether input was taken by a normal map; see bindMoonRayNormalMap().
     bool bindNormalMap(const char* input,
                        const char* attribute = "input_normal",
                        const char* dial = "input_normal_dial")
     {
-        const MtlxNode& source = e.source();
-        const auto connection = source.connections.find(input);
-        if (connection == source.connections.end() || source.defaulted.count(input)) {
+        if (!bindMoonRayNormalMap(e, _classes, input, &_node, attribute, dial, &_missing)) {
             return false;
         }
-        const MtlxNode* map = e.nativeNode(connection->second.node);
-        if (!map || map->nodeDef.compare(0, 13, "ND_normalmap_") != 0) {
-            return false;
-        }
-        static const char* const kDecoder = "ND_normalmap_vector2";
-        if (!_classes.count(kDecoder)) {
-            if (_missing.empty()) {
-                _missing = kDecoder;
-            }
-            _normalMapped.insert(input);
-            return true;
-        }
-        // MoonRay takes what a NormalMap returns as a render-space normal, so the tangent-space
-        // colour goes through MoonRay's own normalmap first, which decodes it against the shading
-        // normal and dPds. With no bitangent bound, that decoder's bitangent is dPds x N, where
-        // MaterialX's is N x dPds, so its scale of (1, -1) mirrors the green axis back. Its scale
-        // is otherwise 1 because the dial below carries the scale.
-        MtlxNode decoder;
-        decoder.nodeDef = kDecoder;
-        decoder.category = "normalmap";
-        decoder.type = "vector3";
-        const auto colour = map->connections.find("in");
-        const auto value = map->parameters.find("in");
-        if (colour != map->connections.end()) {
-            decoder.connections["in"] = colour->second;
-        } else if (value != map->parameters.end()) {
-            decoder.parameters["in"] = MtlxParameter { value->second.value, "vector3", value->second.colorSpace };
-        }
-        for (const char* dropped : { "normal", "tangent", "bitangent" }) {
-            if (map->connections.count(dropped) && !map->defaulted.count(dropped)) {
-                e.approximate(input);
-            }
-        }
-        decoder.parameters["scale"] = MtlxParameter { VtValue(GfVec2f(1.f, -1.f)), "vector2", std::string() };
-        MtlxNode converter;
-        converter.nodeDef = "RgbToNormalMap";
-        converter.category = "RgbToNormalMap";
-        converter.type = "vector3";
-        converter.connections["input"] = MtlxConnection { e.addNode(std::string(input) + "_decode", std::move(decoder)), "out" };
-        // The dial is one strength for both tangent axes, so a vector2 scale with unequal
-        // components takes their mean. The normalmap expansion has already negated the y of the
-        // scale, so it is negated back here.
-        float scale = 1.f;
-        bool uneven = false;
-        const auto amount = map->parameters.find("scale");
-        if (map->connections.count("scale")) {
-            e.approximate(input);
-        } else if (amount != map->parameters.end() && amount->second.value.IsHolding<GfVec2f>()) {
-            const GfVec2f& axes = amount->second.value.UncheckedGet<GfVec2f>();
-            scale = 0.5f * (axes[0] - axes[1]);
-            uneven = axes[0] != -axes[1];
-        }
-        if (uneven) {
-            e.approximate(input);
-        }
-        if (scale != 1.f) {
-            e.approximate(input);
-            _node.parameters[dial] = MtlxParameter { VtValue(std::min(std::max(scale, 0.f), 1.f)), "float", std::string() };
-        }
-        _node.connections[attribute] = MtlxConnection { e.addNode(std::string(input) + "_map", std::move(converter)), "out" };
         _normalMapped.insert(input);
         return true;
     }
@@ -1339,17 +1371,280 @@ copyAttribute(const MtlxNode& from, const char* attribute, MtlxNode* to)
     }
 }
 
-// A surface built on a lama lobe and emission takes the lobe's material whole, adding the emission,
-// presence and thin geometry the constructor sets. Any other closure has no MoonRay form; the
-// translator reports it before this runs, since it walks the closure input first.
+// The shaders of MoonRay's own closure network, in the installed classes when it has them.
+const char kClosureRoot[] = "ND_surface";
+const char kClosureLayer[] = "ND_layer_bsdf";
+
+// MoonRay's Bsdf::maxLobes: the builder drops every lobe past it at a hit.
+const int kMaxLobes = 16;
+
+struct ClosureLeaf {
+    const char* nodeDef;
+    // Inputs the closure shader drops or reads only approximately, noted when set away from their
+    // default or connected.
+    std::vector<const char*> approximate;
+    bool microfacet;
+};
+
+const std::vector<ClosureLeaf>&
+closureLeaves()
+{
+    static const std::vector<ClosureLeaf> leaves = {
+        // Burley's retro-reflection rises with its roughness, and MoonRay shades Burley as Oren-Nayar.
+        { "ND_burley_diffuse_bsdf", { "roughness" }, false },
+        { "ND_oren_nayar_diffuse_bsdf", { "energy_compensation" }, false },
+        { "ND_translucent_bsdf", {}, false },
+        // MoonRay's reflection lobes take no colour, so the tint reaches transmitted light alone.
+        { "ND_dielectric_bsdf", { "tint", "retroreflective", "thinfilm_thickness" }, true },
+        { "ND_conductor_bsdf", { "retroreflective", "thinfilm_thickness" }, true },
+        // The reflectance is a Schlick curve from color0 to white with exponent 5.
+        { "ND_generalized_schlick_bsdf", { "color82", "color90", "exponent", "retroreflective", "thinfilm_thickness" }, true },
+        { "ND_sheen_bsdf", { "mode" }, false },
+        // NormalizedDiffusion's profile is isotropic.
+        { "ND_subsurface_bsdf", { "anisotropy" }, false },
+    };
+    return leaves;
+}
+
+const ClosureLeaf*
+closureLeaf(const std::string& nodeDef)
+{
+    for (const ClosureLeaf& leaf : closureLeaves()) {
+        if (nodeDef == leaf.nodeDef) {
+            return &leaf;
+        }
+    }
+    return nullptr;
+}
+
+// The closure inputs of each closure combiner MoonRay ships.
+std::vector<const char*>
+closureChildren(const std::string& nodeDef)
+{
+    if (nodeDef == "ND_mix_bsdf") {
+        return { "fg", "bg" };
+    }
+    if (nodeDef == "ND_add_bsdf") {
+        return { "in1", "in2" };
+    }
+    if (nodeDef == "ND_multiply_bsdfC" || nodeDef == "ND_multiply_bsdfF") {
+        return { "in1" };
+    }
+    if (nodeDef == kClosureLayer) {
+        return { "top", "base" };
+    }
+    return {};
+}
+
+std::string
+scatterMode(const MtlxNode& node)
+{
+    const auto mode = node.parameters.find("scatter_mode");
+    if (mode == node.parameters.end() || !mode->second.value.IsHolding<std::string>()) {
+        return "R";
+    }
+    return mode->second.value.UncheckedGet<std::string>();
+}
+
+// A leaf passes through as its closure shader, but its normal is a NormalMap scene object, so a
+// normalmap feeding it is bound as the surfaces bind theirs, and any other normal is dropped.
 bool
-expandSurfaceConstructor(MtlxExpansion& e)
+expandClosureLeaf(MtlxExpansion& e, const ClosureLeaf& kind, const std::set<std::string>& classes)
+{
+    const MtlxNode& source = e.source();
+    MtlxNode leaf;
+    leaf.nodeDef = source.nodeDef;
+    leaf.category = source.category;
+    leaf.type = source.type;
+    leaf.parameters = source.parameters;
+    leaf.connections = source.connections;
+    leaf.parameters.erase("normal");
+    leaf.connections.erase("normal");
+    std::string missing;
+    if (!bindMoonRayNormalMap(e, classes, "normal", &leaf, "normal", nullptr, &missing)) {
+        if ((source.connections.count("normal") && !source.defaulted.count("normal")) || source.parameters.count("normal")) {
+            e.approximate("normal");
+        }
+    }
+    if (!missing.empty()) {
+        return e.fail("MoonRay has no " + missing + " shader for a connected input");
+    }
+    if (kind.microfacet) {
+        // MoonRay's anisotropic reflection is always Beckmann, and its anisotropic transmission
+        // takes the mean of the two roughnesses.
+        const auto roughness = leaf.parameters.find("roughness");
+        if (roughness != leaf.parameters.end() && roughness->second.value.IsHolding<GfVec2f>()) {
+            const GfVec2f& alpha = roughness->second.value.UncheckedGet<GfVec2f>();
+            if (alpha[0] != alpha[1]) {
+                e.approximate("roughness");
+            }
+        }
+        // A dielectric's transmission alone has no 1 - F on its own lobe, and a Schlick one takes
+        // its index from the mean of color0.
+        if (source.nodeDef != "ND_conductor_bsdf" && scatterMode(leaf) == "T") {
+            e.approximate("scatter_mode");
+        }
+    }
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(leaf)), "out" });
+    return true;
+}
+
+// top as a layer over a connected base must scatter as reflection only: MoonRay shades the base as a
+// branch of its own, so a top that also transmits would count the light reaching the base twice.
+// Only RT drops its transmission: a top that only transmits authored no reflection to keep, so it
+// stays as it is, under the scatter_mode note its leaf already raises. Combiners on the way to a
+// dielectric are copied with the copy below them.
+MtlxConnection
+reflectingTop(MtlxExpansion& e, const MtlxConnection& top)
+{
+    const MtlxNode* node = e.nativeNode(top.node);
+    if (!node) {
+        return top;
+    }
+    if (node->nodeDef == "ND_dielectric_bsdf" || node->nodeDef == "ND_generalized_schlick_bsdf") {
+        if (scatterMode(*node) != "RT") {
+            return top;
+        }
+        MtlxNode reflection = *node;
+        reflection.parameters["scatter_mode"] = MtlxParameter { VtValue(std::string("R")), "string", std::string() };
+        return MtlxConnection { e.addNode("reflection", std::move(reflection)), "out" };
+    }
+    if (node->nodeDef == kClosureLayer) {
+        return top;
+    }
+    std::map<std::string, MtlxConnection> replaced;
+    for (const char* child : closureChildren(node->nodeDef)) {
+        const auto connection = node->connections.find(child);
+        if (connection == node->connections.end()) {
+            continue;
+        }
+        const MtlxConnection reflecting = reflectingTop(e, connection->second);
+        if (reflecting.node != connection->second.node) {
+            replaced[child] = reflecting;
+        }
+    }
+    if (replaced.empty()) {
+        return top;
+    }
+    MtlxNode copy = *node;
+    for (const auto& child : replaced) {
+        copy.connections[child.first] = child.second;
+    }
+    return MtlxConnection { e.addNode("reflection", std::move(copy)), "out" };
+}
+
+bool
+expandClosureLayer(MtlxExpansion& e)
+{
+    const MtlxNode& source = e.source();
+    MtlxNode layer;
+    layer.nodeDef = source.nodeDef;
+    layer.category = source.category;
+    layer.type = source.type;
+    layer.parameters = source.parameters;
+    layer.connections = source.connections;
+    const auto top = layer.connections.find("top");
+    if (top != layer.connections.end() && layer.connections.count("base")) {
+        top->second = reflectingTop(e, top->second);
+    }
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(layer)), "out" });
+    return true;
+}
+
+// The most lobes one hit can add below connection: every side of a combiner can shade at once.
+// A BSSRDF is held apart from the lobes, and a material that is no closure shader is a lama lobe
+// on DwaBaseMaterial, which adds at most a reflection and a transmission.
+int
+lobesBelow(const MtlxExpansion& e, const MtlxConnection& connection, std::map<std::string, int>& memo)
+{
+    const auto known = memo.find(connection.node);
+    if (known != memo.end()) {
+        return known->second;
+    }
+    int lobes = 0;
+    const MtlxNode* node = e.nativeNode(connection.node);
+    if (!node) {
+        lobes = 0;
+    } else if (node->nodeDef == "ND_subsurface_bsdf") {
+        lobes = 0;
+    } else if (node->nodeDef == "ND_dielectric_bsdf" || node->nodeDef == "ND_generalized_schlick_bsdf") {
+        lobes = scatterMode(*node) == "RT" ? 2 : 1;
+    } else if (closureLeaf(node->nodeDef)) {
+        lobes = 1;
+    } else {
+        const std::vector<const char*> children = closureChildren(node->nodeDef);
+        if (children.empty()) {
+            lobes = 2;
+        }
+        for (const char* child : children) {
+            const auto input = node->connections.find(child);
+            if (input != node->connections.end()) {
+                lobes += lobesBelow(e, input->second, memo);
+            }
+        }
+    }
+    memo[connection.node] = lobes;
+    return lobes;
+}
+
+// A surface whose closures are MoonRay's closure shaders: their network under MoonRay's surface,
+// which takes the emission as a colour.
+bool
+closureSurface(MtlxExpansion& e, const MtlxNode* light, const std::set<std::string>& classes)
+{
+    const MtlxNode& source = e.source();
+    MtlxNode root;
+    root.nodeDef = kClosureRoot;
+    root.category = source.category;
+    root.type = source.type;
+    const auto bsdf = source.connections.find("bsdf");
+    if (bsdf != source.connections.end()) {
+        root.connections["bsdf"] = bsdf->second;
+        std::map<std::string, int> memo;
+        if (lobesBelow(e, bsdf->second, memo) > kMaxLobes) {
+            e.approximate("bsdf");
+        }
+    }
+    if (light) {
+        const auto colourConnection = light->connections.find("emission");
+        const auto colourValue = light->parameters.find("emission");
+        if (colourConnection != light->connections.end()) {
+            root.connections["edf"] = colourConnection->second;
+        } else if (colourValue != light->parameters.end()) {
+            root.parameters["edf"] = colourValue->second;
+        }
+    } else if (!mtlxMoonRayCarryEmission(e, classes, "edf", &root, "edf", nullptr)) {
+        return false;
+    }
+    const auto opacity = source.connections.find("opacity");
+    if (opacity != source.connections.end()) {
+        root.connections["opacity"] = opacity->second;
+    }
+    for (const char* input : { "opacity", "thin_walled" }) {
+        const auto value = source.parameters.find(input);
+        if (value != source.parameters.end() && !root.connections.count(input)) {
+            root.parameters[input] = value->second;
+        }
+    }
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(root)), "out" });
+    return true;
+}
+
+// A surface built on a lama lobe and emission takes the lobe's material whole, adding the emission,
+// presence and thin geometry the constructor sets, so a single lobe renders as it always has. Any
+// other closure network goes under MoonRay's own surface when it is installed; without it, the
+// translator has already reported the closure, since it walks the closure input first.
+bool
+expandSurfaceConstructor(MtlxExpansion& e, const std::set<std::string>& classes)
 {
     bool bsdfConnected = false;
     bool edfConnected = false;
     const MtlxNode* lobe = upstreamMaterial(e, "bsdf", &bsdfConnected);
     const MtlxNode* light = upstreamMaterial(e, "edf", &edfConnected);
     if ((bsdfConnected && !lobe) || (edfConnected && !light) || (!lobe && !light)) {
+        if (classes.count(kClosureRoot)) {
+            return closureSurface(e, light, classes);
+        }
         return e.fail(kNoClosures);
     }
 
@@ -1450,12 +1745,7 @@ const std::vector<MtlxMoonRayUnsupportedSurface>&
 mtlxMoonRayUnsupportedSurfaces()
 {
     static const std::vector<MtlxMoonRayUnsupportedSurface> unsupported = {
-        { "ND_lama_layer_bsdf", "layers one closure over another, and MoonRay has no closure shaders to compose while a DwaBaseMaterial's lobes are fixed" },
-        { "ND_lama_mix_bsdf", kCombinesClosures },
-        { "ND_lama_mix_edf", kCombinesClosures },
-        { "ND_lama_add_bsdf", kCombinesClosures },
-        { "ND_lama_add_edf", kCombinesClosures },
-        { "ND_lama_generalized_schlick", "a reflectance curve from reflectivity to reflectivity90 with its own profile, over a transmission; DwaBaseMaterial's dielectric reflectance comes from the refractive index alone" },
+        { "ND_lama_generalized_schlick", "its transmission layers a BSDF over an anisotropic_vdf interior, and MoonRay has no ND_layer_vdf shader" },
         { "ND_lama_iridescence", "a thin-film interference lobe on its own; DwaBaseMaterial's iridescence is an artistic hue ramp over its specular" },
     };
     return unsupported;
@@ -1479,7 +1769,26 @@ mapMtlxMoonRaySurfaces(MtlxBackend& backend, const std::set<std::string>& shader
         const SurfaceExpandFn expand = mapping.expand;
         backend.map(mapping.nodeDef, directMapping(mapping.table(), [classes, expand](MtlxExpansion& e) { return expand(e, *classes); }));
     }
-    backend.map("ND_surface", directMapping(surfaceConstructorTable(), expandSurfaceConstructor));
+    backend.map("ND_surface", directMapping(surfaceConstructorTable(), [classes](MtlxExpansion& e) { return expandSurfaceConstructor(e, *classes); }));
+    for (const ClosureLeaf& leaf : closureLeaves()) {
+        if (!classes->count(leaf.nodeDef)) {
+            continue;
+        }
+        MtlxNodeMapping mapping;
+        mapping.target = leaf.nodeDef;
+        for (const char* input : leaf.approximate) {
+            mapping.inputs[input].approximate = true;
+        }
+        const ClosureLeaf* kind = &leaf;
+        mapping.expand = [classes, kind](MtlxExpansion& e) { return expandClosureLeaf(e, *kind, *classes); };
+        backend.map(leaf.nodeDef, std::move(mapping));
+    }
+    if (classes->count(kClosureLayer)) {
+        MtlxNodeMapping layer;
+        layer.target = kClosureLayer;
+        layer.expand = expandClosureLayer;
+        backend.map(kClosureLayer, std::move(layer));
+    }
     for (const MtlxMoonRayUnsupportedSurface& surface : mtlxMoonRayUnsupportedSurfaces()) {
         const std::string reason = surface.reason;
         MtlxNodeMapping mapping;

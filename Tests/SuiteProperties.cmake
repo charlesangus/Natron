@@ -459,8 +459,8 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
             USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
-            USDRenderMoonRayMtlxTerminalsTest USDRenderMoonRayMtlxBumpTest MtlxCoverage USDOpenPBRRenderMoonRayTest
-            USDRenderMoonRayClosuresTest
+            USDRenderMoonRayMtlxTerminalsTest USDRenderMoonRayMtlxBumpTest USDRenderMoonRayMtlxBlenderTest MtlxCoverage
+            USDOpenPBRRenderMoonRayTest USDRenderMoonRayClosuresTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
             USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
@@ -480,13 +480,13 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
             USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDRenderCyclesMtlxBumpTest USDOpenPBRRenderCyclesTest
             USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
-            DelegateLightLevels CyclesLightLevels)
+            DelegateLightLevels CyclesLightLevels USDRenderMoonRayMtlxBlenderTest)
         _natron_registered_suites(_natron_found ${_suite})
         if(NOT _natron_found)
             continue()
         endif()
         # set_tests_properties replaces ENVIRONMENT, so the suites that need both requirements get them in one call.
-        if(NATRON_MOONRAY_BUNDLED AND _suite MATCHES "^(DelegateLightLevels|CyclesLightLevels)$")
+        if(NATRON_MOONRAY_BUNDLED AND _suite MATCHES "^(DelegateLightLevels|CyclesLightLevels|USDRenderMoonRayMtlxBlenderTest)$")
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1;NATRON_TEST_REQUIRE_CYCLES=1")
         else()
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")

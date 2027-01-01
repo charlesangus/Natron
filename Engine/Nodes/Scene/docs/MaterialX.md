@@ -240,9 +240,10 @@ default. Set `NATRON_MTLX_PARITY_FULL=1` to run every variant; that takes about 
 ### MoonRay
 
 MoonRay materials are translated to MoonRay shaders and built by the MoonRay delegate in the
-progressive viewer and in USDRender, the same way. MoonRay has no closure-level shaders, so a
-surface shader is mapped straight onto a `DwaBaseMaterial`, input by input, rather than built
-from closures.
+progressive viewer and in USDRender, the same way. A surface shader is mapped straight onto a
+`DwaBaseMaterial`, input by input. A network of MaterialX closures (BSDFs, EDFs) is built from
+MoonRay's own closure shaders, which keep the shape of the network; that needs a MoonRay install
+that ships them, and without one such a material falls back (see Magenta fallback).
 
 **Translated**
 
@@ -250,6 +251,20 @@ from closures.
   `disney_principled` and `surface_unlit` map onto `DwaBaseMaterial`, as do the lama lobes it can
   express (diffuse, conductor, dielectric, subsurface, translucent, sheen and emission) combined by
   `surface`. An input the material cannot express is dropped or approximated, as listed below.
+- **Closures:** `surface` over any closure network other than a single lama lobe becomes MoonRay's
+  `ND_surface`, with its `bsdf` built from the closure shaders `oren_nayar_diffuse_bsdf`,
+  `burley_diffuse_bsdf`, `translucent_bsdf`, `dielectric_bsdf`, `conductor_bsdf`,
+  `generalized_schlick_bsdf`, `sheen_bsdf` and `subsurface_bsdf`, combined by `mix_bsdf`,
+  `add_bsdf`, `layer_bsdf` and `multiply_bsdf` (float or colour weight). The lama combiners
+  (`lama_mix_bsdf`, `lama_add_bsdf`, `lama_layer_bsdf`) are built from those. `mix_surfaceshader`
+  mixes two surfaces of any kind, `OpenPBR` included, and `artistic_ior` becomes one map for each
+  output that is read. Branches a constant weight or mix switches off are dropped before anything
+  is mapped, so an unsupported closure behind a zero weight does not stop the material. A broken
+  graph still does wherever it sits: a cycle, a connection to a missing node or a missing nodegraph
+  output. A surface over a single lama lobe still becomes that lobe's `DwaBaseMaterial`.
+- **Emission:** an EDF (`uniform_edf`, `mix_edf`, `add_edf`, `multiply_edfF`, `multiply_edfC` and
+  the lama equivalents) is carried as the colour it emits, so the same EDF drives a surface's
+  `edf` and a volume's. A surface with an EDF and no BSDF translates.
 - **Patterns:** every `ND_*` map shader MoonRay ships is passed through with its id unchanged, so
   the noise, maths, logic, colour, geometry and texture nodes follow MaterialX's definitions. The
   shipped shaders that cannot run as their node are left out (see Not translated), and `inside`
@@ -311,19 +326,20 @@ magenta (see Magenta fallback). The list is the one in
 `Tests/fixtures/mtlx/coverage-moonray.json`.
 
 - Build a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`, `ND_surfacematerial`, `ND_volumematerial`.
-- MoonRay has no closure shaders; only the lama lobes a DwaBaseMaterial stands for translate: `ND_add_bsdf`, `ND_add_edf`, `ND_add_vdf`, `ND_burley_diffuse_bsdf`, `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_conductor_bsdf`, `ND_conical_edf`, `ND_deon_hair_absorption_from_melanin`, `ND_dielectric_bsdf`, `ND_generalized_schlick_bsdf`, `ND_generalized_schlick_edf`, `ND_layer_bsdf`, `ND_layer_vdf`, `ND_measured_edf`, `ND_mix_bsdf`, `ND_mix_edf`, `ND_mix_vdf`, `ND_multiply_bsdfC`, `ND_multiply_bsdfF`, `ND_multiply_edfC`, `ND_multiply_vdfC`, `ND_oren_nayar_diffuse_bsdf`, `ND_sheen_bsdf`, `ND_subsurface_bsdf`, `ND_translucent_bsdf`.
+- MoonRay has no volume closure shader that adds, mixes or colour-weights VDFs; a volume is one BaseVolume: `ND_add_vdf`, `ND_mix_vdf`, `ND_multiply_vdfC`.
+- MoonRay has no ND_layer_vdf shader: `ND_layer_vdf`.
+- An EDF translates as the colour it emits, which has no directional distribution to carry these: `ND_conical_edf`, `ND_generalized_schlick_edf`, `ND_measured_edf`.
+- MoonRay has no hair closure, so neither the BSDF nor the helpers that only feed it translate: `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_deon_hair_absorption_from_melanin`.
 - Convolution; MoonRay maps cannot sample their neighbours: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`.
 - DwaBaseMaterial's iridescence is an artistic hue ramp, not a thin film: `ND_lama_iridescence`.
-- DwaBaseMaterial's specular has no generalized Schlick reflectance curve: `ND_lama_generalized_schlick`.
+- Its transmission layers a BSDF over an anisotropic_vdf interior, and MoonRay has no ND_layer_vdf shader: `ND_lama_generalized_schlick`.
 - Flake procedurals have no MoonRay shader: `ND_flake2d`, `ND_flake3d`.
 - The nodegraph needs ifequal on integers, which MoonRay has no shader for: `ND_standard_surface_to_gltf_pbr`.
 - The nodegraph needs viewdirection, which MoonRay has no shader for: `ND_gooch_shade`.
-- Lama combiners; MoonRay has no closure shaders to compose, and a DwaBaseMaterial's lobes are fixed: `ND_lama_add_bsdf`, `ND_lama_add_edf`, `ND_lama_layer_bsdf`, `ND_lama_mix_bsdf`, `ND_lama_mix_edf`.
 - Light shaders are not material nodes; Hydra lights are separate prims: `ND_directional_light`, `ND_light`, `ND_point_light`, `ND_spot_light`.
 - Matrices have no MoonRay shader attribute type: `ND_creatematrix_vector3_matrix33`, `ND_creatematrix_vector3_matrix44`, `ND_creatematrix_vector4_matrix44`, `ND_extract_matrix33`, `ND_extract_matrix44`, `ND_ifequal_matrix33`, `ND_ifequal_matrix33B`, `ND_ifequal_matrix33I`, `ND_ifequal_matrix44`, `ND_ifequal_matrix44B`, `ND_ifequal_matrix44I`, `ND_ifgreater_matrix33`, `ND_ifgreater_matrix33I`, `ND_ifgreater_matrix44`, `ND_ifgreater_matrix44I`, `ND_ifgreatereq_matrix33`, `ND_ifgreatereq_matrix33I`, `ND_ifgreatereq_matrix44`, `ND_ifgreatereq_matrix44I`, `ND_switch_matrix33`, `ND_switch_matrix33I`, `ND_switch_matrix44`, `ND_switch_matrix44I`.
-- They mix whole shaders; a DwaBaseMaterial cannot blend two materials: `ND_mix_displacementshader`, `ND_mix_surfaceshader`, `ND_mix_volumeshader`.
+- MoonRay has no shader that mixes displacement or volume materials: `ND_mix_displacementshader`, `ND_mix_volumeshader`.
 - MoonRay has no integer or boolean map shader for these: `ND_add_integer`, `ND_convert_boolean_integer`, `ND_convert_integer_boolean`, `ND_ifequal_boolean`, `ND_ifequal_booleanB`, `ND_ifequal_booleanI`, `ND_ifequal_integer`, `ND_ifequal_integerB`, `ND_ifequal_integerI`, `ND_ifgreater_boolean`, `ND_ifgreater_booleanI`, `ND_ifgreater_integer`, `ND_ifgreater_integerI`, `ND_ifgreatereq_boolean`, `ND_ifgreatereq_booleanI`, `ND_ifgreatereq_integer`, `ND_ifgreatereq_integerI`, `ND_logical_and`, `ND_logical_not`, `ND_logical_or`, `ND_logical_xor`, `ND_subtract_integer`.
-- MoonRay has no ND_artistic_ior shader: `ND_artistic_ior`.
 - MoonRay has no ND_blackbody shader: `ND_blackbody`.
 - MoonRay has no ND_fractal2d shader, and its nodegraph needs one: `ND_fractal2d_color3`, `ND_fractal2d_color3FA`, `ND_fractal2d_color4`, `ND_fractal2d_color4FA`, `ND_fractal2d_float`, `ND_fractal2d_vector2`, `ND_fractal2d_vector2FA`, `ND_fractal2d_vector3`, `ND_fractal2d_vector3FA`, `ND_fractal2d_vector4`, `ND_fractal2d_vector4FA`.
 - MoonRay has no ND_viewdirection shader: `ND_viewdirection_vector3`.
@@ -334,8 +350,7 @@ magenta (see Magenta fallback). The list is the one in
 - MoonRay builds these as `mix_color3_color3`, so the fourth channel is lost: `ND_mix_color4_color4`, `ND_mix_vector4_vector4`.
 - Worley noise in the solid cell style (`style` 1); MoonRay's worley noise has only the distance style: `worleynoise2d`, `worleynoise3d`, and `unifiednoise2d` and `unifiednoise3d` of the worley type.
 
-A raw closure network wired by hand (`dielectric_bsdf`, `layer` and the like) is one of the
-closure nodes above: it falls back with a warning naming the first closure.
+A closure network that uses one of the nodes above falls back with a warning naming it.
 
 **Approximated inputs.** Every input below is read by `DwaBaseMaterial` in some other way than
 the surface shader defines it. Set away from its default it gets the approximation note (see
@@ -367,6 +382,29 @@ other than 1, or a connected one, is approximate.
 - *disney_principled*: `anisotropic`, `specularTint` (reflection has no colour), `sheen` (fuzz),
   `clearcoat` and `clearcoatGloss` (a different lobe; one minus it), `subsurface` and
   `subsurfaceDistance`.
+- *closure shaders* (a network built from them, not the surfaces above): `normal` on any leaf
+  other than a `normalmap` (dropped); on `dielectric_bsdf`, `conductor_bsdf` and
+  `generalized_schlick_bsdf`, an anisotropic `roughness` (MoonRay's anisotropic reflection is
+  always Beckmann, and its anisotropic transmission takes the mean of the two roughnesses);
+  `retroreflective` and `thinfilm_thickness` on those three; `scatter_mode` T on a dielectric or
+  Schlick (no `1 - F` on the transmission alone). Per closure:
+  - `burley_diffuse_bsdf`: `roughness` (shaded as Oren-Nayar, so Burley's retro-reflection is lost).
+  - `oren_nayar_diffuse_bsdf`: `energy_compensation`.
+  - `dielectric_bsdf`: `tint` (MoonRay's reflection takes no colour, so the tint reaches
+    transmitted light only, in every scatter mode).
+  - `generalized_schlick_bsdf`: `color82`, `color90` and `exponent` (the reflectance is a Schlick
+    curve from `color0` to white with exponent 5).
+  - `sheen_bsdf`: `mode`.
+  - `subsurface_bsdf`: `anisotropy` (the profile is isotropic).
+  - `translucent_bsdf`: none.
+
+  A dielectric on top of a layer with a connected base reflects only, since MoonRay shades the
+  base as a branch of its own and a top that also transmitted would count that light twice.
+
+  **Lobe limit.** MoonRay keeps at most 16 lobes at one hit and drops the later ones. A network
+  whose branches can all shade at once past that count gives `bsdf` of `surface` the approximation
+  note. Counted: a dielectric or Schlick lobe is 2 in `RT` scatter mode and 1 otherwise, a
+  subsurface lobe is 0 (it lies outside the limit), a lama lobe is 2. The material still renders.
 - *lama conductor*: `IOR` and `extinction` in scientific mode (the reflectance at normal
   incidence; the edge stays white), `anisotropy`. *lama dielectric*: `reflectionTint`,
   `anisotropy` and the interior volume inputs (`absorptionColor`, `absorptionRadius`,

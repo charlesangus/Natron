@@ -278,7 +278,7 @@ public:
     void useClock(std::function<std::chrono::steady_clock::time_point()> now);
 
     /**
-     * @brief Lowers the memory budget an update compares the scene's acceleration structures with, so that
+     * @brief Lowers the memory budget an update compares the scene's acceleration structures and points with, so that
      * tests can exceed it. Without this the budget is the device-local heap's that VK_EXT_memory_budget
      * reports, and nothing is compared without the extension. An update over it fails with OutOfMemory.
      **/

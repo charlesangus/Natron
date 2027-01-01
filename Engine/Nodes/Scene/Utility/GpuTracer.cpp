@@ -2086,6 +2086,7 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
 {
     Implementation& imp = *_imp;
 
+    imp.budgetedBytes = 0;
     if (!imp.usable) {
         return false;
     }
@@ -2232,8 +2233,7 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
     });
 
     // The structures are compared with the whole budget, not what is left of it, as the pool can evict what
-    // else it holds; a scene whose structures alone exceed it fails here rather than in the driver.
-    imp.budgetedBytes = 0;
+    // else it holds; a scene whose structures and points alone exceed it fails here rather than in the driver.
     if (const std::uint64_t budget = structures ? imp.memoryBudget() : 0; budget != 0) {
         std::set<UtilityScene::GeometryId> rebuilt;
         std::uint64_t structureBytes = 0;
@@ -2299,6 +2299,9 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
                 std::size_t drawn = 0;
 
                 for (std::size_t point = 0; point < source.points.size(); ++point) {
+                    if (point % kPointsPerPoll == 0 && wasStopped(stop)) {
+                        return imp.abandonUpdate(stopped);
+                    }
                     drawn += UtilityScene::pointDrawn(source, point) ? 1 : 0;
                 }
                 if (drawn > 0) {

@@ -12,7 +12,7 @@ It checks:
   - while the colour-table profile bakes, no tick of a 10 ms timer on the UI thread comes more than
     100 ms late, and once it is ready the 2D pixel differs from the uncorrected one;
   - with the Monitor Profile preference at None the status says the correction is off and the 2D
-    viewer shows exactly the pixel it showed with no profile;
+    viewer shows exactly the picture it showed with no profile;
   - with A and B shown in a wipe, every label of each info row, the monitor status included, lies
     inside its row at 1920x1080 and scale 1.
 
@@ -43,6 +43,9 @@ MODE_AUTOMATIC = 0
 MODE_NONE = 2
 XA_CARDINAL = 6
 PROP_MODE_REPLACE = 0
+BLOCK_HALF_WIDTH = 64
+BLOCK_HALF_HEIGHT = 32
+MEAN_TOLERANCE = 0.05
 
 STAGE = """#usda 1.0
 (
@@ -325,6 +328,30 @@ try:
         c = image.pixelColor(point.x() - v.width() // 4, point.y())
         return (c.red(), c.green(), c.blue())
 
+    def centre_block_mean():
+        # The 8-bit viewer dithers each row from a random start, so a pixel of a constant, and even
+        # one row's mean, moves by a fraction of a code value from render to render. The mean over a
+        # block stays within a hundredth of one, so comparing it pins the displayed value exactly.
+        visible = [w for w in widgets_of("ViewerGL") if w.isVisible()]
+        if not visible:
+            return None
+        w = visible[0]
+        centre = w.mapToGlobal(w.rect().center())
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        total = [0, 0, 0]
+        count = 0
+        for dy in range(-BLOCK_HALF_HEIGHT, BLOCK_HALF_HEIGHT + 1):
+            for dx in range(-BLOCK_HALF_WIDTH, BLOCK_HALF_WIDTH + 1):
+                c = image.pixelColor(centre.x() + dx, centre.y() + dy)
+                total[0] += c.red()
+                total[1] += c.green()
+                total[2] += c.blue()
+                count += 1
+        return tuple(round(t / float(count), 3) for t in total)
+
+    def same_mean(a, b):
+        return a is not None and b is not None and all(abs(x - y) < MEAN_TOLERANCE for x, y in zip(a, b))
+
     def difference(a, b):
         if a is None or b is None:
             return -1
@@ -388,7 +415,8 @@ try:
         yield from wait_status(lambda s: s == "Monitor: none", "with no property the status says there is no profile")
         check("_ICC_PROFILE" in status_tip(), "the tooltip says neither source has a profile (%r)" % status_tip())
         plain_2d = viewer_centre_colour()
-        report("NOTE 2D pixel without a profile %r" % (plain_2d,))
+        plain_mean = centre_block_mean()
+        report("NOTE 2D pixel without a profile %r, block mean %r" % (plain_2d, plain_mean))
         shot("monitor-profile-none.png")
 
         section("3D viewport")
@@ -450,8 +478,8 @@ try:
         section("None")
         mode.setValue(MODE_NONE)
         yield from wait_status(lambda s: s == "Monitor: off", "with None the status says the correction is off")
-        ok = yield ("until", lambda: viewer_centre_colour() == plain_2d, POLL_TIMEOUT_S)
-        check(ok, "None restores the first pixel exactly (%r, first %r)" % (viewer_centre_colour(), plain_2d))
+        ok = yield ("until", lambda: same_mean(centre_block_mean(), plain_mean), POLL_TIMEOUT_S)
+        check(ok, "None restores the first picture exactly (block mean %r, first %r)" % (centre_block_mean(), plain_mean))
         shot("monitor-profile-off.png")
 
         section("fit")

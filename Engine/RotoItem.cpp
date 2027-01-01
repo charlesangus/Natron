@@ -119,13 +119,19 @@ RotoItem::~RotoItem()
 void
 RotoItem::clone(const RotoItem*  other)
 {
-    QMutexLocker l(&itemMutex);
+    {
+        QMutexLocker l(&itemMutex);
 
-    _imp->parentLayer = other->_imp->parentLayer;
-    _imp->scriptName = other->_imp->scriptName;
-    _imp->label = other->_imp->label;
-    _imp->globallyActivated = other->_imp->globallyActivated;
-    _imp->locked = other->_imp->locked;
+        _imp->parentLayer = other->_imp->parentLayer;
+        _imp->scriptName = other->_imp->scriptName;
+        _imp->label = other->_imp->label;
+        _imp->globallyActivated = other->_imp->globallyActivated;
+        _imp->locked = other->_imp->locked;
+    }
+    RotoCurveContextPtr c = _imp->context.lock();
+    if (c) {
+        c->onItemScriptNameWritten(this);
+    }
 }
 
 void
@@ -234,6 +240,15 @@ RotoItem::isDeactivatedRecursive() const
     }
 
     return false;
+}
+
+bool
+RotoItem::getActivationAndParent(const RotoLayer** parent) const
+{
+    QMutexLocker l(&itemMutex);
+    *parent = _imp->parentLayer.lock().get();
+
+    return _imp->globallyActivated;
 }
 
 void
@@ -380,6 +395,7 @@ RotoItem::setScriptName(const std::string & name)
     std::string newFullName = getFullyQualifiedName();
     RotoCurveContextPtr c = _imp->context.lock();
     if (c) {
+        c->onItemScriptNameWritten(this);
         if (!oldNameEmpty) {
             RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(this);
             ///Strokes are unsupported in Python currently
@@ -491,6 +507,7 @@ RotoItem::restoreSavedState(const std::string& name,
             _imp->scriptName = uniqueName;
         }
     }
+    getContext()->onItemScriptNameWritten(this);
     RotoLayerPtr parent = getContext()->getLayerByName(parentLayerName);
 
     {
@@ -506,53 +523,21 @@ RotoItem::getRotoNodeName() const
 }
 
 static RotoItemPtr
-getPreviousInLayer(const RotoLayerPtr& layer,
-                   const RotoItemConstPtr& item)
+getPreviousInLayer(RotoLayerPtr layer,
+                   RotoItemConstPtr item)
 {
-    RotoItems layerItems = layer->getItems_mt_safe();
-
-    if ( layerItems.empty() ) {
-        return RotoItemPtr();
-    }
-    RotoItems::iterator found = layerItems.end();
-    if (item) {
-        for (RotoItems::iterator it = layerItems.begin(); it != layerItems.end(); ++it) {
-            if (*it == item) {
-                found = it;
-                break;
-            }
+    for (;;) {
+        RotoItemPtr below = layer->getItemBelow(item.get());
+        if (below) {
+            return below;
         }
-        assert( found != layerItems.end() );
-    } else {
-        found = layerItems.end();
-    }
-
-    if ( found != layerItems.end() ) {
-        ++found;
-        if ( found != layerItems.end() ) {
-            return *found;
+        RotoLayerPtr parentLayer = layer->getParentLayer();
+        if (!parentLayer) {
+            return RotoItemPtr();
         }
+        item = layer;
+        layer = parentLayer;
     }
-
-    //Item was still not found, find in great parent layer
-    RotoLayerPtr parentLayer = layer->getParentLayer();
-    if (!parentLayer) {
-        return RotoItemPtr();
-    }
-    RotoItems greatParentItems = parentLayer->getItems_mt_safe();
-
-    found = greatParentItems.end();
-    for (RotoItems::iterator it = greatParentItems.begin(); it != greatParentItems.end(); ++it) {
-        if (*it == layer) {
-            found = it;
-            break;
-        }
-    }
-    assert( found != greatParentItems.end() );
-    RotoItemPtr ret = getPreviousInLayer(parentLayer, layer);
-    assert(ret != item);
-
-    return ret;
 }
 
 RotoItemPtr
@@ -588,11 +573,12 @@ RotoItem::invalidateContentHash()
 {
     _imp->contentGeneration.fetch_add(1, std::memory_order_acq_rel);
 
-    // The context's node hashes the items, and marking it marks the paint tree's nodes too.
+    // The context's node hashes the items, and marking it marks the nodes of the paint tree items
+    // whose content changed.
     RotoCurveContextPtr context = getContext();
     NodePtr node = context ? context->getNode() : NodePtr();
     if (node) {
-        node->markHashDirty();
+        node->markHashDirtyForChangedRotoItems();
         if (GraphEditRecorder::isActive()) {
             GraphEditRecorder::onRotoChanged(node);
         }

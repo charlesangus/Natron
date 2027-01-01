@@ -35,6 +35,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <vector>
 
 // clang-format off
 CLANG_DIAG_OFF(deprecated-declarations)
@@ -247,6 +248,13 @@ public:
     virtual void onStructureChanged();
 
     /**
+     * @brief Called instead of onStructureChanged() when an insertion or removal changed only
+     * where the given drawables link in the render tree; the default runs onStructureChanged().
+     * relinked may hold items no longer in the hierarchy.
+     **/
+    virtual void onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& relinked);
+
+    /**
      * @brief Called after addControlPointAfterIndex(afterIndex, t) split a segment of curve, on the
      * main thread, outside the curve's lock.
      **/
@@ -297,6 +305,13 @@ public:
      * if it was selected. If the item has children, this will also remove all the children.
      **/
     void removeItem(const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason = RotoItem::eSelectionReasonOther);
+
+    /**
+     * @brief Removes the items as removeItem() does each, in order, with one render tree refresh,
+     * one selection refresh and one selectionChanged() for all; itemRemoved() is still emitted
+     * for each item and descendant.
+     **/
+    void removeItems(const std::list<RotoItemPtr>& items, RotoItem::SelectionReasonEnum reason = RotoItem::eSelectionReasonOther);
 
     /// This is here for undo/redo purpose. Do not call this
     void addItem(const RotoLayerPtr& layer, int indexInLayer, const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason);
@@ -637,11 +652,22 @@ public:
     const std::list<RotoItemPtr>& getSelectedItems() const;
 
     /**
+     * @brief The selected items that are selected because a layer holding them is. MT-safe.
+     **/
+    std::list<RotoItemPtr> getItemsSelectedThroughLayer() const;
+
+    /**
      * @brief Returns a list of all the curves in the order in which they should be rendered.
      * Non-active curves will not be inserted into the list.
      * MT-safe
      **/
     std::list<RotoDrawableItemPtr> getCurvesByRenderOrder(bool onlyActivated = true) const;
+
+    /**
+     * @brief A digest of what the layers pass down into the content hashes of the items below
+     * them: where each layer is, whether it is activated and its transform. MT-safe.
+     **/
+    U64 getLayersInheritedContentHash() const;
 
     int getNCurves() const;
 
@@ -664,11 +690,26 @@ public:
      * animation belongs to the item, so the editors list it under the item instead.
      **/
     bool isItemProxyKnob(const KnobIPtr& knob) const;
+    bool isItemProxyKnob(const KnobI* knob) const;
 
     NodePtr getNode() const;
 
     RotoLayerPtr getLayerByName(const std::string& n) const;
+
+    /**
+     * @brief The item of that script name in the subtree of any layer of getLayers(), or null.
+     * Does not depend on how many items there are.
+     **/
     RotoItemPtr getItemByName(const std::string& n) const;
+
+    /**
+     * @brief Keep getItemByName() in step with the item tree: RotoLayer calls the first two after
+     * an item joins or leaves its list, and RotoItem the third after writing an item's script
+     * name. Main thread, with no item mutex held.
+     **/
+    void onLayerItemAdded(const RotoLayer* layer, const RotoItemPtr& item);
+    void onLayerItemRemoved(const RotoLayer* layer, const RotoItemPtr& item);
+    void onItemScriptNameWritten(RotoItem* item);
     RotoItemPtr getLastInsertedItem() const;
 
 #ifdef NATRON_ROTO_INVERTIBLE
@@ -810,14 +851,26 @@ private:
      * @brief With forwardEdits false, as for the children of a selected layer, edits on the node's
      * item knobs do not reach the item.
      **/
-    void selectInternal(const RotoItemPtr& b, bool forwardEdits = true);
-    void deselectInternal(RotoItemPtr b);
+    // Change the selection only, and return whether they did: the caller then calls
+    // refreshSelectionKnobs() once.
+    bool selectInternal(const RotoItemPtr& b, bool forwardEdits = true);
+    // As selectInternal() on each item in turn, with the node's item knobs made to show the
+    // items in one pass at the end.
+    bool selectItemsInternal(const std::list<RotoItemPtr>& items, bool forwardEdits);
+    bool deselectInternal(RotoItemPtr b);
+    void refreshSelectionKnobs();
 
     /**
      * @brief Makes the node's item knobs show item's own knobs, and follow them while it stays the
      * item they show. A null item stops the following.
      **/
     void mirrorItem(const RotoDrawableItemPtr& item);
+
+    /**
+     * @brief Leaves the node's item knobs as mirrorItem() on each of items in turn would, without
+     * the work on the items whose shows a later item replaces.
+     **/
+    void mirrorItems(const std::vector<RotoDrawableItemPtr>& items);
 
     /**
      * @brief Makes the node's transform knobs show layer's, and follow them, instead of the
@@ -854,10 +907,48 @@ private:
 
     void removeItemRecursively(const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason);
 
+    // Deselects item and every selected descendant; returns whether anything was selected.
+    bool deselectRecursively(const RotoItemPtr& item);
+
+    friend class RotoTreeRefreshScope;
+    void beginTreeRefreshScope();
+    void endTreeRefreshScope();
+
+protected:
+    // Inside a RotoTreeRefreshScope, records that the render tree needs a refresh, of the
+    // relinked drawables alone if given, and returns true: the outermost scope then calls
+    // onStructureChangedLocally() or onStructureChanged() once.
+    bool deferTreeRefresh(const std::list<RotoDrawableItemPtr>* relinked);
+
+private:
+    // The getItemByName() index, with rotoContextMutex held.
+    void indexItemNamesLocked(RotoItem* item);
+    void unindexItemNamesLocked(RotoItem* item);
+    void releaseIndexedNameLocked(const std::string& name, RotoItem* item);
+    void addToLayersLocked(const RotoLayerPtr& layer);
+
     std::atomic<bool> _ignoreItemLifetimes { false };
 
 protected:
     std::unique_ptr<RotoContextPrivate> _imp;
+};
+
+/**
+ * @brief While one is alive, changes to the item hierarchy of context do not refresh its render
+ * tree; when the outermost one is destroyed, by return or by exception, the tree is refreshed
+ * once if anything changed. A refresh asked for while the context loads stays skipped. Main
+ * thread only.
+ **/
+class RotoTreeRefreshScope {
+public:
+    explicit RotoTreeRefreshScope(const RotoCurveContextPtr& context);
+    ~RotoTreeRefreshScope();
+
+    RotoTreeRefreshScope(const RotoTreeRefreshScope&) = delete;
+    RotoTreeRefreshScope& operator=(const RotoTreeRefreshScope&) = delete;
+
+private:
+    RotoCurveContextPtr _context;
 };
 
 NATRON_NAMESPACE_EXIT

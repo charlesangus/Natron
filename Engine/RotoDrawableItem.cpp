@@ -65,6 +65,7 @@
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -181,6 +182,7 @@ void
 RotoDrawableItem::createNodes(bool connectNodes)
 {
     observeKnobChanges();
+    _imp->hasRetargetedLayer = false;
 
     RotoCurveContextPtr context = getContext();
     NodePtr node = context->getNode();
@@ -431,76 +433,30 @@ static RotoDrawableItem*
 findPreviousOfItemInLayer(RotoLayer* layer,
                           RotoItem* item)
 {
-    RotoItems layerItems = layer->getItems_mt_safe();
+    RotoLayerPtr holder;
 
-    if ( layerItems.empty() ) {
-        return 0;
-    }
-    RotoItems::iterator found = layerItems.end();
-    if (item) {
-        for (RotoItems::iterator it = layerItems.begin(); it != layerItems.end(); ++it) {
-            if (it->get() == item) {
-                found = it;
-                break;
-            }
+    for (;;) {
+        RotoWorkCounters::add(RotoWorkCounters::eCounterPreviousItemLookups);
+        RotoDrawableItem* below = layer->findDrawableBelow(item);
+        if (below) {
+            return below;
         }
-        assert( found != layerItems.end() );
-    } else {
-        found = layerItems.end();
-    }
 
-    if ( found != layerItems.end() ) {
-        ++found;
-        for (; found != layerItems.end(); ++found) {
-            //We found another stroke below at the same level
-            RotoDrawableItem* isDrawable = dynamic_cast<RotoDrawableItem*>( found->get() );
-            if (isDrawable) {
-                assert(isDrawable != item);
-
-                return isDrawable;
-            }
-
-            //Cycle through a layer that is at the same level
-            RotoLayer* isLayer = dynamic_cast<RotoLayer*>( found->get() );
-            if (isLayer) {
-                RotoDrawableItem* si = findPreviousOfItemInLayer(isLayer, 0);
-                if (si) {
-                    assert(si != item);
-
-                    return si;
-                }
-            }
-        }
-    }
-
-    {
         RotoCurveContextPtr context = layer->getContext();
         NodePtr host = context ? context->getNode() : NodePtr();
         EffectInstancePtr hostEffect = host ? host->getEffectInstance() : EffectInstancePtr();
         if (hostEffect && hostEffect->isPaintTreeRoot(*layer)) {
             return 0;
         }
-    }
 
-    //Item was still not found, find in great parent layer
-    RotoLayerPtr parentLayer = layer->getParentLayer();
-    if (!parentLayer) {
-        return 0;
-    }
-    RotoItems greatParentItems = parentLayer->getItems_mt_safe();
-
-    found = greatParentItems.end();
-    for (RotoItems::iterator it = greatParentItems.begin(); it != greatParentItems.end(); ++it) {
-        if (it->get() == layer) {
-            found = it;
-            break;
+        RotoLayerPtr parentLayer = layer->getParentLayer();
+        if (!parentLayer) {
+            return 0;
         }
+        item = layer;
+        holder = parentLayer;
+        layer = holder.get();
     }
-    assert( found != greatParentItems.end() );
-    RotoDrawableItem* ret = findPreviousOfItemInLayer(parentLayer.get(), layer);
-    //assert(ret != item); // This assert will pop up when creating 2 layers in a row (one parent and child)
-
-    return ret;
 } // findPreviousOfItemInLayer
 
 RotoDrawableItem*
@@ -513,6 +469,19 @@ RotoDrawableItem::findPreviousInHierarchy()
     }
 
     return findPreviousOfItemInLayer(layer.get(), this);
+}
+
+bool
+RotoDrawableItem::isRenderTreeRetargetedTo(const std::string& layerID) const
+{
+    return _imp->hasRetargetedLayer && (_imp->retargetedLayerID == layerID);
+}
+
+void
+RotoDrawableItem::setRenderTreeRetargetedTo(const std::string& layerID)
+{
+    _imp->retargetedLayerID = layerID;
+    _imp->hasRetargetedLayer = true;
 }
 
 void
@@ -737,6 +706,39 @@ RotoDrawableItem::appendLiveContentHash(ContentHasher& h) const
 }
 
 bool
+RotoDrawableItem::takeContentHashChange()
+{
+    const U64 geometry = getGeometryGeneration();
+    const U64 knobsGeneration = _imp->knobsGeneration->load(std::memory_order_acquire);
+    const RotoLayer* parent = nullptr;
+    const bool activated = getActivationAndParent(&parent);
+    const bool changed = !_imp->hashChangeTaken || (_imp->hashChangeGeometryGeneration != geometry) || (_imp->hashChangeKnobsGeneration != knobsGeneration) || (_imp->hashChangeParent != parent) || (_imp->hashChangeActivated != activated);
+
+    // Which knobs read outside themselves only changes with their content, so it is found again
+    // only after a change of the knobs.
+    if (!_imp->hashChangeTaken || (_imp->hashChangeKnobsGeneration != knobsGeneration)) {
+        bool live = false;
+        const std::list<KnobIPtr>& knobs = getKnobs();
+        for (std::list<KnobIPtr>::const_iterator it = knobs.begin(); !live && it != knobs.end(); ++it) {
+            if ((*it)->isRenderHashed()) {
+                bool hasExpression = false;
+                bool readsOutsideKnob = false;
+                (*it)->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+                live = readsOutsideKnob;
+            }
+        }
+        _imp->hashChangeLiveKnobs = live;
+    }
+    _imp->hashChangeTaken = true;
+    _imp->hashChangeGeometryGeneration = geometry;
+    _imp->hashChangeKnobsGeneration = knobsGeneration;
+    _imp->hashChangeParent = parent;
+    _imp->hashChangeActivated = activated;
+
+    return changed || _imp->hashChangeLiveKnobs || readsUntrackedContentState();
+}
+
+bool
 RotoDrawableItem::isMaskFrameInvariant() const
 {
     return isMaskFrameInvariant(getContentHash());
@@ -898,6 +900,7 @@ RotoDrawableItem::getFrameHoldNode() const
 void
 RotoDrawableItem::refreshNodesConnections()
 {
+    RotoWorkCounters::add(RotoWorkCounters::eCounterNodesConnectionRefreshes);
     if (!_imp->mergeNode) {
         return;
     }

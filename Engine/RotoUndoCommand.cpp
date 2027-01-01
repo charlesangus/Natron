@@ -29,6 +29,7 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -704,13 +705,24 @@ RemovePointUndoCommand::undo()
     std::list<RotoDrawableItemPtr> selection;
     SelectedCpList cpSelection;
 
+    // The indices were taken before any removal, so ascending order puts each curve back in place.
+    std::vector<CurveDesc*> reinserted;
     for (std::list<CurveDesc >::iterator it = _curves.begin(); it != _curves.end(); ++it) {
         ///clone the curve
         it->curve->clone( it->oldCurve.get() );
         if (it->curveRemoved) {
-            roto->getCurveContext()->addItem(it->parentLayer, it->indexInLayer, it->curve, RotoItem::eSelectionReasonOverlayInteract);
+            reinserted.push_back(&*it);
         }
         selection.push_back(it->curve);
+    }
+    std::stable_sort(reinserted.begin(), reinserted.end(), [](const CurveDesc* a, const CurveDesc* b) {
+        return a->indexInLayer < b->indexInLayer;
+    });
+    {
+        RotoTreeRefreshScope scope(roto->getCurveContext());
+        for (CurveDesc* desc : reinserted) {
+            roto->getCurveContext()->addItem(desc->parentLayer, desc->indexInLayer, desc->curve, RotoItem::eSelectionReasonOverlayInteract);
+        }
     }
     if (_hostState) {
         roto->getCurveContext()->restoreHostState(_hostState);
@@ -761,10 +773,9 @@ RemovePointUndoCommand::redo()
         isBezier->invalidatePolygonOrientation();
     }
 
-    for (std::list<BezierPtr>::iterator it = toRemove.begin(); it != toRemove.end(); ++it) {
-        roto->removeCurve(*it);
+    if (!toRemove.empty()) {
+        roto->removeCurves(std::list<RotoDrawableItemPtr>(toRemove.begin(), toRemove.end()));
     }
-
 
     roto->setSelection( BezierPtr(), std::make_pair( CpPtr(), CpPtr() ) );
     roto->evaluate(_firstRedoCalled);
@@ -819,8 +830,21 @@ RemoveCurveUndoCommand::undo()
     std::list<RotoDrawableItemPtr> selection;
 
     roto->getCurveContext()->notifyItemsAboutToChange(removedItems());
+    // The indices were taken before any removal, so ascending order puts each curve back in place.
+    std::vector<const RemovedCurve*> reinserted;
+    for (std::list<RemovedCurve>::const_iterator it = _curves.begin(); it != _curves.end(); ++it) {
+        reinserted.push_back(&*it);
+    }
+    std::stable_sort(reinserted.begin(), reinserted.end(), [](const RemovedCurve* a, const RemovedCurve* b) {
+        return a->indexInLayer < b->indexInLayer;
+    });
+    {
+        RotoTreeRefreshScope scope(roto->getCurveContext());
+        for (const RemovedCurve* removed : reinserted) {
+            roto->getCurveContext()->addItem(removed->layer, removed->indexInLayer, removed->curve, RotoItem::eSelectionReasonOverlayInteract);
+        }
+    }
     for (std::list<RemovedCurve>::iterator it = _curves.begin(); it != _curves.end(); ++it) {
-        roto->getCurveContext()->addItem(it->layer, it->indexInLayer, it->curve, RotoItem::eSelectionReasonOverlayInteract);
         BezierPtr isBezier = std::dynamic_pointer_cast<Bezier>(it->curve);
         if (isBezier) {
             selection.push_back(isBezier);
@@ -848,9 +872,11 @@ RemoveCurveUndoCommand::redo()
 
     roto->getCurveContext()->notifyItemsAboutToChange(removedItems());
     _hostState = roto->getCurveContext()->saveHostState();
+    std::list<RotoDrawableItemPtr> curves;
     for (std::list<RemovedCurve>::iterator it = _curves.begin(); it != _curves.end(); ++it) {
-        roto->removeCurve(it->curve);
+        curves.push_back(it->curve);
     }
+    roto->removeCurves(curves);
     roto->evaluate(_firstRedoCalled);
     roto->setSelection( BezierPtr(), std::make_pair( CpPtr(), CpPtr() ) );
     _firstRedoCalled = true;
@@ -2676,9 +2702,7 @@ CommitObjectMaskUndoCommand::undo()
     if (!roto) {
         return;
     }
-    for (std::list<BezierPtr>::const_iterator it = _shapes.begin(); it != _shapes.end(); ++it) {
-        roto->removeCurve(*it);
-    }
+    roto->removeCurves(std::list<RotoDrawableItemPtr>(_shapes.begin(), _shapes.end()));
     roto->setSelection(BezierPtr(), std::make_pair(CpPtr(), CpPtr()));
     roto->evaluate(true);
     if (_session && roto->objectSelect) {
@@ -2695,59 +2719,62 @@ CommitObjectMaskUndoCommand::redo()
         return;
     }
     RotoCurveContextPtr ctx = roto->getCurveContext();
-    if (_firstRedoCalled) {
-        for (std::vector<Placement>::const_iterator it = _placements.begin(); it != _placements.end(); ++it) {
-            ctx->addItem(it->layer, it->index, it->shape, RotoItem::eSelectionReasonOverlayInteract);
-        }
-        if (_session && roto->objectSelect) {
-            roto->objectSelect->endSession();
-        }
-    } else {
-        _firstRedoCalled = true;
-        for (std::vector<MaskTrace::Contour>::const_iterator it = _contours.begin(); it != _contours.end(); ++it) {
-            const std::vector<MaskTrace::CurvePoint>& points = it->points;
-            if (points.size() < 2) {
-                continue;
+    {
+        RotoTreeRefreshScope scope(ctx);
+        if (_firstRedoCalled) {
+            for (std::vector<Placement>::const_iterator it = _placements.begin(); it != _placements.end(); ++it) {
+                ctx->addItem(it->layer, it->index, it->shape, RotoItem::eSelectionReasonOverlayInteract);
             }
-            BezierPtr shape = ctx->makeBezier(points[0].position.x, points[0].position.y, kRotoObjectBaseName, _time, false);
-            if (!shape) {
-                continue;
+            if (_session && roto->objectSelect) {
+                roto->objectSelect->endSession();
             }
-            for (std::size_t i = 1; i < points.size(); ++i) {
-                shape->addControlPoint(points[i].position.x, points[i].position.y, _time);
-            }
-            shape->setCurveFinished(true);
-            // Keyed before the handles are set, so that they land on the key whether or not
-            // auto-keying is on.
-            shape->setKeyframe(_time);
-            for (std::size_t i = 0; i < points.size(); ++i) {
-                // An unbroken point realigns its handles on every read, which rounds off corners.
-                if (points[i].cusp) {
-                    shape->setTangentsBroken(shape->getControlPointAtIndex((int)i), shape->getFeatherPointAtIndex((int)i), _time);
+        } else {
+            _firstRedoCalled = true;
+            for (std::vector<MaskTrace::Contour>::const_iterator it = _contours.begin(); it != _contours.end(); ++it) {
+                const std::vector<MaskTrace::CurvePoint>& points = it->points;
+                if (points.size() < 2) {
+                    continue;
                 }
-                shape->setLeftBezierPoint((int)i, _time, points[i].left.x, points[i].left.y);
-                shape->setRightBezierPoint((int)i, _time, points[i].right.x, points[i].right.y);
-            }
-            if (_feather > 0.) {
-                shape->setFeatherDistance(_feather, _time);
-            }
-            if (it->isHole) {
-                if (KnobChoicePtr op = shape->getOperatorKnob()) {
-                    op->setValueFromID(Merge::getOperatorString(eMergeStencil), 0);
+                BezierPtr shape = ctx->makeBezier(points[0].position.x, points[0].position.y, kRotoObjectBaseName, _time, false);
+                if (!shape) {
+                    continue;
                 }
+                for (std::size_t i = 1; i < points.size(); ++i) {
+                    shape->addControlPoint(points[i].position.x, points[i].position.y, _time);
+                }
+                shape->setCurveFinished(true);
+                // Keyed before the handles are set, so that they land on the key whether or not
+                // auto-keying is on.
+                shape->setKeyframe(_time);
+                for (std::size_t i = 0; i < points.size(); ++i) {
+                    // An unbroken point realigns its handles on every read, which rounds off corners.
+                    if (points[i].cusp) {
+                        shape->setTangentsBroken(shape->getControlPointAtIndex((int)i), shape->getFeatherPointAtIndex((int)i), _time);
+                    }
+                    shape->setLeftBezierPoint((int)i, _time, points[i].left.x, points[i].left.y);
+                    shape->setRightBezierPoint((int)i, _time, points[i].right.x, points[i].right.y);
+                }
+                if (_feather > 0.) {
+                    shape->setFeatherDistance(_feather, _time);
+                }
+                if (it->isHole) {
+                    if (KnobChoicePtr op = shape->getOperatorKnob()) {
+                        op->setValueFromID(Merge::getOperatorString(eMergeStencil), 0);
+                    }
+                }
+                _shapes.push_back(shape);
             }
-            _shapes.push_back(shape);
+            for (std::list<BezierPtr>::const_iterator it = _shapes.begin(); it != _shapes.end(); ++it) {
+                Placement placement;
+                placement.layer = (*it)->getParentLayer();
+                placement.index = placement.layer ? placement.layer->getChildIndex(*it) : -1;
+                placement.shape = *it;
+                _placements.push_back(placement);
+            }
+            std::sort(_placements.begin(), _placements.end(), [](const Placement& a, const Placement& b) {
+                return a.index < b.index;
+            });
         }
-        for (std::list<BezierPtr>::const_iterator it = _shapes.begin(); it != _shapes.end(); ++it) {
-            Placement placement;
-            placement.layer = (*it)->getParentLayer();
-            placement.index = placement.layer ? placement.layer->getChildIndex(*it) : -1;
-            placement.shape = *it;
-            _placements.push_back(placement);
-        }
-        std::sort(_placements.begin(), _placements.end(), [](const Placement& a, const Placement& b) {
-            return a.index < b.index;
-        });
     }
 
     std::list<RotoDrawableItemPtr> selection;

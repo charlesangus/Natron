@@ -414,8 +414,11 @@ RotoLayer::fromSerialization(const Serialization::RotoLayerSerialization& serial
             if (!bezier->getParentLayer()) {
                 bezier->setParentLayer(thisLayer);
             }
-            QMutexLocker l(&itemMutex);
-            _imp->items.push_back(bezier);
+            {
+                QMutexLocker l(&itemMutex);
+                _imp->appendItem(bezier);
+            }
+            getContext()->onLayerItemAdded(this, bezier);
             break;
         }
         case Serialization::eRotoLayerChildTypeStroke: {
@@ -425,14 +428,21 @@ RotoLayer::fromSerialization(const Serialization::RotoLayerSerialization& serial
             if (!stroke->getParentLayer()) {
                 stroke->setParentLayer(thisLayer);
             }
-            QMutexLocker l(&itemMutex);
-            _imp->items.push_back(stroke);
+            {
+                QMutexLocker l(&itemMutex);
+                _imp->appendItem(stroke);
+            }
+            getContext()->onLayerItemAdded(this, stroke);
             break;
         }
         case Serialization::eRotoLayerChildTypeLayer: {
             RotoLayerPtr layer(new RotoLayer(getContext(), kRotoLayerBaseName, thisLayer));
             getContext()->onLayerCreated(layer);
-            _imp->items.push_back(layer);
+            {
+                QMutexLocker l(&itemMutex);
+                _imp->appendItem(layer);
+            }
+            getContext()->onLayerItemAdded(this, layer);
             getContext()->addLayer(layer);
             layer->fromSerialization(it->layer);
             if (!layer->getParentLayer()) {

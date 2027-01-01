@@ -4463,6 +4463,10 @@ Bezier::appendLiveContentHash(ContentHasher& h) const
 {
     RotoDrawableItem::appendLiveContentHash(h);
 
+    // Unlinked curves, the usual case, skip copying their points.
+    if (!hasTrackLinks()) {
+        return;
+    }
     BezierCPs points;
     {
         QMutexLocker l(&itemMutex);
@@ -4488,6 +4492,13 @@ Bezier::appendLiveContentHash(ContentHasher& h) const
             }
         }
     }
+}
+
+bool
+Bezier::readsUntrackedContentState() const
+{
+    // A linked point follows its track's centre knob, which belongs to no item.
+    return hasTrackLinks();
 }
 
 std::list<std::pair<BezierCPPtr, BezierCPPtr> >

@@ -52,6 +52,7 @@
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/RotoItem.h"
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoPaintInteract.h"
@@ -164,9 +165,9 @@ public:
 } // namespace
 
 // Feathered 4-point squares on a grid, every shape and every point selected. Tens of shapes are
-// enough for the boxes to reject most of them, and each shape costs two internal nodes and a
-// RotoPaint tree refresh to build, so the equality suites keep the grid small; the RotoHoverSpeed
-// suites build the 500 shapes their bounds are budgets for.
+// enough for the boxes to reject most of them, and the equality suites run each hover on both the
+// boxed and the exact path, whose cost grows with the shape count, so they keep the grid small; the
+// RotoHoverSpeed suites build the 500 shapes their bounds are budgets for.
 class RotoHoverHitTest
     : public BaseTest {
 protected:
@@ -198,6 +199,7 @@ protected:
 
     void SetUp() OVERRIDE
     {
+        const std::chrono::steady_clock::time_point setupStart = std::chrono::steady_clock::now();
         BaseTest::SetUp();
         Bezier::setOverlayHitBoxesEnabled(true);
         getApp()->getProject()->reset(false, true);
@@ -214,6 +216,47 @@ protected:
         _time = _context->getTimelineCurrentTime();
         const int points = pointsPerShape();
         const int shapes = shapeCount();
+        buildShapes(points, shapes);
+        if (HasFatalFailure()) {
+            return;
+        }
+
+        // As the interact's select-all does: every shape, then every point of the selected shapes.
+        _context->clearSelection(RotoItem::eSelectionReasonOther);
+        _ui->selectedItems.clear();
+        for (std::size_t i = 0; i < _shapes.size(); ++i) {
+            _context->select(_shapes[i], RotoItem::eSelectionReasonOverlayInteract);
+            _ui->selectedItems.push_back(_shapes[i]);
+        }
+        _ui->selectedCps.clear();
+        for (std::size_t i = 0; i < _shapes.size(); ++i) {
+            const std::list<BezierCPPtr>& cps = _shapes[i]->getControlPoints();
+            const std::list<BezierCPPtr>& fps = _shapes[i]->getFeatherPoints();
+            ASSERT_EQ(cps.size(), fps.size());
+            std::list<BezierCPPtr>::const_iterator cp = cps.begin();
+            for (std::list<BezierCPPtr>::const_iterator fp = fps.begin(); fp != fps.end(); ++fp, ++cp) {
+                _ui->selectedCps.push_back(std::make_pair(*cp, *fp));
+            }
+        }
+        _ui->computeSelectedCpsBBOX();
+        ASSERT_EQ((std::size_t)shapes, _ui->selectedItems.size());
+        ASSERT_EQ((std::size_t)shapes * points, _ui->selectedCps.size());
+        _effect->setCurrentViewportForOverlays_public(&_viewport);
+
+        // The draw keeps each shape's polygons, which the hit tests then reject shapes with.
+        _viewport.drawn.clear();
+        _ui->drawCurvesOverlay(_time);
+        std::cout << ::testing::UnitTest::GetInstance()->current_test_info()->test_case_name() << " setup: "
+                  << shapes << " shapes of " << points << " points in "
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - setupStart).count()
+                  << " ms" << std::endl;
+    }
+
+    // One render tree refresh for the whole grid instead of one per shape.
+    void buildShapes(int points,
+                     int shapes)
+    {
+        RotoTreeRefreshScope batch(_context);
         if (points == 4) {
             const double size = 30.;
             const double feather = 3.;
@@ -253,32 +296,6 @@ protected:
                 }
             }
         }
-
-        // As the interact's select-all does: every shape, then every point of the selected shapes.
-        _context->clearSelection(RotoItem::eSelectionReasonOther);
-        _ui->selectedItems.clear();
-        for (std::size_t i = 0; i < _shapes.size(); ++i) {
-            _context->select(_shapes[i], RotoItem::eSelectionReasonOverlayInteract);
-            _ui->selectedItems.push_back(_shapes[i]);
-        }
-        _ui->selectedCps.clear();
-        for (std::size_t i = 0; i < _shapes.size(); ++i) {
-            const std::list<BezierCPPtr>& cps = _shapes[i]->getControlPoints();
-            const std::list<BezierCPPtr>& fps = _shapes[i]->getFeatherPoints();
-            ASSERT_EQ(cps.size(), fps.size());
-            std::list<BezierCPPtr>::const_iterator cp = cps.begin();
-            for (std::list<BezierCPPtr>::const_iterator fp = fps.begin(); fp != fps.end(); ++fp, ++cp) {
-                _ui->selectedCps.push_back(std::make_pair(*cp, *fp));
-            }
-        }
-        _ui->computeSelectedCpsBBOX();
-        ASSERT_EQ((std::size_t)shapes, _ui->selectedItems.size());
-        ASSERT_EQ((std::size_t)shapes * points, _ui->selectedCps.size());
-        _effect->setCurrentViewportForOverlays_public(&_viewport);
-
-        // The draw keeps each shape's polygons, which the hit tests then reject shapes with.
-        _viewport.drawn.clear();
-        _ui->drawCurvesOverlay(_time);
     }
 
     void TearDown() OVERRIDE

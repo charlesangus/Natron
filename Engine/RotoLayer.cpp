@@ -49,6 +49,7 @@
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -81,6 +82,37 @@
 #endif
 
 NATRON_NAMESPACE_ENTER
+
+namespace {
+
+// Adds the drawables whose link in the render tree changes when the item at position is put
+// there or taken away: the item and the nearest drawable before it. Returns false when they may
+// not be all: the item is a layer, or a layer before it whose bottom drawables link to it.
+bool
+findRelinkedDrawables(const RotoItems& items,
+                      RotoItems::const_iterator position,
+                      std::list<RotoDrawableItemPtr>* relinked)
+{
+    RotoDrawableItemPtr isDrawable = std::dynamic_pointer_cast<RotoDrawableItem>(*position);
+
+    if (!isDrawable) {
+        return false;
+    }
+    relinked->push_back(isDrawable);
+    if (position == items.begin()) {
+        return true;
+    }
+    --position;
+    RotoDrawableItemPtr above = std::dynamic_pointer_cast<RotoDrawableItem>(*position);
+    if (!above) {
+        return false;
+    }
+    relinked->push_back(above);
+
+    return true;
+}
+
+} // namespace
 
 ////////////////////////////////////Layer////////////////////////////////////
 
@@ -230,7 +262,17 @@ RotoLayer::clone(const RotoItem* other)
 
     {
         QMutexLocker l(&itemMutex);
-        _imp->items.swap(copies);
+        _imp->swapItems(copies);
+    }
+    {
+        RotoCurveContextPtr context = getContext();
+        const RotoItems& items = _imp->items;
+        for (RotoItems::const_iterator it = copies.begin(); it != copies.end(); ++it) {
+            context->onLayerItemRemoved(this, *it);
+        }
+        for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
+            context->onLayerItemAdded(this, *it);
+        }
     }
     for (std::list<RotoLayerPtr>::const_iterator it = layers.begin(); it != layers.end(); ++it) {
         getContext()->addLayer(*it);
@@ -251,16 +293,24 @@ RotoLayer::addItem(const RotoItemPtr & item,
     }
 
     item->setParentLayer( std::dynamic_pointer_cast<RotoLayer>( shared_from_this() ) );
+    std::list<RotoDrawableItemPtr> relinked;
+    bool local;
     {
         QMutexLocker l(&itemMutex);
-        _imp->items.push_back(item);
+        _imp->appendItem(item);
+        local = findRelinkedDrawables(_imp->items, _imp->findItem(item.get()), &relinked);
     }
+    getContext()->onLayerItemAdded(this, item);
     if (declareToPython) {
         getContext()->declareItemAsPythonField(item);
     }
     // The children are hashed in order.
     invalidateContentHash();
-    getContext()->onStructureChanged();
+    if (local) {
+        getContext()->onStructureChangedLocally(relinked);
+    } else {
+        getContext()->onStructureChanged();
+    }
 }
 
 void
@@ -276,15 +326,16 @@ RotoLayer::insertItem(const RotoItemPtr & item,
         parentLayer->removeItem(item);
     }
 
-
+    std::list<RotoDrawableItemPtr> relinked;
+    bool local = false;
     {
         QMutexLocker l(&itemMutex);
         if (parentLayer.get() != this) {
             item->setParentLayer( std::dynamic_pointer_cast<RotoLayer>( shared_from_this() ) );
         } else {
-            RotoItems::iterator found = std::find(_imp->items.begin(), _imp->items.end(), item);
+            RotoItems::iterator found = _imp->findItem(item.get());
             if ( found != _imp->items.end() ) {
-                _imp->items.erase(found);
+                _imp->eraseItem(found);
             }
         }
         RotoItems::iterator it = _imp->items.begin();
@@ -294,11 +345,20 @@ RotoLayer::insertItem(const RotoItemPtr & item,
             std::advance(it, index);
         }
         ///insert before the iterator
-        _imp->items.insert(it, item);
+        _imp->insertItemBefore(it, item);
+        // A move within this layer also relinks the items around its old place.
+        if (parentLayer.get() != this) {
+            local = findRelinkedDrawables(_imp->items, _imp->findItem(item.get()), &relinked);
+        }
     }
+    getContext()->onLayerItemAdded(this, item);
     invalidateContentHash();
     getContext()->declareItemAsPythonField(item);
-    getContext()->onStructureChanged();
+    if (local) {
+        getContext()->onStructureChangedLocally(relinked);
+    } else {
+        getContext()->onStructureChanged();
+    }
 }
 
 void
@@ -306,17 +366,25 @@ RotoLayer::removeItem(const RotoItemPtr& item)
 {
     ///only called on the main-thread
     assert( QThread::currentThread() == qApp->thread() );
+    bool removed = false;
+    std::list<RotoDrawableItemPtr> relinked;
+    bool local = false;
     {
         QMutexLocker l(&itemMutex);
-        for (RotoItems::iterator it = _imp->items.begin(); it != _imp->items.end(); ++it) {
-            if (*it == item) {
-                l.unlock();
-                getContext()->removeItemAsPythonField(item);
-                l.relock();
-                _imp->items.erase(it);
-                break;
+        if (_imp->findItem(item.get()) != _imp->items.end()) {
+            l.unlock();
+            getContext()->removeItemAsPythonField(item);
+            l.relock();
+            RotoItems::iterator found = _imp->findItem(item.get());
+            if (found != _imp->items.end()) {
+                local = findRelinkedDrawables(_imp->items, found, &relinked);
+                _imp->eraseItem(found);
+                removed = true;
             }
         }
+    }
+    if (removed) {
+        getContext()->onLayerItemRemoved(this, item);
     }
     item->setParentLayer( RotoLayerPtr() );
     invalidateContentHash();
@@ -324,7 +392,11 @@ RotoLayer::removeItem(const RotoItemPtr& item)
     if (isStroke) {
         isStroke->disconnectNodes();
     }
-    getContext()->onStructureChanged();
+    if (local) {
+        getContext()->onStructureChangedLocally(relinked);
+    } else {
+        getContext()->onStructureChanged();
+    }
 }
 
 int
@@ -351,10 +423,55 @@ RotoLayer::getItems() const
     return _imp->items;
 }
 
+RotoDrawableItem*
+RotoLayer::findDrawableBelow(const RotoItem* item) const
+{
+    QMutexLocker l(&itemMutex);
+    RotoItems::iterator it = _imp->findItem(item);
+
+    if (it == _imp->items.end()) {
+        return 0;
+    }
+    for (++it; it != _imp->items.end(); ++it) {
+        RotoWorkCounters::add(RotoWorkCounters::eCounterPreviousItemsVisited);
+        RotoDrawableItem* isDrawable = dynamic_cast<RotoDrawableItem*>(it->get());
+        if (isDrawable) {
+            return isDrawable;
+        }
+    }
+
+    return 0;
+}
+
+RotoItemPtr
+RotoLayer::getItemBelow(const RotoItem* item) const
+{
+    QMutexLocker l(&itemMutex);
+    RotoItems::iterator it = _imp->findItem(item);
+
+    if (it == _imp->items.end()) {
+        return RotoItemPtr();
+    }
+    ++it;
+
+    return (it == _imp->items.end()) ? RotoItemPtr() : *it;
+}
+
+bool
+RotoLayer::hasItems_mt_safe() const
+{
+    QMutexLocker l(&itemMutex);
+
+    return !_imp->items.empty();
+}
+
 RotoItems
 RotoLayer::getItems_mt_safe() const
 {
     QMutexLocker l(&itemMutex);
+
+    RotoWorkCounters::add(RotoWorkCounters::eCounterLayerItemListCopies);
+    RotoWorkCounters::add(RotoWorkCounters::eCounterLayerItemsCopied, _imp->items.size());
 
     return _imp->items;
 }
@@ -425,8 +542,13 @@ RotoLayer::appendLiveContentHashWithout(ContentHasher& h,
         }
     }
 
-    // Children render in reverse list order, so the order is part of the content.
-    RotoItems items = getItems_mt_safe();
+    // Children render in reverse list order, so the order is part of the content. Every shape's
+    // own paint node holds an empty context that is rehashed whenever the tree changes, so the
+    // empty case skips the copy.
+    RotoItems items;
+    if (hasItems_mt_safe()) {
+        items = getItems_mt_safe();
+    }
     h.appendU64(items.size() - std::size_t(std::count_if(items.begin(), items.end(), [skipped](const RotoItemPtr& item) { return item.get() == skipped; })));
     for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
         if (it->get() != skipped) {

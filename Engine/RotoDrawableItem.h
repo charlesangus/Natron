@@ -85,6 +85,20 @@ public:
 
     void refreshNodesConnections();
 
+    /**
+     * @brief The drawable that renders just before this one: the next drawable below it in its
+     * layer, else the one below its layer in the parent layer, and so on up to the paint tree
+     * root. Layers below the item at the same level are stepped over, not descended into.
+     **/
+    RotoDrawableItem* findPreviousInHierarchy();
+
+    /**
+     * @brief Whether the paint tree last pointed this item's internal nodes at layerID, and the
+     * record of it. Main thread only.
+     **/
+    bool isRenderTreeRetargetedTo(const std::string& layerID) const;
+    void setRenderTreeRetargetedTo(const std::string& layerID);
+
     virtual void clone(const RotoItem*  other) OVERRIDE;
 
     void toSerialization(Serialization::RotoDrawableItemSerialization* serialization) const;
@@ -213,6 +227,14 @@ public:
     NodePtr getTimeOffsetNode() const;
     NodePtr getFrameHoldNode() const;
 
+    /**
+     * @brief Whether getContentHash() may have changed since the last call, by the item's own
+     * state: geometry, knobs, activation, parent layer and whatever it reads live. What the
+     * ancestor layers pass down is not covered. Each call takes in the state it compares, so it
+     * answers for the paint tree hash walk alone, which calls it under its mutex.
+     **/
+    bool takeContentHashChange();
+
     void resetNodesThreadSafety();
     void deactivateNodes();
     void activateNodes();
@@ -284,11 +306,16 @@ protected:
 
     virtual void appendLiveContentHash(ContentHasher& h) const OVERRIDE;
 
+    /**
+     * @brief Whether appendLiveContentHash() reads state no generation of the item covers, so
+     * that its hash may change with nothing of the item changing. False by default.
+     **/
+    virtual bool readsUntrackedContentState() const
+    {
+        return false;
+    }
+
 private:
-
-
-    RotoDrawableItem* findPreviousInHierarchy();
-
     void serializeKnobs(std::list<Serialization::KnobSerialization>* knobs) const;
 
     /**

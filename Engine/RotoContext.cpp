@@ -37,6 +37,7 @@
 #include <sstream>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <unordered_set>
 #include <vector>
 
 #include <QDebug>
@@ -75,6 +76,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeDabs.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoWorkCounters.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -165,6 +167,12 @@ RotoContext::onStructureChanged()
 }
 
 void
+RotoContext::onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& relinked)
+{
+    refreshRotoPaintTreeInternal(&relinked);
+}
+
+void
 RotoContext::setWhileCreatingPaintStrokeOnMergeNodes(bool b)
 {
     getNode()->setWhileCreatingPaintStroke(b);
@@ -252,6 +260,61 @@ RotoContext::getRotoPaintTreeNodes(NodesList* nodes) const
     }
 }
 
+// Unlike getCurvesByRenderOrder(), this descends into deactivated layers: their items stay wired
+// into the paint tree until the next tree refresh, and their nodes fold in the deactivation.
+static void
+appendDrawablesIncludingDeactivatedLayers(const RotoLayerPtr& layer,
+                                          std::list<RotoDrawableItemPtr>* drawables)
+{
+    if (!layer || !layer->hasItems_mt_safe()) {
+        return;
+    }
+    const RotoItems items = layer->getItems_mt_safe();
+    for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
+        if (RotoDrawableItemPtr drawable = std::dynamic_pointer_cast<RotoDrawableItem>(*it)) {
+            drawables->push_back(drawable);
+        } else if (RotoLayerPtr child = std::dynamic_pointer_cast<RotoLayer>(*it)) {
+            appendDrawablesIncludingDeactivatedLayers(child, drawables);
+        }
+    }
+}
+
+void
+RotoContext::appendPaintTreeHashDependents(NodesList* nodes,
+                                           bool all)
+{
+    const U64 layers = getLayersInheritedContentHash();
+    if (!_imp->paintTreeLayersHashTaken || (_imp->paintTreeLayersHash != layers)) {
+        all = true;
+    }
+    _imp->paintTreeLayersHashTaken = true;
+    _imp->paintTreeLayersHash = layers;
+
+    const std::size_t before = nodes->size();
+    std::list<RotoDrawableItemPtr> items;
+    appendDrawablesIncludingDeactivatedLayers(getBaseLayer(), &items);
+    for (std::list<RotoDrawableItemPtr>::iterator it = items.begin(); it != items.end(); ++it) {
+        // Taken for every item, so that what the next call compares with is current.
+        const bool changed = (*it)->takeContentHashChange();
+        if (!all && !changed) {
+            continue;
+        }
+        const NodePtr itemNodes[] = { (*it)->getEffectNode(), (*it)->getMergeNode(), (*it)->getTimeOffsetNode(), (*it)->getFrameHoldNode() };
+        for (const NodePtr& itemNode : itemNodes) {
+            if (itemNode) {
+                nodes->push_back(itemNode);
+            }
+        }
+    }
+    // The global Merges hold no item state: their inputs' marks reach them.
+    if (all) {
+        QMutexLocker k(&_imp->rotoContextMutex);
+        nodes->insert(nodes->end(), _imp->globalMergeNodes.begin(), _imp->globalMergeNodes.end());
+    }
+    RotoWorkCounters::add(all ? RotoWorkCounters::eCounterPaintTreeFullFanOuts : RotoWorkCounters::eCounterPaintTreeItemFanOuts);
+    RotoWorkCounters::add(RotoWorkCounters::eCounterPaintTreeNodesMarked, nodes->size() - before);
+}
+
 RotoContext::~RotoContext()
 {
 }
@@ -288,12 +351,15 @@ RotoContext::makeStroke(RotoStrokeType type,
     }
     assert(parentLayer);
     RotoStrokeItemPtr curve(new RotoStrokeItem(type, this_shared, name, RotoLayerPtr()));
+    // The insert refreshes the tree, which must see the stroke's nodes and the operator
+    // createNodes() gives it: under the knob's default the tree stops concatenating and
+    // unwires the global Merges, and nothing refreshes it again once the operator is set.
+    curve->createNodes();
     int indexInLayer = -1;
     if (parentLayer) {
         indexInLayer = 0;
         parentLayer->insertItem(curve, 0);
     }
-    curve->createNodes();
 
     _imp->lastInsertedItem = curve;
 
@@ -3350,9 +3416,16 @@ RotoContext::createGlobalMergeNode()
 void
 RotoContext::refreshRotoPaintTree()
 {
-    if (_imp->isCurrentlyLoading) {
+    refreshRotoPaintTreeInternal(0);
+}
+
+void
+RotoContext::refreshRotoPaintTreeInternal(const std::list<RotoDrawableItemPtr>* relinked)
+{
+    if (_imp->isCurrentlyLoading || deferTreeRefresh(relinked)) {
         return;
     }
+    RotoWorkCounters::add(RotoWorkCounters::eCounterTreeRefreshes);
 
     // Do not use only activated items when defining the shape of the RotoPaint tree otherwise we would have to adjust the tree at each frame.
     std::list<RotoDrawableItemPtr> items = getCurvesByRenderOrder(false /*onlyActivatedItems*/);
@@ -3408,7 +3481,22 @@ RotoContext::refreshRotoPaintTree()
         }
     }
 
-    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+    // An item's connections depend only on the drawable before it, so after an insertion or a
+    // removal only the items next to it can differ.
+    std::list<RotoDrawableItemPtr> refreshed;
+    if (relinked) {
+        std::unordered_set<const RotoDrawableItem*> wantedItems;
+        for (std::list<RotoDrawableItemPtr>::const_iterator it = relinked->begin(); it != relinked->end(); ++it) {
+            wantedItems.insert(it->get());
+        }
+        for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+            if (wantedItems.find(it->get()) != wantedItems.end()) {
+                refreshed.push_back(*it);
+            }
+        }
+    }
+    const std::list<RotoDrawableItemPtr>& toRefresh = relinked ? refreshed : items;
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = toRefresh.begin(); it != toRefresh.end(); ++it) {
         (*it)->refreshNodesConnections();
     }
 
@@ -3425,11 +3513,19 @@ RotoContext::refreshRotoPaintTree()
         }
     }
 
-    retargetRotoPaintTree();
-} // RotoContext::refreshRotoPaintTree
+    retargetRotoPaintTreeItems(items, relinked ? &refreshed : 0, false);
+} // RotoContext::refreshRotoPaintTreeInternal
 
 void
 RotoContext::retargetRotoPaintTree()
+{
+    retargetRotoPaintTreeItems(getCurvesByRenderOrder(false), 0, true);
+}
+
+void
+RotoContext::retargetRotoPaintTreeItems(const std::list<RotoDrawableItemPtr>& allItems,
+                                        const std::list<RotoDrawableItemPtr>* changed,
+                                        bool force)
 {
     KnobLayerSelect* layer = dynamic_cast<KnobLayerSelect*>(getNode()->getLayerKnob().get());
 
@@ -3437,12 +3533,41 @@ RotoContext::retargetRotoPaintTree()
         return;
     }
     const std::string layerID = layer->getLayer();
-    NodesList nodes;
-    getRotoPaintTreeNodes(&nodes);
-    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        (*it)->retargetLayerKnob(layerID);
-        NativeMerge::followContainerLayer(*it, layerID);
+    const bool sameLayer = !force && _imp->treeRetargeted && (_imp->treeLayerID == layerID);
+    const std::list<RotoDrawableItemPtr>& items = (sameLayer && changed) ? *changed : allItems;
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        if (!force && (*it)->isRenderTreeRetargetedTo(layerID)) {
+            continue;
+        }
+        const NodePtr nodes[] = {
+            (*it)->getEffectNode(), (*it)->getMergeNode(), (*it)->getTimeOffsetNode(), (*it)->getFrameHoldNode()
+        };
+        for (const NodePtr& node : nodes) {
+            if (node) {
+                node->retargetLayerKnob(layerID);
+                NativeMerge::followContainerLayer(node, layerID);
+            }
+        }
+        (*it)->setRenderTreeRetargetedTo(layerID);
     }
+
+    NodesList mergeNodes;
+    {
+        QMutexLocker k(&_imp->rotoContextMutex);
+        mergeNodes = _imp->globalMergeNodes;
+    }
+    // A list shorter than the one last retargeted was rebuilt, so none of it is known retargeted.
+    const std::size_t first = (sameLayer && (_imp->retargetedGlobalMerges <= mergeNodes.size())) ? _imp->retargetedGlobalMerges : 0;
+    std::size_t index = 0;
+    for (NodesList::const_iterator it = mergeNodes.begin(); it != mergeNodes.end(); ++it, ++index) {
+        if (index >= first) {
+            (*it)->retargetLayerKnob(layerID);
+            NativeMerge::followContainerLayer(*it, layerID);
+        }
+    }
+    _imp->treeLayerID = layerID;
+    _imp->treeRetargeted = true;
+    _imp->retargetedGlobalMerges = mergeNodes.size();
 }
 
 void

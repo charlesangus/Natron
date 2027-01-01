@@ -29,6 +29,8 @@
 #include <functional>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <unordered_map>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -416,6 +418,13 @@ public:
     QTreeWidgetItem* treeHeader;
     SelectedItems selectedItems;
     TreeItems items;
+    // The first entry of items for each roto item and each tree item, so that lookups do not
+    // walk every row. Written only by addTreeItem() and eraseTreeItem().
+    std::unordered_map<const RotoItem*, TreeItems::iterator> itemsByRotoItem;
+    std::unordered_map<const QTreeWidgetItem*, TreeItems::iterator> itemsByTreeItem;
+    // Set once two entries of items share a roto item or a tree item, after which an erase looks
+    // for the next one.
+    bool itemsHaveRepeatedKeys = false;
     QTreeWidgetItem* editedItem;
     std::string editedItemName;
     QTreeWidgetItem* lastRightClickedItem;
@@ -504,24 +513,58 @@ public:
 
     TreeItems::iterator findItem(const RotoItemPtr& item)
     {
-        for (TreeItems::iterator it = items.begin(); it != items.end(); ++it) {
-            if (it->rotoItem == item) {
-                return it;
-            }
-        }
+        std::unordered_map<const RotoItem*, TreeItems::iterator>::const_iterator found = itemsByRotoItem.find(item.get());
 
-        return items.end();
+        return (found == itemsByRotoItem.end()) ? items.end() : found->second;
     }
 
     TreeItems::iterator findItem(QTreeWidgetItem* item)
     {
-        for (TreeItems::iterator it = items.begin(); it != items.end(); ++it) {
-            if (it->treeItem == item) {
-                return it;
+        std::unordered_map<const QTreeWidgetItem*, TreeItems::iterator>::const_iterator found = itemsByTreeItem.find(item);
+
+        return (found == itemsByTreeItem.end()) ? items.end() : found->second;
+    }
+
+    void addTreeItem(QTreeWidgetItem* treeItem,
+                     const RotoItemPtr& item)
+    {
+        TreeItems::iterator added = items.insert(items.end(), TreeItem(treeItem, item));
+        const bool newRotoItem = itemsByRotoItem.emplace(item.get(), added).second;
+        const bool newTreeItem = itemsByTreeItem.emplace(treeItem, added).second;
+        if (!newRotoItem || !newTreeItem) {
+            itemsHaveRepeatedKeys = true;
+        }
+    }
+
+    void eraseTreeItem(TreeItems::iterator it)
+    {
+        const RotoItem* rotoItem = it->rotoItem.get();
+        const QTreeWidgetItem* treeItem = it->treeItem;
+        std::unordered_map<const RotoItem*, TreeItems::iterator>::iterator byRotoItem = itemsByRotoItem.find(rotoItem);
+        std::unordered_map<const QTreeWidgetItem*, TreeItems::iterator>::iterator byTreeItem = itemsByTreeItem.find(treeItem);
+        bool indexedByRotoItem = (byRotoItem != itemsByRotoItem.end()) && (byRotoItem->second == it);
+        bool indexedByTreeItem = (byTreeItem != itemsByTreeItem.end()) && (byTreeItem->second == it);
+        if (indexedByRotoItem) {
+            itemsByRotoItem.erase(byRotoItem);
+        }
+        if (indexedByTreeItem) {
+            itemsByTreeItem.erase(byTreeItem);
+        }
+        TreeItems::iterator next = items.erase(it);
+        if (!itemsHaveRepeatedKeys) {
+            return;
+        }
+        // A later entry for the same key, if any, becomes the first one.
+        for (TreeItems::iterator later = next; (indexedByRotoItem || indexedByTreeItem) && later != items.end(); ++later) {
+            if (indexedByRotoItem && (later->rotoItem.get() == rotoItem)) {
+                itemsByRotoItem.emplace(rotoItem, later);
+                indexedByRotoItem = false;
+            }
+            if (indexedByTreeItem && (later->treeItem == treeItem)) {
+                itemsByTreeItem.emplace(treeItem, later);
+                indexedByTreeItem = false;
             }
         }
-
-        return items.end();
     }
 
     void insertItemRecursively(double time, const RotoItemPtr& item, int indexInParentLayer);
@@ -698,6 +741,10 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
     _imp->tree->setDragEnabled(true);
     _imp->tree->setExpandsOnDoubleClick(false);
     _imp->tree->setAttribute(Qt::WA_MacShowFocusRect, 0);
+    // Each row of a paint context carries an Operator combo box, and every insert or selection
+    // change lays the rows out again and moves every combo box. With varying heights that measures
+    // every row each time and places each combo box by summing the heights above it.
+    _imp->tree->setUniformRowHeights(true);
     QString treeToolTip = NATRON_NAMESPACE::convertFromPlainText(tr("This tree contains the hierarchy of shapes, strokes and layers along with some "
                                                             "most commonly used attributes for each of them. "
                                                             "Each attribute can be found in the parameters above in the panel.\n"
@@ -772,7 +819,32 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
         _imp->tree->setColumnHidden(COL_INVERTED, true);
 #endif
     }
-    _imp->tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    {
+        // ResizeToContents makes Qt re-measure every row on each row change, so no column uses it.
+        // An icon cell needs the icon plus the item view's text margin on both sides; the header
+        // icon's own hint is the floor so the header glyph is never clipped.
+        QHeaderView* header = _imp->tree->header();
+        const int cellMargin = _imp->tree->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, 0, _imp->tree) + 1;
+        std::vector<int> iconCols;
+        iconCols.push_back(COL_ACTIVATED);
+        iconCols.push_back(COL_LOCKED);
+        iconCols.push_back(COL_OVERLAY);
+        iconCols.push_back(COL_COLOR);
+#ifdef NATRON_ROTO_INVERTIBLE
+        iconCols.push_back(COL_INVERTED);
+#endif
+        for (std::size_t i = 0; i < iconCols.size(); ++i) {
+            header->setSectionResizeMode(iconCols[i], QHeaderView::Fixed);
+            header->resizeSection(iconCols[i], std::max(header->sectionSizeHint(iconCols[i]), medIconSize + 2 * cellMargin));
+        }
+        header->setSectionResizeMode(COL_OPERATOR, QHeaderView::Fixed);
+        header->setSectionResizeMode(COL_LABEL, QHeaderView::Stretch);
+        for (std::size_t i = 0; i < _imp->hostColumns.size(); ++i) {
+            const int col = MAX_COLS + (int)i;
+            header->setSectionResizeMode(col, QHeaderView::Interactive);
+            header->resizeSection(col, header->sectionSizeHint(col));
+        }
+    }
     _imp->buttonContainer = new QWidget(this);
     _imp->buttonLayout = new QHBoxLayout(_imp->buttonContainer);
     _imp->buttonLayout->setContentsMargins(0, 0, 0, 0);
@@ -1114,19 +1186,10 @@ RotoPanelPrivate::insertItemRecursively(double time,
                                         const RotoItemPtr & item,
                                         int indexInParentLayer)
 {
+    // The row is filled before it joins the tree: the tree reports each data change on a row it
+    // holds to the view one at a time.
     QTreeWidgetItem* treeItem = new QTreeWidgetItem;
     RotoLayerPtr parent = item->getParentLayer();
-
-    if (parent) {
-        TreeItems::iterator parentIT = findItem(parent);
-
-        ///the parent must have already been inserted!
-        assert( parentIT != items.end() );
-        parentIT->treeItem->insertChild(indexInParentLayer, treeItem);
-    } else {
-        tree->insertTopLevelItem(0, treeItem);
-    }
-    items.push_back( TreeItem(treeItem, item) );
 
     treeItem->setText( COL_LABEL, QString::fromUtf8( item->getLabel().c_str() ) );
     treeItem->setToolTip( COL_LABEL, scriptNameToolTipFromItem(item) );
@@ -1138,6 +1201,11 @@ RotoPanelPrivate::insertItemRecursively(double time,
     treeItem->setIcon(COL_LOCKED, item->getLocked() ? iconLocked : iconUnlocked);
     treeItem->setToolTip( COL_LOCKED, NATRON_NAMESPACE::convertFromPlainText(tr(kRotoLockedHint), NATRON_NAMESPACE::WhiteSpaceNormal) );
     refreshHostColumns(treeItem, item);
+    if (isPaintContext) {
+        // The tree takes every row's height from its first row, a layer without a combo box, so
+        // each row reserves the combo box's fixed height.
+        treeItem->setSizeHint(COL_OPERATOR, QSize(0, TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE)));
+    }
 
     RotoDrawableItemPtr drawable = std::dynamic_pointer_cast<RotoDrawableItem>(item);
     RotoLayerPtr layer = std::dynamic_pointer_cast<RotoLayer>(item);
@@ -1193,7 +1261,28 @@ RotoPanelPrivate::insertItemRecursively(double time,
         treeItem->setIcon(COL_INVERTED, drawable->getInverted(time)  ? iconInverted : iconUninverted);
         treeItem->setToolTip( COL_INVERTED, NATRON_NAMESPACE::convertFromPlainText(tr(kRotoInvertedHint), NATRON_NAMESPACE::WhiteSpaceNormal) );
 #endif
+    } else if (layer) {
+        treeItem->setIcon(0, iconLayer);
+    }
 
+    if (parent) {
+        TreeItems::iterator parentIT = findItem(parent);
+
+        /// the parent must have already been inserted!
+        assert(parentIT != items.end());
+        parentIT->treeItem->insertChild(indexInParentLayer, treeItem);
+    } else {
+        tree->insertTopLevelItem(0, treeItem);
+    }
+    addTreeItem(treeItem, item);
+    // The tree reports setting a label cell as an edit, which writes the label back to the item. A
+    // row filled outside the tree reports nothing, so the edit is passed on here. The edit only
+    // changes an item whose script name differs from its label.
+    if (!tree->signalsBlocked() && (item->getScriptName() != item->getLabel())) {
+        publicInterface->onItemChanged(treeItem, COL_LABEL);
+    }
+
+    if (drawable) {
         publicInterface->makeCustomWidgetsForItem(drawable, treeItem);
         QObject::connect( drawable.get(), SIGNAL(invertedStateChanged()), publicInterface, SLOT(onRotoItemInvertedStateChanged()) );
         QObject::connect( drawable.get(),
@@ -1213,7 +1302,6 @@ RotoPanelPrivate::insertItemRecursively(double time,
             trackStrokeLifeTime(strokePtr);
         }
     } else if (layer) {
-        treeItem->setIcon(0, iconLayer);
         ///insert children
         const std::list<RotoItemPtr> & children = layer->getItems();
         int i = 0;
@@ -1285,7 +1373,7 @@ RotoPanelPrivate::removeItemRecursively(const RotoItemPtr& item)
     tree->blockSignals(true);
     delete it->treeItem;
     tree->blockSignals(false);
-    items.erase(it);
+    eraseTreeItem(it);
 }
 
 void
@@ -2729,9 +2817,8 @@ RotoPanel::onSettingsPanelClosed(bool closed)
 void
 RotoPanel::onOperatorColMinimumSizeChanged(const QSize& size)
 {
-    _imp->tree->header()->setSectionResizeMode(QHeaderView::Fixed);
-    _imp->tree->setColumnWidth( COL_OPERATOR, size.width() );
-    _imp->tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    _imp->tree->header()->setSectionResizeMode(COL_OPERATOR, QHeaderView::Fixed);
+    _imp->tree->setColumnWidth(COL_OPERATOR, size.width());
 }
 
 //////////////////////////////
@@ -2790,13 +2877,24 @@ void
 RemoveItemsUndoCommand::undo()
 {
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
+    // The indices were taken before any removal, so ascending order puts each item back in place.
+    std::vector<RemovedItem*> reinserted;
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
-        if (it->parentTreeItem) {
-            it->parentTreeItem->addChild(it->treeItem);
-        }
-        _roto->getContext()->addItem(it->parentLayer, it->indexInLayer, it->item, RotoItem::eSelectionReasonSettingsPanel);
+        reinserted.push_back(&*it);
+    }
+    std::stable_sort(reinserted.begin(), reinserted.end(), [](const RemovedItem* a, const RemovedItem* b) {
+        return a->indexInLayer < b->indexInLayer;
+    });
+    {
+        RotoTreeRefreshScope scope(_roto->getContext());
+        for (RemovedItem* removed : reinserted) {
+            if (removed->parentTreeItem) {
+                removed->parentTreeItem->addChild(removed->treeItem);
+            }
+            _roto->getContext()->addItem(removed->parentLayer, removed->indexInLayer, removed->item, RotoItem::eSelectionReasonSettingsPanel);
 
-        it->treeItem->setHidden(false);
+            removed->treeItem->setHidden(false);
+        }
     }
     if (_hostState) {
         _roto->getContext()->restoreHostState(_hostState);
@@ -2814,8 +2912,12 @@ RemoveItemsUndoCommand::redo()
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
     _hostState = _roto->getContext()->saveHostState();
     _roto->clearAndSelectPreviousItem(_items.back().item);
+    std::list<RotoItemPtr> removed;
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
-        _roto->getContext()->removeItem(it->item, RotoItem::eSelectionReasonSettingsPanel);
+        removed.push_back(it->item);
+    }
+    _roto->getContext()->removeItems(removed, RotoItem::eSelectionReasonSettingsPanel);
+    for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
         it->treeItem->setHidden(true);
         if ( it->treeItem->isSelected() ) {
             it->treeItem->setSelected(false);
@@ -2951,6 +3053,7 @@ void
 DragItemsUndoCommand::undo()
 {
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
+    RotoTreeRefreshScope scope(_roto->getContext());
     for (std::list<Item>::iterator it = _items.begin(); it != _items.end(); ++it) {
         assert(it->dropped->newParentItem);
         it->dropped->newParentItem->removeChild(it->dropped->dropped);
@@ -2967,6 +3070,8 @@ DragItemsUndoCommand::undo()
             it->dropped->droppedRotoItem->setParentLayer( RotoLayerPtr() );
         }
     }
+    // An item left out of every layer above went through no layer edit, which is what queues a
+    // relink, so the tree is rewired in full.
     _roto->getContext()->onStructureChanged();
     _roto->getContext()->evaluateChange();
 
@@ -2977,6 +3082,7 @@ void
 DragItemsUndoCommand::redo()
 {
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
+    RotoTreeRefreshScope scope(_roto->getContext());
     for (std::list<Item>::iterator it = _items.begin(); it != _items.end(); ++it) {
         it->oldParentItem->removeChild(it->dropped->dropped);
         if (it->oldParentLayer) {
@@ -2990,6 +3096,7 @@ DragItemsUndoCommand::redo()
         it->dropped->newParentItem->setExpanded(true);
         it->dropped->newParentLayer->insertItem(it->dropped->droppedRotoItem, it->dropped->insertIndex);
     }
+    // Rewired in full, as in undo(), so a drag and its undo never leave the tree wired differently.
     _roto->getContext()->onStructureChanged();
     _roto->getContext()->evaluateChange();
     setText( tr("Re-organize items of %2").arg( QString::fromUtf8( _roto->getNodeName().c_str() ) ) );
@@ -3127,9 +3234,11 @@ PasteItemUndoCommand::undo()
     } else {
         // check that it is a RotoLayer
         assert( dynamic_cast<RotoLayer*>( _targetItem.get() ) );
+        std::list<RotoItemPtr> pasted;
         for (std::list<PastedItem>::iterator it = _pastedItems.begin(); it != _pastedItems.end(); ++it) {
-            _roto->getContext()->removeItem(it->itemCopy, RotoItem::eSelectionReasonOther);
+            pasted.push_back(it->itemCopy);
         }
+        _roto->getContext()->removeItems(pasted, RotoItem::eSelectionReasonOther);
         if (_blobPasted) {
             _roto->getContext()->restoreHostState(_hostBefore);
         }
@@ -3173,6 +3282,7 @@ PasteItemUndoCommand::redo()
         RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(_targetItem);
         assert(isLayer);
         RotoCurveContextPtr context = _roto->getContext();
+        RotoTreeRefreshScope scope(context);
         if (!_blob.empty() && !_blobPasted) {
             _hostBefore = context->saveHostState();
             std::list<RotoItemPtr> pasted;

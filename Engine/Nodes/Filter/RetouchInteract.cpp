@@ -167,12 +167,15 @@ RetouchInteract::getToolForAction(const KnobButtonPtr& action,
 }
 
 void
-RetouchInteract::removeCurve(const RotoDrawableItemPtr& curve)
+RetouchInteract::removeCurves(const std::list<RotoDrawableItemPtr>& curves)
 {
-    if (curve == _stroke) {
-        _stroke.reset();
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
+        if (*it == _stroke) {
+            _stroke.reset();
+            break;
+        }
     }
-    RotoCurveInteract::removeCurve(curve);
+    RotoCurveInteract::removeCurves(curves);
 }
 
 void

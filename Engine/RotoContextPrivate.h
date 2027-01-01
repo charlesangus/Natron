@@ -37,6 +37,8 @@
 #include <sstream> // stringstream
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
@@ -917,7 +919,10 @@ struct RotoTransformFollowsMemo {
 
 struct RotoLayerPrivate
 {
+    // Written only through the item functions below, with the layer's itemMutex held, so that
+    // itemPositions always holds one entry per element of items.
     RotoItems items;
+    std::unordered_map<const RotoItem*, RotoItems::iterator> itemPositions;
     RotoTransformKnobs transform;
     std::list<KnobIPtr> knobs;
     std::list<KnobIPtr> hostKnobs;
@@ -936,6 +941,49 @@ struct RotoLayerPrivate
             if (helper) {
                 helper->setContentGenerationObserver(knobsGeneration);
             }
+        }
+    }
+
+    RotoItems::iterator findItem(const RotoItem* item)
+    {
+        std::unordered_map<const RotoItem*, RotoItems::iterator>::const_iterator found = itemPositions.find(item);
+
+        return found == itemPositions.end() ? items.end() : found->second;
+    }
+
+    // An item already in the list is moved: the index cannot hold two positions for it.
+    void insertItemBefore(RotoItems::iterator position,
+                          const RotoItemPtr& item)
+    {
+        std::unordered_map<const RotoItem*, RotoItems::iterator>::iterator found = itemPositions.find(item.get());
+        if (found != itemPositions.end()) {
+            if (found->second == position) {
+                ++position;
+            }
+            items.erase(found->second);
+            found->second = items.insert(position, item);
+        } else {
+            itemPositions[item.get()] = items.insert(position, item);
+        }
+    }
+
+    void appendItem(const RotoItemPtr& item)
+    {
+        insertItemBefore(items.end(), item);
+    }
+
+    void eraseItem(RotoItems::iterator position)
+    {
+        itemPositions.erase(position->get());
+        items.erase(position);
+    }
+
+    void swapItems(RotoItems& other)
+    {
+        items.swap(other);
+        itemPositions.clear();
+        for (RotoItems::iterator it = items.begin(); it != items.end(); ++it) {
+            itemPositions[it->get()] = it;
         }
     }
 };
@@ -1090,6 +1138,9 @@ public:
     NodePtr effectNode;
     NodePtr mergeNode;
     NodePtr timeOffsetNode, frameHoldNode;
+    // The layer RotoContext last pointed these nodes at, if hasRetargetedLayer; createNodes() clears it.
+    std::string retargetedLayerID;
+    bool hasRetargetedLayer = false;
     double overlayColor[4]; //< the color the shape overlay should be drawn with, defaults to smooth red
     KnobDoublePtr opacity; //< opacity of the rendered shape between 0 and 1
     KnobDoublePtr feather; //< number of pixels to add to the feather distance (from the feather point), between -100 and 100
@@ -1154,6 +1205,14 @@ public:
     mutable std::vector<KnobHashEntry> knobsHashEntries;
     mutable U64 knobsHashGeneration = 0;
     mutable bool knobsHashValid = false;
+
+    // What takeContentHashChange() last saw, only used under the hash flush mutex.
+    bool hashChangeTaken = false;
+    U64 hashChangeGeometryGeneration = 0;
+    U64 hashChangeKnobsGeneration = 0;
+    const RotoLayer* hashChangeParent = nullptr;
+    bool hashChangeActivated = false;
+    bool hashChangeLiveKnobs = false;
 
     // isMaskFrameInvariant()'s answer for the content hash it was computed under, 0 for none.
     mutable QMutex frameInvarianceMutex;
@@ -1721,6 +1780,16 @@ public:
      */
     bool isPaintNode;
     std::list<RotoLayerPtr> layers;
+    // Membership of layers without a walk of the list.
+    std::unordered_set<const RotoItem*> layerSet;
+    // Every item in the subtree of a layer of layers, by script name, newest last. Several items
+    // share a name only while a copy is being renamed.
+    std::unordered_map<std::string, std::vector<RotoItem*>> itemsByName;
+    // The name each item of itemsByName is filed under.
+    std::unordered_map<const RotoItem*, std::string> indexedItemNames;
+    // Per base name, a number below which RotoCurveContext::generateUniqueName() finds every
+    // name taken. Lowered when such a name is freed, so the name it gives stays the lowest free.
+    std::unordered_map<std::string, int> uniqueNameHints;
     bool autoKeying;
     bool rippleEdit;
     RippleEditModeEnum rippleEditMode;
@@ -1800,10 +1869,14 @@ public:
     int transformTiesSuspended = 0;
 
     std::list<RotoItemPtr> selectedItems;
+    // Lets a select test membership and a deselect erase without a walk of selectedItems.
+    std::unordered_map<const RotoItem*, std::list<RotoItemPtr>::iterator> selectedPositions;
     // Selected only because a layer holding them was: edits on the node's item knobs skip them.
     std::list<RotoItemPtr> selectedThroughLayer;
     // The selected item the node's item knobs show.
     RotoDrawableItemWPtr mirroredItem;
+    // While non-null, selectInternal() collects here the items to mirror instead of mirroring them.
+    std::vector<RotoDrawableItemPtr>* deferredMirrors = nullptr;
     // The selected layer the node's transform knobs show and edit instead, when it is the one
     // transform tied to them and the layers own transforms.
     RotoLayerWPtr mirroredLayer;
@@ -1831,6 +1904,25 @@ public:
      * A merge node (or more if there are more than 64 items) used when all items share the same compositing operator to make the rotopaint tree shallow
      */
     NodesList globalMergeNodes;
+
+    // Main thread only. The layer the tree was last pointed at, if treeRetargeted, and how many
+    // of globalMergeNodes were: the list only grows, so the others are new.
+    std::string treeLayerID;
+    bool treeRetargeted = false;
+    std::size_t retargetedGlobalMerges = 0;
+
+    // getLayersInheritedContentHash() as the last paint tree hash walk saw it, only used under
+    // the hash flush mutex.
+    bool paintTreeLayersHashTaken = false;
+    U64 paintTreeLayersHash = 0;
+
+    // Main thread only. While treeRefreshScopeDepth is above zero a refresh of the paint tree
+    // is only recorded, and the outermost RotoTreeRefreshScope runs it: on the drawables in
+    // treeRefreshRelinked alone unless a deferred refresh was a full one.
+    int treeRefreshScopeDepth = 0;
+    bool treeRefreshPending = false;
+    bool treeRefreshPendingFull = false;
+    std::list<RotoDrawableItemPtr> treeRefreshRelinked;
 
     // What the context watches for its track-linked points (see refreshTrackLinkListeners()),
     // and whether it posted the missing-track warning.

@@ -848,6 +848,7 @@ protected:
      * hash, which change without this curve being edited.
      **/
     virtual void appendLiveContentHash(ContentHasher& h) const OVERRIDE;
+    virtual bool readsUntrackedContentState() const OVERRIDE;
 
 private:
 

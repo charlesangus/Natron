@@ -104,6 +104,8 @@ public:
 
     virtual void onStructureChanged() OVERRIDE;
 
+    virtual void onStructureChangedLocally(const std::list<RotoDrawableItemPtr>& relinked) OVERRIDE;
+
     /**
      * @brief Returns true if  all items have the same compositing operator and there are only strokes or bezier (because they
      * are not masked)
@@ -136,6 +138,14 @@ public:
     void onRotoPaintInputChanged(const NodePtr& node);
 
     void getRotoPaintTreeNodes(NodesList* nodes) const;
+
+    /**
+     * @brief Appends the paint tree nodes whose content hash may have changed since the last
+     * call: every node when all is set or a layer changed what it passes down to the items
+     * below it, otherwise only the nodes of the items whose own state changed. Only for the hash
+     * mark walk, which calls it under its mutex.
+     **/
+    void appendPaintTreeHashDependents(NodesList* nodes, bool all);
 
     NodePtr getRotoPaintBottomMergeNode() const;
 
@@ -191,6 +201,17 @@ public:
 
 private:
     void onNeatRenderLanded();
+
+    // With relinked, only those of the tree's drawables have their connections refreshed and
+    // their nodes retargeted; the global Merges are always rewired.
+    void refreshRotoPaintTreeInternal(const std::list<RotoDrawableItemPtr>* relinked);
+
+    // Points the nodes of items, and the global Merges, at the layer the node targets; unless
+    // force, skips those already pointed at it. When the tree was last pointed at that layer,
+    // only the nodes of changed, if given, are looked at.
+    void retargetRotoPaintTreeItems(const std::list<RotoDrawableItemPtr>& items,
+                                    const std::list<RotoDrawableItemPtr>* changed,
+                                    bool force);
 
 public:
     bool knobChanged(KnobI* k,

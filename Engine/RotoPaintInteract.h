@@ -344,7 +344,7 @@ public:
 
     virtual void refreshAfterTimeChanged(double time) OVERRIDE FINAL;
 
-    virtual void removeCurve(const RotoDrawableItemPtr& curve) OVERRIDE FINAL;
+    virtual void removeCurves(const std::list<RotoDrawableItemPtr>& curves) OVERRIDE FINAL;
 
     /**
      * @brief What a Reveal or Clone stroke reads its source with, when the caller sets it instead

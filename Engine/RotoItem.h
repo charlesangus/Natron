@@ -132,6 +132,12 @@ public:
 
     bool isDeactivatedRecursive() const;
 
+    /**
+     * @brief The item's own activation, with the address of the layer it is in, or null, read
+     * together. MT-safe.
+     **/
+    bool getActivationAndParent(const RotoLayer** parent) const;
+
     void setLocked(bool l, bool lockChildren, RotoItem::SelectionReasonEnum reason);
     bool getLocked() const;
 

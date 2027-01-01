@@ -73,6 +73,7 @@
 
 #include "BaseTest.h"
 #include "CancelLatencyTestUtils.h"
+#include "ParityGoldenTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -2595,44 +2596,16 @@ TEST_F(USDRenderMoonRaySubdivisionTest, KnobsSubdivideAndSetTheResolution)
 
 namespace {
 const char* const kLiveTextureGoldenGroup = "USDRender";
-// One half step of the fine passes at these levels, as the fixture's header explains, on a render of
-// only 2 samples a pixel.
-const float kLiveTextureChannelTolerance = 0.02f;
+// A channel is one half step of the fine passes at these levels, as the fixture's header explains,
+// on a render of only 2 samples a pixel. Up to one channel value in a hundred may differ, so up to
+// one pixel in 25 can; a mean above the channel step would be a shift of the whole image.
+const ParityGoldenTestUtils::Tolerance kLiveTextureTolerance = { 0.02f, 0.04, 0.02 };
 
 void
 matchLiveTextureGolden(const RenderedPlane& rgba,
                        const char* goldenCase)
 {
-    const ImageLayerDesc layer = ImageLayerDesc::getRGBAComponents();
-    const std::string recordDir = goldenRecordDir();
-    std::string error;
-
-    if (!recordDir.empty()) {
-        ParityF32Image image;
-        image.width = rgba.window.width();
-        image.height = rgba.window.height();
-        image.nComps = (int)rgba.channels.size();
-        image.pixels = rgba.pixels;
-        const std::string path = parityReferencePath(recordDir, kLiveTextureGoldenGroup, goldenCase, 0, layer);
-        EXPECT_TRUE(writeParityF32(path, image, &error)) << "cannot record: " << error;
-
-        return;
-    }
-    const std::string refDir = goldenReferenceDir();
-    const std::string path = parityReferencePath(refDir, kLiveTextureGoldenGroup, goldenCase, 0, layer);
-    ParityF32Image reference;
-    if (!readParityF32(path, &reference, &error)) {
-        ADD_FAILURE() << "no golden reference " << path << " (" << error << "). Record it in the published build image "
-                      << "by running this test with NATRON_GOLDEN_RECORD_DIR=" << refDir << " and commit the file.";
-
-        return;
-    }
-    ASSERT_EQ(rgba.pixels.size(), reference.pixels.size()) << path;
-    std::size_t differing = 0;
-    for (std::size_t i = 0; i < reference.pixels.size(); ++i) {
-        differing += (std::fabs(rgba.pixels[i] - reference.pixels[i]) <= kLiveTextureChannelTolerance) ? 0 : 1;
-    }
-    EXPECT_LE(differing, reference.pixels.size() / 100) << path;
+    ParityGoldenTestUtils::matchParityGolden(rgba, kLiveTextureGoldenGroup, goldenCase, kLiveTextureTolerance);
 }
 
 // The texture files of this process's session.

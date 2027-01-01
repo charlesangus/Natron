@@ -68,6 +68,7 @@
 #include <QStringList>
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QFileInfo>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
 
@@ -2463,6 +2464,64 @@ TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXUdimFileAnImageNodePerTil
     ASSERT_TRUE(node(alpha, "_udim1001Pick"));
     EXPECT_EQ(PXR_NS::TfToken("ND_ifequal_float"), node(alpha, "_udim1001Pick")->nodeTypeId);
     EXPECT_EQ(PXR_NS::VtValue(kLiveTextureMissingColour[0]), node(alpha, "_udim1001Pick")->parameters.at(in2));
+}
+
+// MoonRay's MaterialX image shaders read no UDIM file, so a live set read by one gets an image
+// node per tile of the set, each reading that tile's file, as a set on disk does.
+TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXImageOfALiveUdimSetAnImageNodePerTile)
+{
+    const std::string set = insertTwoTileSet("MoonRayMaterialXTiles", 0x6100ULL);
+    const std::string texture(kTextureNode);
+    const PXR_NS::TfToken file("file");
+
+    PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(set, "diffuseColor", "out");
+    network.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken("ND_image_color3");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &network, "/MoonRayMaterialX");
+    EXPECT_FALSE(hasTextureNode(network));
+    std::string pattern;
+    for (int tile : { 1001, 1002 }) {
+        const std::map<PXR_NS::SdfPath, PXR_NS::HdMaterialNode2>::const_iterator image = network.nodes.find(PXR_NS::SdfPath(texture + "_udim" + std::to_string(tile)));
+        ASSERT_TRUE(image != network.nodes.end()) << tile;
+        EXPECT_EQ(PXR_NS::TfToken("ND_image_color3"), image->second.nodeTypeId) << tile;
+        const std::string path = image->second.parameters.at(file).Get<PXR_NS::SdfAssetPath>().GetResolvedPath();
+        EXPECT_EQ(std::string::npos, path.find(kLiveTextureUdimToken)) << path;
+        EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(path))) << path;
+        const std::string tilePattern = LiveTextureSharedMemory::udimPattern(path, tile);
+        EXPECT_FALSE(tilePattern.empty()) << path;
+        if (pattern.empty()) {
+            pattern = tilePattern;
+        }
+        EXPECT_EQ(pattern, tilePattern) << tile;
+    }
+    EXPECT_TRUE(network.nodes.find(PXR_NS::SdfPath(texture + "_udim1003")) == network.nodes.end());
+}
+
+// MoonRay's image map reads a UDIM file's tiles itself, but its filter still warns of a set with
+// no tile on disk, giving it the missing colour, and of gaps.
+TEST_F(LiveTextureTest, TheMoonRayFilterWarnsOfAUsdUVTextureUdimFileWithGapsOrNoTile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    touch(dir + "/gap.1001.exr");
+    touch(dir + "/gap.1003.exr");
+    const PXR_NS::GfVec3f magenta(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2]);
+    QtWarningCollector warnings;
+
+    const std::string gapPattern = dir + "/gap.<UDIM>.exr";
+    PXR_NS::HdMaterialNetwork2 gap = makeTexturedNetwork(gapPattern, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &gap, "/MoonRayGap");
+    ASSERT_TRUE(hasTextureNode(gap));
+    EXPECT_EQ(0u, gap.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(PXR_NS::TfToken("tiles")));
+    EXPECT_EQ(1u, surfaceConnections(gap, "diffuseColor"));
+    EXPECT_TRUE(warnings.any(gapPattern, "1002")) << warnings.all();
+
+    const std::string absent = dir + "/absent.<UDIM>.exr";
+    PXR_NS::HdMaterialNetwork2 none = makeTexturedNetwork(absent, "diffuseColor", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &none, "/MoonRayNone");
+    EXPECT_FALSE(hasTextureNode(none));
+    EXPECT_EQ(PXR_NS::VtValue(magenta), surfaceParameter(none, "diffuseColor"));
+    EXPECT_TRUE(warnings.any(absent, "no tile")) << warnings.all();
 }
 
 // Storm finds a UDIM file's tiles itself: its filter only warns of gaps, and gives a set with no

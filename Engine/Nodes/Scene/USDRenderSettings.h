@@ -179,8 +179,8 @@ private:
     void refreshShutterKnobs();
     // Keeps a loaded default renderer that is not installed as an entry of its own, so the project keeps it.
     void keepLoadedRenderer();
-    // Authors the prim at primPath on edit's layer from the knobs, and the shutter onto the Camera
-    // knob's camera, else onto inputCamera, when there is one.
+    // Authors the prim at primPath on edit's layer from the knobs, and the shutter onto inputCamera,
+    // else onto the Camera knob's camera, when there is one.
     bool authorLayer(const SceneLayerEdit& edit, const std::string& primPath, const std::string& inputCamera, std::string* errorMessage) const;
 
     // A renderer's page exists only where its delegate loads: a project opened elsewhere must keep
@@ -213,7 +213,7 @@ private:
     std::atomic<bool> _cameraMenuRefreshPending;
     SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;
-    // The camera the shutter override goes to with none chosen, kept for the content hash and
+    // The camera the shutter override goes to with none chosen by the user, kept for the content hash and
     // load set it was found on, so the stage is composed and walked only when one of them changes.
     struct InputCameraMemo {
         bool valid = false;

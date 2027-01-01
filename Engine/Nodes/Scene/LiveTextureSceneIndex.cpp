@@ -578,6 +578,26 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
 
 void expandUdimImage(HdMaterialNetworkInterface* network, const TfToken& node, const UdimFileTiles& tiles, bool moonRay);
 
+// A live set's tiles laid out as a set on disk is: pattern holds kLiveTextureUdimToken where each
+// tile's file has its number. The store holds every tile it lists, so there is no gap below one.
+UdimFileTiles
+liveUdimTiles(const std::string& pattern,
+              std::vector<int> tiles)
+{
+    static const std::string token(kLiveTextureUdimToken);
+
+    std::sort(tiles.begin(), tiles.end());
+    tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
+    UdimFileTiles out;
+    const std::size_t at = pattern.find(token);
+    for (const int tile : tiles) {
+        out.found.push_back(tile);
+        out.files.push_back((at == std::string::npos) ? pattern : pattern.substr(0, at) + std::to_string(tile) + pattern.substr(at + token.size()));
+    }
+
+    return out;
+}
+
 void
 filterNetwork(HdMaterialNetworkInterface* network,
               TextureHolds& holds,
@@ -593,6 +613,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
     static const TfToken tilesParameter("tiles");
     static const TfToken cyclesImageType("cycles_image_texture");
     static const TfToken imageNormalMapType("ImageNormalMap");
+    static const TfToken imageMapType("ImageMap");
 
     const std::string prefix = kLiveTextureScheme "://";
     std::vector<std::pair<TfToken, UdimFileTiles>> expansions;
@@ -627,6 +648,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 if (!tiles.found.empty()) {
                     expansions.emplace_back(node, std::move(tiles));
                 }
+            } else if (!cycles && ((type == usdTextureType()) || (type == imageMapType))) {
+                // The image map reads the tiles itself; this only reports a set missing or with gaps.
+                const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
+                (void)layOutUdimFile(network, udimFiles, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
             }
             continue;
         }
@@ -634,7 +659,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
         std::string failure;
         bool found = holds.get(network->GetMaterialPrimPath(), node, uri, &held, &failure);
         // Only these read a set's tiles: Cycles substitutes the tiles it is given, MoonRay's image
-        // map globs the files.
+        // map globs the files, and a MaterialX image node gets one image node per tile below.
         if (found && !held.tiles.empty() && (cycles ? ((type != usdTextureType()) && (type != cyclesImageType)) : (type == imageNormalMapType))) {
             found = false;
             failure = "a UDIM set is read by a " + type.GetString() + " node, which cannot read tiles";
@@ -666,6 +691,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
             // Cycles substitutes only the tiles it is given into the path's kLiveTextureUdimToken.
             if (cycles && !held.tiles.empty() && ((type == usdTextureType()) || (type == cyclesImageType))) {
                 network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(held.tiles.begin(), held.tiles.end())));
+            }
+            // MoonRay's MaterialX image shaders cannot read a UDIM file, a live set's no more than one on disk.
+            if (!cycles && !held.tiles.empty() && !materialXImageType(type).empty()) {
+                expansions.emplace_back(node, liveUdimTiles(held.path, held.tiles));
             }
         } else {
             const LiveTextureStore& store = LiveTextureStore::instance();

@@ -176,11 +176,11 @@ USDRenderSettings::initializeKnobs()
     KnobBoolPtr overrideShutter = createKnob<KnobBool>(tr("Override Shutter"));
     overrideShutter->setName(kUSDRenderSettingsParamOverrideShutter);
     overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
-                                       "renderer. The render camera is the Camera knob's; with none chosen and Make Active off, it is the "
-                                       "camera of the settings prim the input scene makes active, else the input scene's first camera, "
-                                       "which a USDRender without an active settings prim renders through (a render product's own camera is not followed); with none chosen and "
-                                       "Make Active on, nothing is overridden, since a USDRender then fails on the prim's missing "
-                                       "camera. A camera node after this one has the last word."));
+                                       "renderer. With Make Active on, the render camera is the Camera knob's, and with none nothing is "
+                                       "overridden, since a USDRender then fails on the prim's missing camera. With Make Active off, it is a "
+                                       "camera you chose in the Camera knob, else the camera of the settings prim the input scene makes "
+                                       "active, else the input scene's first camera, which is what a USDRender renders through (a render "
+                                       "product's own camera is not followed). A camera node after this one has the last word."));
     overrideShutter->setDefaultValue(false);
     overrideShutter->setAnimationEnabled(false);
     page->addKnob(overrideShutter);
@@ -743,7 +743,7 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
 
         return false;
     }
-    const std::string shutterCamera = cameraPath.empty() ? inputCamera : cameraPath;
+    const std::string shutterCamera = inputCamera.empty() ? cameraPath : inputCamera;
     if (!shutterCamera.empty() && (overrideShutter->getValue() || disableMotionBlur->getValue())) {
         // Renderers read the camera's shutter, not the settings prim's switch, so the camera
         // carries it; an over leaves the rest of the camera to the input.
@@ -867,12 +867,15 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const std::string primPath = path.GetString();
-    // With no camera chosen and Make Active off, USDRender renders through the active settings
-    // prim's camera, else the input's first camera, so the shutter goes there; with Make Active
-    // on it fails on the prim instead.
+    // With Make Active off, USDRender renders through the active settings prim's camera, else the
+    // input's first camera, so the shutter goes there unless the user chose a camera; the menu's
+    // own pick is only the first camera, which need not be the one rendered. With Make Active on
+    // and no camera, USDRender fails on the prim instead.
     std::string inputCamera;
     KnobBoolPtr makeActive = _makeActive.lock();
-    const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && makeActive && !makeActive->getValue() && !upstream.isEmpty();
+    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
+    const bool cameraChosenByUser = !getChosenCameraPath().empty() && !(autoPicked && autoPicked->getValue());
+    const bool readsInputCamera = authorsShutter() && !cameraChosenByUser && makeActive && !makeActive->getValue() && !upstream.isEmpty();
     if (readsInputCamera) {
         const U64 contentHash = upstream.getContentHash();
         bool remembered = false;

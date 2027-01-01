@@ -52,8 +52,11 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   renderer. They are in frames relative to the frame rendered and are
   authored as an `over` of the camera's `shutter:open` and `shutter:close`
   (doubles) in this node's layer. The render camera is the camera a
-  USDRender renders through: the Camera knob's camera when one is chosen.
-  With no camera chosen and Make Active off, it is the camera of the render
+  USDRender renders through: the Camera knob's camera when you chose one.
+  With Make Active on, the Camera knob's automatic pick counts as chosen too.
+  With no camera chosen by you and Make Active off, the automatic pick is
+  ignored, since it is only the menu's first camera: the render camera is the
+  camera of the render
   settings prim the input scene already makes active, when that prim's camera
   relationship names a camera of the input (its first target when it has
   several); otherwise it is the first camera of the input scene at this node,

@@ -1689,6 +1689,72 @@ TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideFollowsTheActiv
     EXPECT_FALSE(node->hasPersistentMessage());
 }
 
+// With Make Active off, the Camera menu's automatic pick of the first camera is not what a
+// USDRender renders through, so the override still follows the active prim's camera; a camera
+// the user picks takes the override instead.
+TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideIgnoresTheMenusAutomaticPick)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr upstream = settings(merge, "/Render/Upstream");
+    ASSERT_TRUE(bool(upstream));
+    knob<KnobBool>(upstream, kUSDRenderSettingsParamMakeActive)->setValue(true);
+    chooseCamera(upstream, "/World/B");
+    NodePtr node = settings(upstream);
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    {
+        const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
+        job->wait();
+        (void)effect->applyCameraMenu(job);
+    }
+    KnobChoice* cameraKnob = knob<KnobChoice>(node, kUSDRenderSettingsParamCamera);
+    KnobBool* autoPicked = knob<KnobBool>(node, kUSDRenderSettingsParamCameraAutoPicked);
+    ASSERT_TRUE(cameraKnob && autoPicked);
+    ASSERT_EQ(std::string("/World/A"), cameraKnob->getActiveEntry().id);
+    ASSERT_TRUE(autoPicked->getValue());
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the automatically picked camera took the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the automatically picked camera took the override";
+    }
+
+    (void)cameraKnob->setValueFromID("/World/B", 0);
+    (void)cameraKnob->setValueFromID("/World/A", 0);
+    ASSERT_EQ(std::string("/World/A"), cameraKnob->getActiveEntry().id);
+    ASSERT_FALSE(autoPicked->getValue());
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the chosen camera did not take the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the chosen camera did not take the override";
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
 // An active settings prim that names no camera, or one the input lacks, leaves the override on
 // the input's first camera.
 TEST_F(USDRenderSettingsTest, WithAnActivePrimNamingNoInputCameraTheShutterOverrideGoesOntoTheFirstCamera)

@@ -78,23 +78,26 @@ std::vector<GeoPlanarRing> geoPlanarStrokePieces(std::span<const GeoPlanarPoint>
  * segment's piece merged, so a stroke crossing itself is filled once and its inner edges are
  * gone. A stroke closing a loop around empty space keeps that space as a hole.
  **/
-GeoPlanarRegion geoPlanarStrokeOutline(std::span<const GeoPlanarPoint> points, double radius, int resolution);
+GeoPlanarRegion geoPlanarStrokeOutline(std::span<const GeoPlanarPoint> points, double radius, int resolution, bool* ok = nullptr);
 
 /**
  * @brief Everything in a or in b, with the edges between touching polygons dissolved.
+ *
+ * Here and in the functions around it, ok is set false when the tessellator fails; the region
+ * returned is then empty and means nothing, not an empty area.
  **/
-GeoPlanarRegion geoPlanarUnion(const GeoPlanarRegion& a, const GeoPlanarRegion& b);
+GeoPlanarRegion geoPlanarUnion(const GeoPlanarRegion& a, const GeoPlanarRegion& b, bool* ok = nullptr);
 
 /**
  * @brief Everything in a and not in b.
  **/
-GeoPlanarRegion geoPlanarSubtract(const GeoPlanarRegion& a, const GeoPlanarRegion& b);
+GeoPlanarRegion geoPlanarSubtract(const GeoPlanarRegion& a, const GeoPlanarRegion& b, bool* ok = nullptr);
 
 /**
  * @brief The region covered by the rings under the nonzero winding rule, whatever way each
  * turns. Rings that overlap merge; a ring's inside counts once however often it is wound.
  **/
-GeoPlanarRegion geoPlanarFromRings(std::span<const GeoPlanarRing> rings);
+GeoPlanarRegion geoPlanarFromRings(std::span<const GeoPlanarRing> rings, bool* ok = nullptr);
 
 /**
  * @brief Signed area of a ring: positive when it turns counter-clockwise.

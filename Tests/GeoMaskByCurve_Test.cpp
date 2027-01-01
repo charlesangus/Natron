@@ -239,6 +239,24 @@ TEST(GeoMaskByCurve, SquareInsideASquareIsAHole)
     EXPECT_EQ(0., geoMaskCurveValue(set, params, Vec3 { 2.5, 0., 0. }));
 }
 
+TEST(GeoMaskByCurve, SharedEdgeIsNoEdge)
+{
+    // Two squares side by side share the edge x = 0, running along it in opposite directions, as
+    // the triangles of a triangulated area or the two sides of a cut into a hole do.
+    GeoDetailBuilder builder;
+    addLoop(builder, { Vec3 { -2., 0., -1. }, Vec3 { 0., 0., -1. }, Vec3 { 0., 0., 1. }, Vec3 { -2., 0., 1. } }, false);
+    addLoop(builder, { Vec3 { 0., 0., -1. }, Vec3 { 2., 0., -1. }, Vec3 { 2., 0., 1. }, Vec3 { 0., 0., 1. } }, false);
+    const GeoDetail detail = builder.finish();
+    const GeoMaskCurveSet set = geoMaskCurveSet(detail, false);
+    GeoMaskCurveParams params;
+    params.radius = 1.;
+    params.offset = 0.;
+    EXPECT_NEAR(1., geoMaskCurveValue(set, params, Vec3 { 0.01, 0., 0. }), 1e-9);
+    EXPECT_NEAR(1., geoMaskCurveValue(set, params, Vec3 { -0.01, 0., 0. }), 1e-9);
+    EXPECT_NEAR(0.5, geoMaskCurveValue(set, params, Vec3 { 0.01, 0., 0.5 }), 1e-6);
+    EXPECT_EQ(0., geoMaskCurveValue(set, params, Vec3 { 0., 0., 1.5 }));
+}
+
 TEST(GeoMaskByCurve, RadiusFallsOffOutsideOrInside)
 {
     const GeoMaskCurveSet set = squareSet(1.);

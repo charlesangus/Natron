@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <utility>
 
 #include <QtCore/QCoreApplication>
@@ -243,7 +244,8 @@ geoPaintSurfaceRead(const GeoDetail& stored,
 }
 
 GeoDetail
-geoPaintSurfaceMesh(const GeoDetail& stored)
+geoPaintSurfaceOutput(const GeoDetail& stored,
+                      bool triangulate)
 {
     GeoDetailBuilder b;
     b.setPointPrecision64(true);
@@ -261,7 +263,8 @@ geoPaintSurfaceMesh(const GeoDetail& stored)
     };
     std::vector<Piece> pieces;
     std::size_t pointTotal = 0;
-    std::size_t triangleTotal = 0;
+    std::size_t faceTotal = 0;
+    std::size_t cornerTotal = 0;
     for (GeoIndex i = 0; i < stored.primitiveCount(); ++i) {
         Piece piece;
         piece.primitive = stored.primitiveMap().offsetFromIndex(i);
@@ -272,23 +275,45 @@ geoPaintSurfaceMesh(const GeoDetail& stored)
             piece.points.push_back(point);
             planePosition->getTuple<double>(point, std::span<double>(ring[(std::size_t)v].data(), 2));
         }
-        piece.triangles = geoEarClip(ring);
+        if (piece.points.size() < 3) {
+            continue;
+        }
+        if (triangulate) {
+            piece.triangles = geoEarClip(ring);
+            if (piece.triangles.empty()) {
+                continue;
+            }
+            faceTotal += piece.triangles.size();
+            cornerTotal += 3 * piece.triangles.size();
+        } else {
+            ++faceTotal;
+            cornerTotal += piece.points.size();
+        }
         piece.firstPoint = (GeoOffset)pointTotal;
         pointTotal += piece.points.size();
-        triangleTotal += piece.triangles.size();
         pieces.push_back(std::move(piece));
     }
-    if (triangleTotal == 0) {
+    if (faceTotal == 0) {
         return b.finish();
     }
     const GeoOffset firstPoint = b.appendPoints((GeoIndex)pointTotal);
-    std::vector<std::int32_t> counts(triangleTotal, 3);
+    std::vector<std::int32_t> counts;
+    counts.reserve(faceTotal);
     std::vector<GeoOffset> corners;
-    corners.reserve(triangleTotal * 3);
+    corners.reserve(cornerTotal);
     for (const Piece& piece : pieces) {
-        for (const std::array<std::size_t, 3>& triangle : piece.triangles) {
-            for (std::size_t corner : triangle) {
-                corners.push_back(firstPoint + piece.firstPoint + (GeoOffset)corner);
+        const GeoOffset base = firstPoint + piece.firstPoint;
+        if (triangulate) {
+            for (const std::array<std::size_t, 3>& triangle : piece.triangles) {
+                counts.push_back(3);
+                for (std::size_t corner : triangle) {
+                    corners.push_back(base + (GeoOffset)corner);
+                }
+            }
+        } else {
+            counts.push_back((std::int32_t)piece.points.size());
+            for (std::size_t corner = 0; corner < piece.points.size(); ++corner) {
+                corners.push_back(base + (GeoOffset)corner);
             }
         }
     }
@@ -316,7 +341,8 @@ geoPaintSurfaceMesh(const GeoDetail& stored)
             outPlanePosition.setTuple<double>(out, std::span<const double>(planar.data(), 2));
             outNormal.setTuple<float>(out, std::span<const float>(normalF.data(), 3));
         }
-        for (std::size_t t = 0; t < piece.triangles.size(); ++t) {
+        const std::size_t faces = triangulate ? piece.triangles.size() : 1;
+        for (std::size_t t = 0; t < faces; ++t) {
             outPlaneNormal.setTuple<double>(primitive, std::span<const double>(normal.data(), 3));
             outPlaneOffset.set<double>(primitive, offset);
             ++primitive;
@@ -332,7 +358,8 @@ geoPaintSurfaceStroke(GeoPaintSurfaceLayers* layers,
                       std::span<const std::array<double, 3>> points,
                       double radius,
                       int resolution,
-                      bool erase)
+                      bool erase,
+                      std::string* error)
 {
     if (points.empty() || !(radius > 0.) || !std::isfinite(radius)) {
         return false;
@@ -354,7 +381,15 @@ geoPaintSurfaceStroke(GeoPaintSurfaceLayers* layers,
         }
         planar.push_back(q);
     }
-    const GeoPlanarRegion stroke = geoPlanarStrokeOutline(planar, radius, resolution);
+    bool ok = true;
+    const GeoPlanarRegion stroke = geoPlanarStrokeOutline(planar, radius, resolution, &ok);
+    if (!ok) {
+        if (error) {
+            *error = "The stroke's outline could not be built, so the surface is left as it was.";
+        }
+
+        return false;
+    }
     const double strokeArea = geoPlanarRegionArea(stroke);
     if (!(strokeArea > 0.)) {
         return false;
@@ -365,7 +400,14 @@ geoPaintSurfaceStroke(GeoPaintSurfaceLayers* layers,
         return true;
     }
     GeoPaintSurfaceLayer& edited = (*layers)[layer];
-    GeoPlanarRegion result = erase ? geoPlanarSubtract(edited.region, stroke) : geoPlanarUnion(edited.region, stroke);
+    GeoPlanarRegion result = erase ? geoPlanarSubtract(edited.region, stroke, &ok) : geoPlanarUnion(edited.region, stroke, &ok);
+    if (!ok) {
+        if (error) {
+            *error = std::string("The stroke could not be ") + (erase ? "cut out of" : "merged into") + " the painted area, so the surface is left as it was.";
+        }
+
+        return false;
+    }
     // Booleans rebuild every polygon, so an unchanged area is the only sign nothing changed.
     if (std::abs(geoPlanarRegionArea(result) - geoPlanarRegionArea(edited.region)) <= 1e-9 * strokeArea) {
         return false;
@@ -397,24 +439,28 @@ geoPaintSurfaceSummarize(const GeoPaintSurfaceLayers& layers)
 GeoPaintSurfaceEditCommand::GeoPaintSurfaceEditCommand(const NodePtr& node,
                                                        const GeoPaintSurfaceState& before,
                                                        const GeoPaintSurfaceState& after,
-                                                       const std::string& text)
+                                                       const std::string& text,
+                                                       const GeoPaintSurfaceDecodedPtr& beforeDecoded,
+                                                       const GeoPaintSurfaceDecodedPtr& afterDecoded)
     : UndoCommand(text)
     , _node(node)
     , _before(before)
     , _after(after)
+    , _beforeDecoded(beforeDecoded)
+    , _afterDecoded(afterDecoded)
 {
 }
 
 void
 GeoPaintSurfaceEditCommand::undo()
 {
-    apply(_before);
+    apply(_before, _beforeDecoded);
 }
 
 void
 GeoPaintSurfaceEditCommand::redo()
 {
-    apply(_after);
+    apply(_after, _afterDecoded);
 }
 
 bool
@@ -424,12 +470,13 @@ GeoPaintSurfaceEditCommand::isObsolete() const
 }
 
 void
-GeoPaintSurfaceEditCommand::apply(const GeoPaintSurfaceState& state)
+GeoPaintSurfaceEditCommand::apply(const GeoPaintSurfaceState& state,
+                                  const GeoPaintSurfaceDecodedPtr& decoded)
 {
     const NodePtr node = _node.lock();
     GeoPaintSurface* effect = node ? dynamic_cast<GeoPaintSurface*>(node->getEffectInstance().get()) : nullptr;
     if (effect) {
-        effect->setEditState(state);
+        effect->setEditState(state, decoded);
     }
 }
 
@@ -599,6 +646,17 @@ GeoPaintSurface::initializeKnobs()
     _loadStashFromFile = createButton(trText("Load Stash From File"), kGeoPaintSurfaceParamLoadStashFromFile,
                                       trText("Reads Geometry File into the project and clears the path. A file that "
                                              "cannot be read changes nothing."));
+    createSeparator(trText("Output"), "outputSeparator");
+    {
+        KnobBoolPtr knob = createKnob<KnobBool>(trText("Triangulate").toStdString());
+        knob->setDefaultValue(false);
+        finish(knob, kGeoPaintSurfaceParamTriangulate,
+               trText("Outputs every area cut into triangles instead of as one polygon with its holes "
+                      "bridged in. Turn it on for nodes, and for the viewer, that split polygons into "
+                      "fans and so fill a concave area wrongly; leave it off where the painted outline "
+                      "matters, as for the soft edge of GeoMaskByCurve."));
+        _triangulate = knob;
+    }
     {
         KnobStringPtr knob = createKnob<KnobString>(trText("Stash").toStdString());
         knob->setSecret(true);
@@ -654,8 +712,17 @@ GeoPaintSurface::getEditState() const
 }
 
 void
-GeoPaintSurface::setEditState(const GeoPaintSurfaceState& state)
+GeoPaintSurface::setEditState(const GeoPaintSurfaceState& state,
+                              const GeoPaintSurfaceDecodedPtr& decoded)
 {
+    if (decoded && (!state.stash.empty() || state.file.empty())) {
+        // Seeded before the knobs change, so the render they start finds the surface decoded.
+        Shown seeded;
+        seeded.key = state.stash.empty() ? std::string("empty") : stashKey(state.stash);
+        seeded.decoded = decoded;
+        std::lock_guard<std::mutex> guard(_lock);
+        _shown = std::move(seeded);
+    }
     const GeoPaintSurfaceState current = getEditState();
     beginChanges();
     if (current.stash != state.stash) {
@@ -669,13 +736,27 @@ GeoPaintSurface::setEditState(const GeoPaintSurfaceState& state)
 
 void
 GeoPaintSurface::pushEdit(const GeoPaintSurfaceState& after,
-                          const std::string& text)
+                          const std::string& text,
+                          const GeoPaintSurfaceDecodedPtr& beforeDecoded,
+                          const GeoPaintSurfaceDecodedPtr& afterDecoded)
 {
     const GeoPaintSurfaceState before = getEditState();
     if (before == after) {
         return;
     }
-    pushUndoCommand(UndoCommandPtr(new GeoPaintSurfaceEditCommand(getNode(), before, after, text)));
+    pushUndoCommand(UndoCommandPtr(new GeoPaintSurfaceEditCommand(getNode(), before, after, text, beforeDecoded, afterDecoded)));
+}
+
+bool
+GeoPaintSurface::lastSummary(GeoPaintSurfaceSummary* summary) const
+{
+    std::lock_guard<std::mutex> guard(_lock);
+    if (!_shown.decoded) {
+        return false;
+    }
+    *summary = _shown.decoded->summary;
+
+    return true;
 }
 
 bool
@@ -772,7 +853,7 @@ GeoPaintSurface::fileKey(const std::string& path,
 bool
 GeoPaintSurface::decodeSurface(const GeoDetail& stored,
                                const std::string& source,
-                               Shown* shown,
+                               GeoPaintSurfaceDecodedPtr* decoded,
                                std::string* error)
 {
     auto layers = std::make_shared<GeoPaintSurfaceLayers>();
@@ -782,11 +863,19 @@ GeoPaintSurface::decodeSurface(const GeoDetail& stored,
 
         return false;
     }
-    shown->layers = layers;
-    shown->stored = std::make_shared<const GeoDetail>(stored);
-    shown->mesh = std::make_shared<const GeoDetail>(geoPaintSurfaceMesh(stored));
+    auto result = std::make_shared<GeoPaintSurfaceDecoded>();
+    result->summary = geoPaintSurfaceSummarize(*layers);
+    result->layers = layers;
+    result->stored = std::make_shared<const GeoDetail>(stored);
+    *decoded = result;
 
     return true;
+}
+
+std::string
+GeoPaintSurface::stashKey(const std::string& stash)
+{
+    return "stash:" + std::to_string(stash.size()) + ":" + std::to_string(std::hash<std::string>()(stash));
 }
 
 bool
@@ -797,7 +886,7 @@ GeoPaintSurface::shownSurface(const GeoPaintSurfaceState& state,
     std::string key;
     std::string expanded;
     if (!state.stash.empty()) {
-        key = "stash:" + state.stash;
+        key = stashKey(state.stash);
     } else if (!state.file.empty()) {
         if (!fileKey(state.file, &expanded, &key, error)) {
             return false;
@@ -807,7 +896,7 @@ GeoPaintSurface::shownSurface(const GeoPaintSurfaceState& state,
     }
     {
         std::lock_guard<std::mutex> guard(_lock);
-        if (_shown.mesh && (_shown.key == key)) {
+        if (_shown.decoded && (_shown.key == key)) {
             *shown = _shown;
 
             return true;
@@ -823,7 +912,7 @@ GeoPaintSurface::shownSurface(const GeoPaintSurfaceState& state,
 
             return false;
         }
-        if (!decodeSurface(stored, "the project", &result, error)) {
+        if (!decodeSurface(stored, "the project", &result.decoded, error)) {
             return false;
         }
     } else if (!state.file.empty()) {
@@ -835,13 +924,14 @@ GeoPaintSurface::shownSurface(const GeoPaintSurfaceState& state,
 
             return false;
         }
-        if (!decodeSurface(stored, expanded, &result, error)) {
+        if (!decodeSurface(stored, expanded, &result.decoded, error)) {
             return false;
         }
     } else {
-        result.layers = std::make_shared<GeoPaintSurfaceLayers>();
-        result.stored = std::make_shared<const GeoDetail>(geoPaintSurfaceStore(GeoPaintSurfaceLayers()));
-        result.mesh = std::make_shared<const GeoDetail>(geoPaintSurfaceMesh(*result.stored));
+        auto empty = std::make_shared<GeoPaintSurfaceDecoded>();
+        empty->layers = std::make_shared<GeoPaintSurfaceLayers>();
+        empty->stored = std::make_shared<const GeoDetail>(geoPaintSurfaceStore(GeoPaintSurfaceLayers()));
+        result.decoded = empty;
     }
     {
         std::lock_guard<std::mutex> guard(_lock);
@@ -860,7 +950,7 @@ GeoPaintSurface::currentLayers(std::shared_ptr<const GeoPaintSurfaceLayers>* lay
     if (!shownSurface(getEditState(), &shown, error)) {
         return false;
     }
-    *layers = shown.layers;
+    *layers = shown.decoded->layers;
 
     return true;
 }
@@ -879,17 +969,30 @@ GeoPaintSurface::makeStrokeCommand(std::span<const std::array<double, 3>> points
     if (!shownSurface(before, &shown, error)) {
         return nullptr;
     }
-    GeoPaintSurfaceLayers layers = *shown.layers;
-    if (!geoPaintSurfaceStroke(&layers, plane, points, brushRadius(), brushResolution(), erase)) {
+    auto layers = std::make_shared<GeoPaintSurfaceLayers>(*shown.decoded->layers);
+    if (!geoPaintSurfaceStroke(layers.get(), plane, points, brushRadius(), brushResolution(), erase, error)) {
         return nullptr;
     }
+    auto decoded = std::make_shared<GeoPaintSurfaceDecoded>();
+    decoded->summary = geoPaintSurfaceSummarize(*layers);
+    decoded->stored = std::make_shared<const GeoDetail>(geoPaintSurfaceStore(*layers));
+    decoded->layers = layers;
     GeoPaintSurfaceState after = before;
     // An empty stash means "read Geometry File", so a surface erased to nothing over a file is
     // still stashed.
-    after.stash = (layers.empty() && before.file.empty()) ? std::string() : geoPaintEncodeDetail(geoPaintSurfaceStore(layers));
+    if (!layers->empty() || !before.file.empty()) {
+        try {
+            after.stash = geoPaintEncodeDetail(*decoded->stored);
+        } catch (const std::exception& e) {
+            *error = std::string("Cannot store the painted surface: ") + e.what();
+
+            return nullptr;
+        }
+    }
 
     return std::make_shared<GeoPaintSurfaceEditCommand>(getNode(), before, after,
-                                                        (erase ? trText("Erase Surface") : trText("Paint Surface")).toStdString());
+                                                        (erase ? trText("Erase Surface") : trText("Paint Surface")).toStdString(),
+                                                        shown.decoded, decoded);
 }
 
 bool
@@ -922,6 +1025,25 @@ GeoPaintSurface::defaultFilePath(std::string* error) const
     return QDir(project->getProjectPath()).filePath(QString::fromStdString(name)).toStdString();
 }
 
+std::string
+GeoPaintSurface::unusedFilePath(const std::string& path) const
+{
+    if (!QFileInfo::exists(QString::fromStdString(expandPath(path)))) {
+        return path;
+    }
+    const std::size_t slash = path.find_last_of("/\\");
+    const std::size_t dot = path.find_last_of('.');
+    const bool hasExtension = (dot != std::string::npos) && ((slash == std::string::npos) || (dot > slash));
+    const std::string stem = hasExtension ? path.substr(0, dot) : path;
+    const std::string extension = hasExtension ? path.substr(dot) : std::string();
+    for (int n = 1;; ++n) {
+        const std::string candidate = stem + "_" + std::to_string(n) + extension;
+        if (!QFileInfo::exists(QString::fromStdString(expandPath(candidate)))) {
+            return candidate;
+        }
+    }
+}
+
 bool
 GeoPaintSurface::moveStashToNewFile(std::string* error)
 {
@@ -942,15 +1064,18 @@ GeoPaintSurface::moveStashToNewFile(std::string* error)
             return false;
         }
     }
+    // Undo steps recorded before this one may read the file already there, so it is never
+    // overwritten.
+    path = unusedFilePath(path);
     const std::string expanded = expandPath(path);
     try {
-        geoFileWrite(*shown.stored, expanded);
+        geoFileWrite(*shown.decoded->stored, expanded);
     } catch (const std::exception& e) {
         *error = "Cannot write " + expanded + ": " + e.what();
 
         return false;
     }
-    pushEdit(GeoPaintSurfaceState { std::string(), path }, trText("Move Stash To New File").toStdString());
+    pushEdit(GeoPaintSurfaceState { std::string(), path }, trText("Move Stash To New File").toStdString(), shown.decoded);
 
     return true;
 }
@@ -968,8 +1093,16 @@ GeoPaintSurface::loadStashFromFile(std::string* error)
     if (!shownSurface(GeoPaintSurfaceState { std::string(), before.file }, &shown, error)) {
         return false;
     }
-    pushEdit(GeoPaintSurfaceState { geoPaintEncodeDetail(*shown.stored), std::string() },
-             trText("Load Stash From File").toStdString());
+    std::string stash;
+    try {
+        stash = geoPaintEncodeDetail(*shown.decoded->stored);
+    } catch (const std::exception& e) {
+        *error = std::string("Cannot store the surface read from the file: ") + e.what();
+
+        return false;
+    }
+    pushEdit(GeoPaintSurfaceState { stash, std::string() }, trText("Load Stash From File").toStdString(),
+             GeoPaintSurfaceDecodedPtr(), shown.decoded);
 
     return true;
 }
@@ -977,7 +1110,15 @@ GeoPaintSurface::loadStashFromFile(std::string* error)
 void
 GeoPaintSurface::resetAllChanges()
 {
-    pushEdit(GeoPaintSurfaceState(), trText("Reset All Changes").toStdString());
+    auto empty = std::make_shared<GeoPaintSurfaceDecoded>();
+    empty->layers = std::make_shared<GeoPaintSurfaceLayers>();
+    empty->stored = std::make_shared<const GeoDetail>(geoPaintSurfaceStore(GeoPaintSurfaceLayers()));
+    Shown before;
+    std::string unreadable;
+    if (!shownSurface(getEditState(), &before, &unreadable)) {
+        before.decoded.reset();
+    }
+    pushEdit(GeoPaintSurfaceState(), trText("Reset All Changes").toStdString(), before.decoded, empty);
 }
 
 StatusEnum
@@ -993,7 +1134,17 @@ GeoPaintSurface::renderGeometry(const GeoRenderActionArgs& /*args*/,
     if (!shownSurface(getEditState(), &shown, errorMessage)) {
         return eStatusFailed;
     }
-    *outputDetail = shown.mesh;
+    const bool triangulate = _triangulate.lock()->getValue();
+    if (!shown.output || (shown.outputTriangulated != triangulate)) {
+        shown.output = std::make_shared<const GeoDetail>(geoPaintSurfaceOutput(*shown.decoded->stored, triangulate));
+        shown.outputTriangulated = triangulate;
+        std::lock_guard<std::mutex> guard(_lock);
+        if (_shown.key == shown.key) {
+            _shown.output = shown.output;
+            _shown.outputTriangulated = triangulate;
+        }
+    }
+    *outputDetail = shown.output;
 
     return eStatusOK;
 }

@@ -126,22 +126,36 @@ protected:
         return Points { { 0., 0., z }, { 5., 0., z }, { 10., 0., z } };
     }
 
+    // The summed areas of the flat polygons, by Newell's formula, which a bridged polygon's cuts
+    // add nothing to.
     static double meshArea(const GeoDetail& mesh)
     {
         double area = 0.;
         for (GeoIndex i = 0; i < mesh.primitiveCount(); ++i) {
             const GeoVertexRange vertices = mesh.primitiveVertices(mesh.primitiveMap().offsetFromIndex(i));
-            EXPECT_EQ(3, (int)vertices.count);
-            const std::array<double, 3> a = mesh.pointPosition(mesh.vertexPoint(vertices.start));
-            const std::array<double, 3> b = mesh.pointPosition(mesh.vertexPoint(vertices.start + 1));
-            const std::array<double, 3> c = mesh.pointPosition(mesh.vertexPoint(vertices.start + 2));
-            const std::array<double, 3> ab { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
-            const std::array<double, 3> ac { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-            const std::array<double, 3> n { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0] };
+            std::array<double, 3> n { 0., 0., 0. };
+            for (GeoOffset v = 0; v < vertices.count; ++v) {
+                const std::array<double, 3> a = mesh.pointPosition(mesh.vertexPoint(vertices.start + v));
+                const std::array<double, 3> b = mesh.pointPosition(mesh.vertexPoint(vertices.start + (v + 1) % vertices.count));
+                n[0] += a[1] * b[2] - a[2] * b[1];
+                n[1] += a[2] * b[0] - a[0] * b[2];
+                n[2] += a[0] * b[1] - a[1] * b[0];
+            }
             area += 0.5 * std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
         }
 
         return area;
+    }
+
+    static bool allTriangles(const GeoDetail& mesh)
+    {
+        for (GeoIndex i = 0; i < mesh.primitiveCount(); ++i) {
+            if (mesh.primitiveVertices(mesh.primitiveMap().offsetFromIndex(i)).count != 3) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     NodePtr _node;
@@ -186,6 +200,51 @@ TEST_F(GeoPaintSurfaceTest, StrokeIsOneUndoStep)
     mesh = cook();
     ASSERT_TRUE(bool(mesh));
     EXPECT_NEAR(2. * kStrokeArea, meshArea(*mesh), 1e-6);
+}
+
+TEST_F(GeoPaintSurfaceTest, OutputsOnePolygonPerArea)
+{
+    ASSERT_TRUE(effect() != nullptr);
+    ASSERT_TRUE(effect()->applyStroke(strokeAlongX(0.), false));
+    effect()->setBrushRadius(0.3);
+    ASSERT_TRUE(effect()->applyStroke(Points { { 2., 0., 0. }, { 2., 0., 0.2 } }, true));
+    effect()->setBrushRadius(1.);
+    ASSERT_TRUE(effect()->applyStroke(strokeAlongX(8.), false));
+    const GeoPaintSurfaceSummary painted = summary();
+    ASSERT_EQ(2, painted.polygons);
+    ASSERT_EQ(1, painted.holes);
+
+    const GeoDetailConstPtr polygons = cook();
+    ASSERT_TRUE(bool(polygons));
+    EXPECT_EQ(2, (int)polygons->primitiveCount());
+    EXPECT_NEAR(painted.area, meshArea(*polygons), 1e-6);
+    EXPECT_TRUE(polygons->findAttribute(eGeoAttribClassPoint, "N") != nullptr);
+
+    const KnobBoolPtr triangulate = std::dynamic_pointer_cast<KnobBool>(_node->getKnobByName(kGeoPaintSurfaceParamTriangulate));
+    ASSERT_TRUE(bool(triangulate));
+    EXPECT_FALSE(triangulate->getValue());
+    triangulate->setValue(true);
+    const GeoDetailConstPtr triangles = cook();
+    ASSERT_TRUE(bool(triangles));
+    EXPECT_GT((int)triangles->primitiveCount(), 2);
+    EXPECT_TRUE(allTriangles(*triangles));
+    EXPECT_NEAR(painted.area, meshArea(*triangles), 1e-6);
+}
+
+TEST_F(GeoPaintSurfaceTest, StrokeHandsOverItsSurface)
+{
+    ASSERT_TRUE(effect() != nullptr);
+    GeoPaintSurfaceSummary last;
+    ASSERT_TRUE(effect()->applyStroke(strokeAlongX(0.), false));
+    ASSERT_TRUE(effect()->lastSummary(&last));
+    EXPECT_EQ(1, last.polygons);
+    EXPECT_NEAR(kStrokeArea, last.area, 1e-6);
+    ASSERT_TRUE(effect()->applyStroke(strokeAlongX(8.), false));
+    ASSERT_TRUE(effect()->lastSummary(&last));
+    EXPECT_EQ(2, last.polygons);
+    effect()->resetAllChanges();
+    ASSERT_TRUE(effect()->lastSummary(&last));
+    EXPECT_EQ(0, last.polygons);
 }
 
 TEST_F(GeoPaintSurfaceTest, EraseOnEmptyIsNoStep)
@@ -312,6 +371,19 @@ TEST_F(GeoPaintSurfaceTest, MoveStashToFileAndBack)
     EXPECT_EQ(painted.polygons, back.polygons);
     EXPECT_EQ(painted.holes, back.holes);
     EXPECT_NEAR(painted.area, back.area, 1e-9);
+
+    // A file already there is never overwritten, since earlier undo steps may still read it.
+    ASSERT_TRUE(effect()->applyStroke(strokeAlongX(20.), false));
+    geometryFile()->setValue(path);
+    error.clear();
+    ASSERT_TRUE(effect()->moveStashToNewFile(&error)) << error;
+    const std::string second = effect()->getEditState().file;
+    EXPECT_EQ((tmp.path() + QString::fromUtf8("/surface_1.ngeo")).toStdString(), second);
+    EXPECT_TRUE(QFileInfo(QString::fromStdString(second)).isFile());
+    geometryFile()->setValue(path);
+    fromFile = cook();
+    ASSERT_TRUE(bool(fromFile));
+    EXPECT_EQ(before->contentHash(), fromFile->contentHash());
 }
 
 TEST_F(GeoPaintSurfaceTest, UnreadableFileKeepsSurface)

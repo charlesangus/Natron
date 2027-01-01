@@ -55,6 +55,7 @@
 #define kGeoPaintSurfaceParamMoveStashToNewFile "moveStashToNewFile"
 #define kGeoPaintSurfaceParamLoadStashFromFile "loadStashFromFile"
 #define kGeoPaintSurfaceParamStash "stash"
+#define kGeoPaintSurfaceParamTriangulate "triangulate"
 
 // Where each point lies in its plane's frame (see geoPlanarFrame()).
 #define kGeoPaintSurfaceAttribPlanePosition "paintPlanePosition"
@@ -113,23 +114,27 @@ bool geoPaintSurfaceRead(const GeoDetail& stored,
                          std::string* error) WARN_UNUSED_RETURN;
 
 /**
- * @brief What the node outputs for stored geometry: every polygon cut into triangles, which
- * consumers that fan polygons read correctly, with a point normal N along the plane's normal
- * and the plane attributes kept.
+ * @brief What the node outputs for stored geometry: the stored polygons, one per connected area
+ * with its holes bridged in, with a point normal N along the plane's normal and the plane
+ * attributes kept. With triangulate, every polygon is cut into triangles instead, for consumers
+ * that fan polygons and so misread concave ones.
  **/
-GeoDetail geoPaintSurfaceMesh(const GeoDetail& stored);
+GeoDetail geoPaintSurfaceOutput(const GeoDetail& stored,
+                                bool triangulate);
 
 /**
  * @brief Paints, or erases, a stroke of points in plane into layers: painting adds to the plane's
  * layer, or starts one; erasing takes from the plane's layer only, so an erase never reaches
- * another plane. Points are projected onto the plane. False when the layers are left unchanged.
+ * another plane. Points are projected onto the plane. False when the layers are left unchanged,
+ * with error set when that is because the polygon boolean failed.
  **/
 bool geoPaintSurfaceStroke(GeoPaintSurfaceLayers* layers,
                            const GeoPaintSurfacePlane& plane,
                            std::span<const std::array<double, 3>> points,
                            double radius,
                            int resolution,
-                           bool erase);
+                           bool erase,
+                           std::string* error = nullptr);
 
 /**
  * @brief Polygons, holes and total area of the layers.
@@ -141,6 +146,18 @@ struct GeoPaintSurfaceSummary {
 };
 
 GeoPaintSurfaceSummary geoPaintSurfaceSummarize(const GeoPaintSurfaceLayers& layers);
+
+/**
+ * @brief A surface read from its stored form, so an edit that already has it need not decode the
+ * stash again.
+ **/
+struct GeoPaintSurfaceDecoded {
+    std::shared_ptr<const GeoPaintSurfaceLayers> layers;
+    GeoDetailConstPtr stored;
+    GeoPaintSurfaceSummary summary;
+};
+
+typedef std::shared_ptr<const GeoPaintSurfaceDecoded> GeoPaintSurfaceDecodedPtr;
 
 /**
  * @brief What the project holds of a surface: the stored geometry, encoded, and the file read
@@ -155,7 +172,8 @@ struct GeoPaintSurfaceState {
 
 /**
  * @brief One undo step of a GeoPaintSurface edit: puts the stash and the file path back as they
- * were before, or after, it. The history drops a step that changes neither.
+ * were before, or after, it. The history drops a step that changes neither. A decoded surface
+ * given for a side is handed to the node with it, which then shows it without decoding.
  **/
 class GeoPaintSurfaceEditCommand
     : public UndoCommand {
@@ -163,18 +181,23 @@ public:
     GeoPaintSurfaceEditCommand(const NodePtr& node,
                                const GeoPaintSurfaceState& before,
                                const GeoPaintSurfaceState& after,
-                               const std::string& text);
+                               const std::string& text,
+                               const GeoPaintSurfaceDecodedPtr& beforeDecoded = GeoPaintSurfaceDecodedPtr(),
+                               const GeoPaintSurfaceDecodedPtr& afterDecoded = GeoPaintSurfaceDecodedPtr());
 
     virtual void undo() OVERRIDE FINAL;
     virtual void redo() OVERRIDE FINAL;
     virtual bool isObsolete() const OVERRIDE FINAL;
 
 private:
-    void apply(const GeoPaintSurfaceState& state);
+    void apply(const GeoPaintSurfaceState& state,
+               const GeoPaintSurfaceDecodedPtr& decoded);
 
     NodeWPtr _node;
     GeoPaintSurfaceState _before;
     GeoPaintSurfaceState _after;
+    GeoPaintSurfaceDecodedPtr _beforeDecoded;
+    GeoPaintSurfaceDecodedPtr _afterDecoded;
 };
 
 /**
@@ -223,7 +246,15 @@ public:
                      std::string* error = nullptr);
 
     GeoPaintSurfaceState getEditState() const;
-    void setEditState(const GeoPaintSurfaceState& state);
+    // Sets the state; decoded, when given, must be what state's stash decodes to.
+    void setEditState(const GeoPaintSurfaceState& state,
+                      const GeoPaintSurfaceDecodedPtr& decoded = GeoPaintSurfaceDecodedPtr());
+
+    /**
+     * @brief The summary of the surface the node last read or was handed, without reading the
+     * knobs or decoding anything, so it is cheap enough for every repaint. False before any.
+     **/
+    bool lastSummary(GeoPaintSurfaceSummary* summary) const;
 
     // The plane strokes go to now. False with error set when Projection Direction has no length.
     bool strokePlane(GeoPaintSurfacePlane* plane,
@@ -253,9 +284,9 @@ public:
 private:
     struct Shown {
         std::string key;
-        std::shared_ptr<const GeoPaintSurfaceLayers> layers;
-        GeoDetailConstPtr stored;
-        GeoDetailConstPtr mesh;
+        GeoPaintSurfaceDecodedPtr decoded;
+        GeoDetailConstPtr output;
+        bool outputTriangulated = false;
     };
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -272,18 +303,22 @@ private:
     bool shownSurface(const GeoPaintSurfaceState& state,
                       Shown* shown,
                       std::string* error) const;
+    static std::string stashKey(const std::string& stash);
     bool fileKey(const std::string& path,
                  std::string* expanded,
                  std::string* key,
                  std::string* error) const;
     static bool decodeSurface(const GeoDetail& stored,
                               const std::string& source,
-                              Shown* shown,
+                              GeoPaintSurfaceDecodedPtr* decoded,
                               std::string* error);
     std::string expandPath(const std::string& path) const;
     std::string defaultFilePath(std::string* error) const;
     void pushEdit(const GeoPaintSurfaceState& after,
-                  const std::string& text);
+                  const std::string& text,
+                  const GeoPaintSurfaceDecodedPtr& beforeDecoded = GeoPaintSurfaceDecodedPtr(),
+                  const GeoPaintSurfaceDecodedPtr& afterDecoded = GeoPaintSurfaceDecodedPtr());
+    std::string unusedFilePath(const std::string& path) const;
 
     KnobButtonWPtr _resetAllChanges;
     KnobDoubleWPtr _radius;
@@ -297,6 +332,7 @@ private:
     KnobButtonWPtr _moveStashToNewFile;
     KnobButtonWPtr _loadStashFromFile;
     KnobStringWPtr _stash;
+    KnobBoolWPtr _triangulate;
 
     mutable std::mutex _lock;
     mutable Shown _shown;

@@ -9,6 +9,8 @@ node's current surface.
 
 Checks:
   - hovering draws the brush where the cursor meets the plane, and the key hint line shows;
+  - part-way through a paint drag and an erase drag, with the button held, the preview is drawn
+    (natronGeoPaintSurfacePreview > 0) and the surface is not yet changed;
   - a left drag paints one polygon whose area matches a capsule of the stroke's length;
   - a second, crossing drag merges into one polygon with less area than the two apart;
   - Ctrl+Z pressed while the pen is down undoes nothing;
@@ -17,7 +19,8 @@ Checks:
   - Undo twice in the Edit menu brings back the crossing strokes, then the first stroke alone;
   - the wheel scales the brush by 1.1, Shift+wheel by 1.02, a Ctrl+Shift drag by exp(dx / 100),
     and each of those is one undo step;
-  - captioned screenshots of the painted, erased and undone surfaces.
+  - captioned screenshots of the paint and erase previews and of the painted, erased and undone
+    surfaces.
 
 Mouse events are sent to the SceneViewport (synthesized window-system events do not reach
 Natron's widgets under Xvfb). Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and
@@ -169,6 +172,9 @@ try:
     def polygons():
         return int(prop("natronGeoPaintSurfacePolygons", -1))
 
+    def preview():
+        return int(prop("natronGeoPaintSurfacePreview", 0) or 0)
+
     def area():
         return float(prop("natronGeoPaintSurfaceArea", -1.))
 
@@ -263,7 +269,17 @@ try:
         check(polygons() == 0, "the surface starts empty (%d polygons)" % polygons())
 
         section("paint")
-        drag(centre - QPoint(ARM_PIXELS, 0), centre + QPoint(ARM_PIXELS, 0))
+        press(centre - QPoint(ARM_PIXELS, 0))
+        moves(centre - QPoint(ARM_PIXELS, 0), centre + QPoint(ARM_PIXELS, 0))
+        refresh()
+        check(preview() > 0, "a drag in progress draws its preview (%d pieces)" % preview())
+        check(polygons() == 0, "the surface is unchanged until the button is released (%d)" % polygons())
+        yield settle()
+        refresh()
+        captioned_shot("m1116-paint-preview", "A stroke being painted: its preview in Paint Color, before release")
+        release(centre + QPoint(ARM_PIXELS, 0))
+        refresh()
+        check(preview() == 0, "the preview goes once the stroke lands (%d pieces)" % preview())
         ok = yield ("until", lambda: surface_is(1), POLL_TIMEOUT_S)
         check(ok, "a left drag paints one polygon (%d)" % polygons())
         first = area()
@@ -298,7 +314,16 @@ try:
 
         section("erase")
         cut = centre + QPoint(ARM_PIXELS // 2, 0)
-        drag(cut - QPoint(0, 3 * int(BRUSH_PIXELS)), cut + QPoint(0, 3 * int(BRUSH_PIXELS)), Qt.ControlModifier)
+        cut_start = cut - QPoint(0, 3 * int(BRUSH_PIXELS))
+        cut_end = cut + QPoint(0, 3 * int(BRUSH_PIXELS))
+        press(cut_start, Qt.ControlModifier)
+        moves(cut_start, cut_end, Qt.ControlModifier)
+        refresh()
+        check(preview() > 0, "an erase in progress draws its preview (%d pieces)" % preview())
+        yield settle()
+        refresh()
+        captioned_shot("m1116-erase-preview", "An erase stroke being drawn: its preview in Erase Color, before release")
+        release(cut_end, Qt.ControlModifier)
         ok = yield ("until", lambda: surface_is(2, lambda a: a < crossed), POLL_TIMEOUT_S)
         erased = area()
         check(ok, "a Ctrl drag across one arm cuts it off (%d polygons, area %g of %g)" % (polygons(), erased, crossed))

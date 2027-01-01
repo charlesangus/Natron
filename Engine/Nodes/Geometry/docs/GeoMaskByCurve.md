@@ -7,7 +7,7 @@ GeoMaskByCurve writes a point mask from 0 to 1 from curves: 1 inside closed curv
 ## Inputs
 
 - **Geometry**: the points that receive the mask.
-- **Curves**: polylines, polygons and Bezier curves. Polygons, and polylines whose two ends meet, are closed curves; the rest are open. Bezier curves are first cut into short straight segments, a thousandth of the size of the curves each.
+- **Curves**: polylines, polygons and Bezier curves. Polygons, and polylines whose two ends meet, are closed curves; the rest are open. An edge two closed curves run along in opposite directions, as neighbouring polygons of a mesh share or a polygon's cut into its hole has, is no edge of the mask: the falloff follows only the outline of the area, so a triangulated area or one with bridged holes, such as the output of [GeoPaintSurface](GeoPaintSurface.md), masks the same as its outline would. Bezier curves are first cut into short straight segments, a thousandth of the size of the curves each.
 
 When nothing is connected to Curves, or it holds no curves, the mask attribute is created if it is missing but otherwise unchanged, and the node shows a warning.
 

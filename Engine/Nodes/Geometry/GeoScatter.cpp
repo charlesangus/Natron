@@ -120,6 +120,65 @@ length(const Vec3& a)
     return std::sqrt(dot(a, a));
 }
 
+// The summed push each point gets from the points closer than the sum of their radii. Cells are
+// twice the largest radius wide, so only the 27 cells around a point can hold a neighbour.
+std::vector<Vec3>
+relaxPushes(const std::vector<Vec3>& positions,
+            const std::vector<double>& radii,
+            double maxRadius,
+            const std::function<bool(std::size_t, std::size_t)>& pairAllowed)
+{
+    const double inverseCell = 1. / (2. * maxRadius);
+    auto cellOf = [inverseCell](const Vec3& p) {
+        return std::array<std::int64_t, 3> { (std::int64_t)std::floor(p[0] * inverseCell),
+                                             (std::int64_t)std::floor(p[1] * inverseCell),
+                                             (std::int64_t)std::floor(p[2] * inverseCell) };
+    };
+    auto key = [](std::int64_t x,
+                  std::int64_t y,
+                  std::int64_t z) {
+        return (std::uint64_t)(x * 73856093) ^ (std::uint64_t)(y * 19349663) ^ (std::uint64_t)(z * 83492791);
+    };
+    std::unordered_map<std::uint64_t, std::vector<std::size_t>> grid;
+    grid.reserve(positions.size());
+    for (std::size_t m = 0; m < positions.size(); ++m) {
+        const std::array<std::int64_t, 3> c = cellOf(positions[m]);
+        grid[key(c[0], c[1], c[2])].push_back(m);
+    }
+    std::vector<Vec3> pushes(positions.size(), Vec3 { 0., 0., 0. });
+    for (std::size_t m = 0; m < positions.size(); ++m) {
+        Vec3& move = pushes[m];
+        const std::array<std::int64_t, 3> c = cellOf(positions[m]);
+        for (std::int64_t dx = -1; dx <= 1; ++dx) {
+            for (std::int64_t dy = -1; dy <= 1; ++dy) {
+                for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                    const auto found = grid.find(key(c[0] + dx, c[1] + dy, c[2] + dz));
+                    if (found == grid.end()) {
+                        continue;
+                    }
+                    for (std::size_t o : found->second) {
+                        if ((o == m) || (pairAllowed && !pairAllowed(m, o))) {
+                            continue;
+                        }
+                        const Vec3 d = sub(positions[m], positions[o]);
+                        const double distance = length(d);
+                        const double reach = radii[m] + radii[o];
+                        if ((distance <= 0.) || (distance >= reach)) {
+                            continue;
+                        }
+                        const double push = 0.5 * (reach - distance) / distance;
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            move[k] += push * d[k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return pushes;
+}
+
 double
 cross2(const Vec2& a,
        const Vec2& b)
@@ -1159,10 +1218,16 @@ Scatter::prepare(std::string* error)
             volume.point = _input.vertexPoint(range.start);
             if (_params.useAreaFor2DVolumes) {
                 const openvdb::Coord dim = grid->evalActiveVoxelDim();
-                for (int a = 0; (a < 3) && (volume.flatAxis < 0); ++a) {
+                int thin = 0;
+                int thinAxis = -1;
+                for (int a = 0; a < 3; ++a) {
                     if (dim[a] == 1) {
-                        volume.flatAxis = a;
+                        ++thin;
+                        thinAxis = a;
                     }
+                }
+                if (thin == 1) {
+                    volume.flatAxis = thinAxis;
                 }
             }
             if (grid->transform().isLinear()) {
@@ -1552,7 +1617,7 @@ Scatter::generateSurface(std::vector<Sample>& samples,
     }
     order(samples);
     if (_skippedVolumes > 0) {
-        addWarning(warning, std::to_string(_skippedVolumes) + " selected volume(s) hold neither float nor double values and got no points.");
+        addWarning(warning, std::to_string(_skippedVolumes) + " selected volume(s) have no float or double grid and got no points.");
     }
 
     return true;
@@ -1601,63 +1666,31 @@ Scatter::relaxSurface(std::vector<Sample>& samples,
         return neighbours.emplace(triangle, std::vector<std::size_t>(unique.begin(), unique.end())).first->second;
     };
 
-    const double inverseCell = 1. / (2. * maxRadius);
-    auto cellOf = [inverseCell](const Vec3& p) {
-        return std::array<std::int64_t, 3> { (std::int64_t)std::floor(p[0] * inverseCell),
-                                             (std::int64_t)std::floor(p[1] * inverseCell),
-                                             (std::int64_t)std::floor(p[2] * inverseCell) };
-    };
-    auto key = [](std::int64_t x,
-                  std::int64_t y,
-                  std::int64_t z) {
-        return (std::uint64_t)(x * 73856093) ^ (std::uint64_t)(y * 19349663) ^ (std::uint64_t)(z * 83492791);
-    };
     std::vector<Vec3> positions(moving.size());
+    std::vector<double> radii(moving.size());
+    for (std::size_t m = 0; m < moving.size(); ++m) {
+        radii[m] = samples[moving[m]].radius;
+    }
+    std::function<bool(std::size_t, std::size_t)> pairAllowed;
+    if (samePrimOnly) {
+        pairAllowed = [&](std::size_t a,
+                          std::size_t b) {
+            return _trianglePrim[samples[moving[a]].element] == _trianglePrim[samples[moving[b]].element];
+        };
+    }
     std::vector<Vec3> moves(moving.size());
     for (int it = 0; it < _params.relaxIterations; ++it) {
         if (aborted()) {
             return;
         }
-        std::unordered_map<std::uint64_t, std::vector<std::size_t>> grid;
-        grid.reserve(moving.size());
         for (std::size_t m = 0; m < moving.size(); ++m) {
             const Sample& s = samples[moving[m]];
             positions[m] = GeoSurfaceSampler::position(_triangles[s.element], s.w);
-            const std::array<std::int64_t, 3> c = cellOf(positions[m]);
-            grid[key(c[0], c[1], c[2])].push_back(m);
         }
+        const std::vector<Vec3> pushes = relaxPushes(positions, radii, maxRadius, pairAllowed);
         for (std::size_t m = 0; m < moving.size(); ++m) {
             const Sample& s = samples[moving[m]];
-            Vec3 move = { 0., 0., 0. };
-            const std::array<std::int64_t, 3> c = cellOf(positions[m]);
-            for (std::int64_t dx = -1; dx <= 1; ++dx) {
-                for (std::int64_t dy = -1; dy <= 1; ++dy) {
-                    for (std::int64_t dz = -1; dz <= 1; ++dz) {
-                        const auto found = grid.find(key(c[0] + dx, c[1] + dy, c[2] + dz));
-                        if (found == grid.end()) {
-                            continue;
-                        }
-                        for (std::size_t o : found->second) {
-                            if (o == m) {
-                                continue;
-                            }
-                            if (samePrimOnly && (_trianglePrim[samples[moving[o]].element] != _trianglePrim[s.element])) {
-                                continue;
-                            }
-                            const Vec3 d = sub(positions[m], positions[o]);
-                            const double distance = length(d);
-                            const double reach = s.radius + samples[moving[o]].radius;
-                            if ((distance <= 0.) || (distance >= reach)) {
-                                continue;
-                            }
-                            const double push = 0.5 * (reach - distance) / distance;
-                            for (std::size_t k = 0; k < 3; ++k) {
-                                move[k] += push * d[k];
-                            }
-                        }
-                    }
-                }
-            }
+            const Vec3& move = pushes[m];
             const Vec3 n = triangleNormal(_triangles[s.element], s.w);
             const double along = dot(move, n);
             for (std::size_t k = 0; k < 3; ++k) {
@@ -1893,11 +1926,6 @@ Scatter::relaxVolumes(std::vector<Sample>& samples) const
             inVolume[samples[i].element].push_back(i);
         }
     }
-    auto key = [](std::int64_t x,
-                  std::int64_t y,
-                  std::int64_t z) {
-        return (std::uint64_t)(x * 73856093) ^ (std::uint64_t)(y * 19349663) ^ (std::uint64_t)(z * 83492791);
-    };
     for (std::size_t v = 0; v < _volumes.size(); ++v) {
         const std::vector<std::size_t>& members = inVolume[v];
         if (members.size() < 2) {
@@ -1908,56 +1936,20 @@ Scatter::relaxVolumes(std::vector<Sample>& samples) const
         for (std::size_t i : members) {
             maxRadius = std::max(maxRadius, samples[i].radius);
         }
-        const double inverseCell = 1. / (2. * maxRadius);
-        auto cellOf = [inverseCell](const Vec3& p) {
-            return std::array<std::int64_t, 3> { (std::int64_t)std::floor(p[0] * inverseCell),
-                                                 (std::int64_t)std::floor(p[1] * inverseCell),
-                                                 (std::int64_t)std::floor(p[2] * inverseCell) };
-        };
         std::vector<Vec3> positions(members.size());
+        std::vector<double> radii(members.size());
+        for (std::size_t m = 0; m < members.size(); ++m) {
+            radii[m] = samples[members[m]].radius;
+        }
         std::vector<Vec3> moves(members.size());
         for (int it = 0; it < _params.relaxIterations; ++it) {
             if (aborted()) {
                 return;
             }
-            std::unordered_map<std::uint64_t, std::vector<std::size_t>> grid;
-            grid.reserve(members.size());
             for (std::size_t m = 0; m < members.size(); ++m) {
                 positions[m] = volumePosition(volume, samples[members[m]].w);
-                const std::array<std::int64_t, 3> c = cellOf(positions[m]);
-                grid[key(c[0], c[1], c[2])].push_back(m);
             }
-            for (std::size_t m = 0; m < members.size(); ++m) {
-                const double radius = samples[members[m]].radius;
-                Vec3 move = { 0., 0., 0. };
-                const std::array<std::int64_t, 3> c = cellOf(positions[m]);
-                for (std::int64_t dx = -1; dx <= 1; ++dx) {
-                    for (std::int64_t dy = -1; dy <= 1; ++dy) {
-                        for (std::int64_t dz = -1; dz <= 1; ++dz) {
-                            const auto found = grid.find(key(c[0] + dx, c[1] + dy, c[2] + dz));
-                            if (found == grid.end()) {
-                                continue;
-                            }
-                            for (std::size_t o : found->second) {
-                                if (o == m) {
-                                    continue;
-                                }
-                                const Vec3 d = sub(positions[m], positions[o]);
-                                const double distance = length(d);
-                                const double reach = radius + samples[members[o]].radius;
-                                if ((distance <= 0.) || (distance >= reach)) {
-                                    continue;
-                                }
-                                const double push = 0.5 * (reach - distance) / distance;
-                                for (std::size_t k = 0; k < 3; ++k) {
-                                    move[k] += push * d[k];
-                                }
-                            }
-                        }
-                    }
-                }
-                moves[m] = move;
-            }
+            moves = relaxPushes(positions, radii, maxRadius, nullptr);
             for (std::size_t m = 0; m < members.size(); ++m) {
                 Sample& s = samples[members[m]];
                 const openvdb::Vec3d target(positions[m][0] + kDamping * moves[m][0], positions[m][1] + kDamping * moves[m][1],
@@ -1967,7 +1959,7 @@ Scatter::relaxVolumes(std::vector<Sample>& samples) const
                 if (volume.flatAxis >= 0) {
                     w[(std::size_t)volume.flatAxis] = s.w[(std::size_t)volume.flatAxis];
                 }
-                // A move that would leave the active voxels or the positive field is dropped.
+                // Dropped rather than clamped so a point never lands on a zero-density voxel.
                 if (volume.reader->isActive(openvdb::Coord::round(openvdb::Vec3d(w[0], w[1], w[2]))) && (volumeValue(volume, w) > 0.)) {
                     s.w = w;
                 }
@@ -2803,7 +2795,8 @@ GeoScatter::initializeKnobs()
     _scatterOnVoxelsIndependently = addBool(generation, tr("Scatter On Voxels Independently"), kGeoScatterParamScatterOnVoxelsIndependently,
                                             tr("By Density, each voxel of a volume makes its own points, so changing the density in one place leaves "
                                                "the points elsewhere in the volume where they were, though point numbers change and relaxing still "
-                                               "pushes nearby points. It cannot make an exact count, so Force Total Count is off with it."),
+                                               "pushes nearby points. It cannot make an exact count, so with it on Force Total Count is off for every "
+                                               "primitive, not only volumes."),
                                             false, true);
     _forceTotalCount = addBool(generation, tr("Force Total Count"), kGeoScatterParamForceTotalCount,
                                tr("Scatter exactly Total Count points, spread by the density, instead of Density Scale per unit."), true, false);

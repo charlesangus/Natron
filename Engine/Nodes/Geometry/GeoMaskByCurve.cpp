@@ -175,6 +175,51 @@ segmentsOf(const std::vector<std::vector<Point2>>& lines)
 
     return out;
 }
+
+// The segments less each pair that runs between the same two points in opposite directions, as
+// the shared edges of polygons laid side by side, or the two sides of a cut into a hole, do.
+// Such a pair changes no even-odd test but is no edge of the area the curves enclose.
+std::vector<GeoMaskCurveIndex::Segment>
+withoutCancellingPairs(const std::vector<GeoMaskCurveIndex::Segment>& segments)
+{
+    typedef GeoMaskCurveIndex::Segment Segment;
+    const auto forward = [](const Segment& s) { return s[0] < s[1]; };
+    const auto key = [&forward](const Segment& s) { return forward(s) ? s : Segment { s[1], s[0] }; };
+    std::vector<std::size_t> order(segments.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return key(segments[a]) < key(segments[b]); });
+    std::vector<bool> dropped(segments.size(), false);
+    for (std::size_t begin = 0; begin < order.size();) {
+        std::size_t end = begin + 1;
+        while ((end < order.size()) && (key(segments[order[end]]) == key(segments[order[begin]]))) {
+            ++end;
+        }
+        std::vector<std::size_t> ahead;
+        std::vector<std::size_t> back;
+        for (std::size_t k = begin; k < end; ++k) {
+            const Segment& s = segments[order[k]];
+            if (s[0] != s[1]) {
+                (forward(s) ? ahead : back).push_back(order[k]);
+            }
+        }
+        for (std::size_t k = 0; k < std::min(ahead.size(), back.size()); ++k) {
+            dropped[ahead[k]] = true;
+            dropped[back[k]] = true;
+        }
+        begin = end;
+    }
+    std::vector<Segment> kept;
+    kept.reserve(segments.size());
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        if (!dropped[i]) {
+            kept.push_back(segments[i]);
+        }
+    }
+
+    return kept;
+}
 } // anonymous namespace
 
 GeoMaskCurveSet::Point2
@@ -526,7 +571,7 @@ GeoMaskCurveIndex::GeoMaskCurveIndex(const GeoMaskCurveSet& set)
     _plane.v = set.v;
     std::vector<Segment> closed = segmentsOf(set.closed);
     _bands.build(closed);
-    _closed.build(std::move(closed));
+    _closed.build(withoutCancellingPairs(closed));
     _open.build(segmentsOf(set.open));
 }
 

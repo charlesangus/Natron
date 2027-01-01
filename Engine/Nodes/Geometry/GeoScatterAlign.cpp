@@ -764,7 +764,7 @@ orientPoint(const GeoScatterAlignParams& p,
     return normalizedQuat(multiply(axisAngle(up, angle * kPi / 180.), base));
 }
 
-// The attributes the orientation reads, with whether each is switched on.
+// The attributes the switched-on orientation settings read.
 std::vector<std::string>
 orientationAttributes(const GeoScatterAlignParams& p)
 {
@@ -1282,6 +1282,7 @@ scatterOnSurface(const GeoDetail* surfaceDetail,
     points.reserve((std::size_t)raw.pointCount());
     const GeoIndexMap& map = raw.pointMap();
     double value = 0.;
+    std::size_t offSurface = 0;
     for (GeoIndex i = 0; i < map.size(); ++i) {
         const GeoOffset o = map.offsetFromIndex(i);
         Candidate c;
@@ -1293,6 +1294,7 @@ scatterOnSurface(const GeoDetail* surfaceDetail,
         }
         const double tolerance = 1e-6 * (1. + std::max({ std::abs(c.p[0]), std::abs(c.p[1]), std::abs(c.p[2]) }));
         if (!surface.locate(c.p, tolerance, &c.location)) {
+            ++offSurface;
             continue;
         }
         std::array<double, 1> local { 1. };
@@ -1336,6 +1338,12 @@ scatterOnSurface(const GeoDetail* surfaceDetail,
         setError(error, kAbortedMessage);
 
         return false;
+    }
+    if (warning && (offSurface > 0)) {
+        if (!warning->empty()) {
+            *warning += "\n";
+        }
+        *warning += "GeoScatterAlign: " + std::to_string(offSurface) + " scattered points on curves or volumes were dropped; only polygons are scattered on.";
     }
 
     if (p.addScatterNoise && (p.elementSize > 0.)) {
@@ -1480,7 +1488,7 @@ addToExisting(const GeoDetail* surfaceInput,
             radius = sizeRadius(p, id);
             break;
         case eGeoScatterAlignCountBySpacing:
-            radius = 0.5 * spacingAt(p, scalarOr(read, p.spacingAttribute, 1.));
+            radius = 0.5 * spacingAt(p, scalarOr(read, p.spacingAttribute, 1.)) * scalarOr(read, "pscale", 1.);
             break;
         case eGeoScatterAlignCountByDensity: {
             const double density = p.densityScale * (p.useDensityAttribute ? scalarOr(read, p.densityAttribute, 1.) : 1.);
@@ -1691,14 +1699,14 @@ GeoScatterAlign::initializeKnobs()
                                                 "blendtarget");
     _amount = geoOpsAddDoubleKnob(this, orientation, tr("Amount"), kGeoScatterAlignParamAmount,
                                   tr("How far the normal is blended: 0 keeps it, 1 replaces it with the target."), 1, 0.5, 0., 1.);
-    _scaleBlendByAttribute = geoOpsAddBoolKnob(this, orientation, tr("Scale Blend by Attribute"), kGeoScatterAlignParamScaleBlendByAttribute,
+    _scaleBlendByAttribute = geoOpsAddBoolKnob(this, orientation, tr("Scale Blend By Attribute"), kGeoScatterAlignParamScaleBlendByAttribute,
                                                tr("Multiply Amount by Blend Attribute."), false);
     _blendAttribute = geoOpsAddStringKnob(this, orientation, tr("Blend Attribute"), kGeoScatterAlignParamBlendAttribute,
                                           tr("The numeric attribute that scales Amount."), "blend");
     _maxRandomConeAngle = geoOpsAddDoubleKnob(this, orientation, tr("Max Random Cone Angle"), kGeoScatterAlignParamMaxRandomConeAngle,
                                               tr("Tilts each normal by a random amount, up to this many degrees, spread evenly over the cone."),
                                               1, 0., 0., 90.);
-    _scaleConeByAttribute = geoOpsAddBoolKnob(this, orientation, tr("Scale Cone by Attribute"), kGeoScatterAlignParamScaleConeByAttribute,
+    _scaleConeByAttribute = geoOpsAddBoolKnob(this, orientation, tr("Scale Cone By Attribute"), kGeoScatterAlignParamScaleConeByAttribute,
                                               tr("Multiply Max Random Cone Angle by Cone Angle Attribute."), false);
     _coneAngleAttribute = geoOpsAddStringKnob(this, orientation, tr("Cone Angle Attribute"), kGeoScatterAlignParamConeAngleAttribute,
                                               tr("The numeric attribute that scales the cone angle."), "coneangle");
@@ -1708,12 +1716,12 @@ GeoScatterAlign::initializeKnobs()
                                     tr("The largest random rotation around the normal, in degrees."), 1, 360., 0., 360.);
     _roundRotationAroundNormal = geoOpsAddBoolKnob(this, orientation, tr("Round Rotation Around Normal"),
                                                    kGeoScatterAlignParamRoundRotationAroundNormal,
-                                                   tr("Round each random rotation to a multiple of Round to Multiple Of."), false);
-    _roundToMultipleOf = geoOpsAddDoubleKnob(this, orientation, tr("Round to Multiple Of"), kGeoScatterAlignParamRoundToMultipleOf,
+                                                   tr("Round each random rotation to a multiple of Round To Multiple Of."), false);
+    _roundToMultipleOf = geoOpsAddDoubleKnob(this, orientation, tr("Round To Multiple Of"), kGeoScatterAlignParamRoundToMultipleOf,
                                              tr("The step, in degrees, rotations round to."), 1, 90., 0., 180.);
     _offsetAngle = geoOpsAddDoubleKnob(this, orientation, tr("Offset Angle"), kGeoScatterAlignParamOffsetAngle,
                                        tr("Degrees added to every rotation around the normal, after rounding."), 1, 0., -180., 180.);
-    _scaleOffsetAngleByAttribute = geoOpsAddBoolKnob(this, orientation, tr("Scale Offset Angle by Attribute"),
+    _scaleOffsetAngleByAttribute = geoOpsAddBoolKnob(this, orientation, tr("Scale Offset Angle By Attribute"),
                                                      kGeoScatterAlignParamScaleOffsetAngleByAttribute,
                                                      tr("Multiply Offset Angle by Offset Angle Attribute."), false);
     _offsetAngleAttribute = geoOpsAddStringKnob(this, orientation, tr("Offset Angle Attribute"), kGeoScatterAlignParamOffsetAngleAttribute,
@@ -1761,7 +1769,7 @@ GeoScatterAlign::initializeKnobs()
     _useEmergencyLimit = geoOpsAddBoolKnob(this, generation, tr("Use Emergency Limit"), kGeoScatterAlignParamUseEmergencyLimit,
                                            tr("Never make more than Emergency Limit points."), true);
     _emergencyLimit = geoOpsAddIntKnob(this, generation, tr("Emergency Limit"), kGeoScatterAlignParamEmergencyLimit,
-                                       tr("The most points scattered. Reaching it shows a warning."), 1000000, 0, intMax, 10000000);
+                                       tr("The most candidate points scattered before thinning by size or spacing. Reaching it shows a warning."), 1000000, 0, intMax, 10000000);
 
     KnobPagePtr attributes = createKnob<KnobPage>(tr("Attributes").toStdString());
     _usePrimNumAttribute = geoOpsAddBoolKnob(this, attributes, tr("Use Prim Num Attribute"), kGeoScatterAlignParamUsePrimNumAttribute,

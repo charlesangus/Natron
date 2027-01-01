@@ -31,11 +31,11 @@ An attribute a parameter names that the surface (or, adding to existing points, 
 
 Each point's orientation turns **Normal Direction** (the object's Y by default) onto the surface normal: the surface's `N` when it has one, interpolated over the polygon, else the polygon's own normal.
 
-**Blend Normals** first bends the normal toward **Blend Normals With** (an axis, **Custom Target**, or the vector **Blend Target Attribute**) by **Amount**, scaled by **Blend Attribute** with **Scale Blend by Attribute**. **Max Random Cone Angle** then tilts it a random amount up to that many degrees, spread evenly over the cone, scaled by **Cone Angle Attribute** with **Scale Cone by Attribute**.
+**Blend Normals** first bends the normal toward **Blend Normals With** (an axis, **Custom Target**, or the vector **Blend Target Attribute**) by **Amount**, scaled by **Blend Attribute** with **Scale Blend By Attribute**. **Max Random Cone Angle** then tilts it a random amount up to that many degrees, spread evenly over the cone, scaled by **Cone Angle Attribute** with **Scale Cone By Attribute**.
 
 **Target Forward Vector** turns **Forward Direction** (the object's Z by default) toward an axis, **Custom Forward Vector**, or the vector **Target Forward Attribute**, as far as the normal allows. With No Target the object takes the shortest turn onto the normal.
 
-The object then spins around the normal by a random angle between **Min Angle** and **Max Angle** degrees. **Remap Using Distribution Ramp** shapes how those angles spread with **Rotation Distribution Ramp**: an even random draw across, the fraction of the way from Min Angle to Max Angle up. **Round Rotation Around Normal** rounds the angle to a multiple of **Round to Multiple Of**, and **Offset Angle** is added last, scaled by **Offset Angle Attribute** with **Scale Offset Angle by Attribute**.
+The object then spins around the normal by a random angle between **Min Angle** and **Max Angle** degrees. **Remap Using Distribution Ramp** shapes how those angles spread with **Rotation Distribution Ramp**: an even random draw across, the fraction of the way from Min Angle to Max Angle up. **Round Rotation Around Normal** rounds the angle to a multiple of **Round To Multiple Of**, and **Offset Angle** is added last, scaled by **Offset Angle Attribute** with **Scale Offset Angle By Attribute**.
 
 ## Point Generation
 
@@ -45,7 +45,7 @@ The object then spins around the normal by a random angle between **Min Angle** 
 
 **Avoid Constraint Points** makes the points of **Constraint Point Group** on Constraint Points push points out of a radius of their `pscale` times **Radius Scale** while relaxing, or draw them in when the pscale is negative. Remove Overlapping also deletes points still inside a pushing constraint point's radius.
 
-**Use Emergency Limit** stops at **Emergency Limit** points and shows a warning.
+**Use Emergency Limit** stops at **Emergency Limit** candidate points, counted before thinning by size or spacing, and shows a warning.
 
 ## Attributes
 

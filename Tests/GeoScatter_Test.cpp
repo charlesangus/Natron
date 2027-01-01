@@ -1069,6 +1069,54 @@ insideBlock(const Vec3& p,
 
     return true;
 }
+
+constexpr int kSphereSize = 21;
+constexpr double kSphereRadius = 8.;
+
+float
+sphereField(int i,
+            int j,
+            int k)
+{
+    const double c = 0.5 * (kSphereSize - 1);
+    const double r = std::sqrt((i - c) * (i - c) + (j - c) * (j - c) + (k - c) * (k - c));
+
+    return (float)std::max(0., 1. - r / kSphereRadius);
+}
+
+GeoDetail
+fogSphere()
+{
+    return volumeDetail(fogBlock(kSphereSize, kSphereSize, kSphereSize, sphereField));
+}
+
+double
+sphereFieldAt(const Vec3& p)
+{
+    double index[3];
+    int base[3];
+    double frac[3];
+    for (int a = 0; a < 3; ++a) {
+        index[a] = p[(std::size_t)a] / kVoxel;
+        base[a] = (int)std::floor(index[a]);
+        frac[a] = index[a] - base[a];
+    }
+    double value = 0.;
+    for (int corner = 0; corner < 8; ++corner) {
+        const int di = corner & 1;
+        const int dj = (corner >> 1) & 1;
+        const int dk = (corner >> 2) & 1;
+        const int i = base[0] + di;
+        const int j = base[1] + dj;
+        const int k = base[2] + dk;
+        if ((i < 0) || (j < 0) || (k < 0) || (i >= kSphereSize) || (j >= kSphereSize) || (k >= kSphereSize)) {
+            continue;
+        }
+        value += sphereField(i, j, k) * (di ? frac[0] : 1. - frac[0]) * (dj ? frac[1] : 1. - frac[1]) * (dk ? frac[2] : 1. - frac[2]);
+    }
+
+    return value;
+}
 } // anonymous namespace
 
 TEST(GeoScatterVolume, CountIsDensityTimesFieldTimesVolume)
@@ -1078,6 +1126,28 @@ TEST(GeoScatterVolume, CountIsDensityTimesFieldTimesVolume)
     EXPECT_NEAR(1000., (double)points.size(), 1.);
     for (const Vec3& p : points) {
         EXPECT_TRUE(insideBlock(p, 10, 10, 10)) << p[0] << " " << p[1] << " " << p[2];
+    }
+}
+
+TEST(GeoScatterVolume, FogSphereCountFollowsTheFalloff)
+{
+    double sum = 0.;
+    for (int i = 0; i < kSphereSize; ++i) {
+        for (int j = 0; j < kSphereSize; ++j) {
+            for (int k = 0; k < kSphereSize; ++k) {
+                sum += sphereField(i, j, k);
+            }
+        }
+    }
+    const double density = 4000.;
+    const double expected = density * sum * kVoxel * kVoxel * kVoxel;
+    const std::vector<Vec3> points = positions(scatter(fogSphere(), byVolumeDensity(density)));
+    EXPECT_NEAR(expected, (double)points.size(), 3. * std::sqrt(expected));
+    const double centre = 0.5 * (kSphereSize - 1) * kVoxel;
+    for (const Vec3& p : points) {
+        const double r = std::sqrt((p[0] - centre) * (p[0] - centre) + (p[1] - centre) * (p[1] - centre) + (p[2] - centre) * (p[2] - centre));
+        EXPECT_LT(r, (kSphereRadius + 1.75) * kVoxel);
+        EXPECT_GT(sphereFieldAt(p), 0.);
     }
 }
 
@@ -1203,6 +1273,18 @@ TEST(GeoScatterVolume, RelaxedPointsStayInTheVolumeAndSpreadOut)
         EXPECT_TRUE(insideBlock(p, 10, 10, 10)) << p[0] << " " << p[1] << " " << p[2];
     }
     EXPECT_GT(smallestSpacing(relaxed), smallestSpacing(loose));
+}
+
+TEST(GeoScatterVolume, RelaxedPointsKeepAPositiveField)
+{
+    GeoScatterParams params = byVolumeDensity(3000.);
+    params.relaxPoints = true;
+    params.relaxIterations = 20;
+    const std::vector<Vec3> points = positions(scatter(fogSphere(), params));
+    EXPECT_GT(points.size(), 100u);
+    for (const Vec3& p : points) {
+        EXPECT_GT(sphereFieldAt(p), 0.) << p[0] << " " << p[1] << " " << p[2];
+    }
 }
 
 TEST(GeoScatterVolume, VoxelsScatteredIndependentlyKeepDistantPoints)

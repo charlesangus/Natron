@@ -231,8 +231,13 @@ struct TessInput {
 };
 
 GeoPlanarRegion
-tessellate(const std::vector<TessInput>& inputs, double windingRule)
+tessellate(const std::vector<TessInput>& inputs,
+           double windingRule,
+           bool* ok)
 {
+    if (ok) {
+        *ok = false;
+    }
     TessRun run;
     libtess_GLUtesselator* tess = libtess_gluNewTess();
     if (!tess) {
@@ -265,6 +270,9 @@ tessellate(const std::vector<TessInput>& inputs, double windingRule)
     libtess_gluDeleteTess(tess);
     if (run.failed) {
         return GeoPlanarRegion();
+    }
+    if (ok) {
+        *ok = true;
     }
 
     return assemble(std::move(run.rings));
@@ -383,6 +391,26 @@ public:
         return m;
     }
 
+    // The vertex of the ring through start closest to p.
+    std::size_t nearest(const GeoPlanarPoint& p, std::size_t start) const
+    {
+        std::size_t best = start;
+        double bestDistance = std::numeric_limits<double>::infinity();
+        std::size_t q = start;
+        do {
+            const double dx = nodes[q].p[0] - p[0];
+            const double dy = nodes[q].p[1] - p[1];
+            const double distance = dx * dx + dy * dy;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = q;
+            }
+            q = nodes[q].next;
+        } while (q != start);
+
+        return best;
+    }
+
     // Joins the hole into the ring at a by a cut from a to b and back, duplicating both ends.
     void split(std::size_t a, std::size_t b)
     {
@@ -484,15 +512,17 @@ geoPlanarStrokePieces(std::span<const GeoPlanarPoint> points,
 GeoPlanarRegion
 geoPlanarStrokeOutline(std::span<const GeoPlanarPoint> points,
                        double radius,
-                       int resolution)
+                       int resolution,
+                       bool* ok)
 {
     const std::vector<GeoPlanarRing> pieces = geoPlanarStrokePieces(points, radius, resolution);
 
-    return geoPlanarFromRings(pieces);
+    return geoPlanarFromRings(pieces, ok);
 }
 
 GeoPlanarRegion
-geoPlanarFromRings(std::span<const GeoPlanarRing> rings)
+geoPlanarFromRings(std::span<const GeoPlanarRing> rings,
+                   bool* ok)
 {
     std::vector<TessInput> inputs;
     inputs.reserve(rings.size());
@@ -500,13 +530,17 @@ geoPlanarFromRings(std::span<const GeoPlanarRing> rings)
         inputs.push_back(TessInput { &ring, RingSense::eAsIs });
     }
 
-    return tessellate(inputs, LIBTESS_GLU_TESS_WINDING_NONZERO);
+    return tessellate(inputs, LIBTESS_GLU_TESS_WINDING_NONZERO, ok);
 }
 
 GeoPlanarRegion
 geoPlanarUnion(const GeoPlanarRegion& a,
-               const GeoPlanarRegion& b)
+               const GeoPlanarRegion& b,
+               bool* ok)
 {
+    if (ok) {
+        *ok = true;
+    }
     if (b.empty()) {
         return a;
     }
@@ -517,13 +551,17 @@ geoPlanarUnion(const GeoPlanarRegion& a,
     appendRegion(a, RingSense::eAsIs, &inputs);
     appendRegion(b, RingSense::eAsIs, &inputs);
 
-    return tessellate(inputs, LIBTESS_GLU_TESS_WINDING_POSITIVE);
+    return tessellate(inputs, LIBTESS_GLU_TESS_WINDING_POSITIVE, ok);
 }
 
 GeoPlanarRegion
 geoPlanarSubtract(const GeoPlanarRegion& a,
-                  const GeoPlanarRegion& b)
+                  const GeoPlanarRegion& b,
+                  bool* ok)
 {
+    if (ok) {
+        *ok = true;
+    }
     if (a.empty() || b.empty()) {
         return a;
     }
@@ -531,7 +569,7 @@ geoPlanarSubtract(const GeoPlanarRegion& a,
     appendRegion(a, RingSense::eAsIs, &inputs);
     appendRegion(b, RingSense::eReversed, &inputs);
 
-    return tessellate(inputs, LIBTESS_GLU_TESS_WINDING_POSITIVE);
+    return tessellate(inputs, LIBTESS_GLU_TESS_WINDING_POSITIVE, ok);
 }
 
 double
@@ -626,10 +664,13 @@ geoPlanarBridgeHoles(const GeoPlanarPolygon& polygon)
         return pa[1] < pb[1];
     });
     for (std::size_t hole : leftmost) {
-        const std::size_t bridge = list.findBridge(hole, start);
-        if (bridge != BridgeList::npos) {
-            list.split(bridge, hole);
+        std::size_t bridge = list.findBridge(hole, start);
+        if (bridge == BridgeList::npos) {
+            // A cut to the nearest vertex may cross an edge, but its two sides still cancel under
+            // the nonzero rule the ring is read back with, whereas dropping the hole would fill it.
+            bridge = list.nearest(list.nodes[hole].p, start);
         }
+        list.split(bridge, hole);
     }
 
     GeoPlanarRing ring;

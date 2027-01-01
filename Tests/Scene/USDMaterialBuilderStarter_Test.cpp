@@ -38,6 +38,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -91,16 +92,23 @@ protected:
 
         return ids;
     }
+
+    static std::vector<std::string> sorted(std::vector<std::string> ids)
+    {
+        std::sort(ids.begin(), ids.end());
+
+        return ids;
+    }
 };
 
 } // namespace
 
-TEST_F(USDMaterialBuilderStarterTest, ANewBuilderHoldsOnlyItsOutputNode)
+TEST_F(USDMaterialBuilderStarterTest, ANewBuilderHoldsOnlyItsOutputNodeAndViewer)
 {
     NodePtr builder = createBuilder();
     ASSERT_TRUE(bool(builder));
 
-    EXPECT_EQ(std::vector<std::string>({ PLUGINID_NATRON_SHADEROUTPUT }), pluginIds(builder));
+    EXPECT_EQ(sorted({ PLUGINID_NATRON_SHADEROUTPUT, PLUGINID_NATRON_VIEWER }), pluginIds(builder));
     const NodePtr output = builderOutput(builder);
     ASSERT_TRUE(bool(output));
     for (const std::string& port : shaderEffect(output)->getPorts()) {
@@ -146,7 +154,7 @@ TEST_F(USDMaterialBuilderStarterTest, ALoadedBuilderHoldsWhatWasSavedAndNoSecond
     ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("starter.ntpz")));
     NodePtr loaded = project->getNodeByFullySpecifiedName(builderName);
     ASSERT_TRUE(bool(loaded));
-    EXPECT_EQ(std::vector<std::string>({ PLUGINID_NATRON_SHADEROUTPUT, kPrincipledBsdf }), pluginIds(loaded));
+    EXPECT_EQ(sorted({ PLUGINID_NATRON_SHADEROUTPUT, PLUGINID_NATRON_VIEWER, kPrincipledBsdf }), pluginIds(loaded));
     const NodePtr loadedOutput = builderOutput(loaded);
     ASSERT_TRUE(bool(loadedOutput));
     EXPECT_EQ(project->getNodeByFullySpecifiedName(bsdfName), portInput(loadedOutput, "cycles_surface"));
@@ -161,7 +169,7 @@ TEST_F(USDMaterialBuilderStarterTest, ALoadedBuilderSavedWithoutItsOutputGetsNon
     ASSERT_TRUE(output && bsdf);
     output->destroyNode(true, false);
     output.reset();
-    ASSERT_EQ(std::vector<std::string>({ kPrincipledBsdf }), pluginIds(builder));
+    ASSERT_EQ(sorted({ PLUGINID_NATRON_VIEWER, kPrincipledBsdf }), pluginIds(builder));
     const std::string builderName = builder->getFullyQualifiedName();
 
     ProjectPtr project = getApp()->getProject();
@@ -176,6 +184,6 @@ TEST_F(USDMaterialBuilderStarterTest, ALoadedBuilderSavedWithoutItsOutputGetsNon
     ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("starter.ntpz")));
     NodePtr loaded = project->getNodeByFullySpecifiedName(builderName);
     ASSERT_TRUE(bool(loaded));
-    EXPECT_EQ(std::vector<std::string>({ kPrincipledBsdf }), pluginIds(loaded));
+    EXPECT_EQ(sorted({ PLUGINID_NATRON_VIEWER, kPrincipledBsdf }), pluginIds(loaded));
     EXPECT_FALSE(bool(builderOutput(loaded)));
 }

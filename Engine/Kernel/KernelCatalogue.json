@@ -39,6 +39,19 @@
         { "name": "Time", "type": "float", "description": "The current time in seconds." },
         { "name": "TimeInc", "type": "float", "description": "The time between one frame and the next, in seconds." }
       ]
+    },
+    {
+      "id": "curve",
+      "label": "Curve",
+      "aliases": [],
+      "variables": [
+        { "name": "I", "type": "int", "description": "Index of the sample being processed along its curve." },
+        { "name": "C", "type": "int", "description": "Index in input 0 of the curve being processed." },
+        { "name": "NumSamples", "type": "int", "description": "Number of samples of the curve being processed." },
+        { "name": "NumCurves", "type": "int", "description": "Number of curves in input 0." },
+        { "name": "Frame", "type": "float", "description": "The frame of the sample being processed." },
+        { "name": "Time", "type": "float", "description": "The frame of the sample being processed, in seconds at the curve's frame rate." }
+      ]
     }
   ],
   "types": [
@@ -1132,7 +1145,7 @@
     },
     {
       "name": "ch",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a float. ch and chf are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1151,13 +1164,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "float",
+          "contexts": ["curve"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "float amount = ch(\"amount\");"
     },
     {
       "name": "chf",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a float. chf and ch are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1176,12 +1197,20 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "float",
+          "contexts": ["curve"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ]
     },
     {
       "name": "chi",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as an integer, rounding to the nearest. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1200,13 +1229,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "int",
+          "contexts": ["curve"],
+          "description": "Rounds the first component of the parameter to the nearest integer.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "int count = chi(\"count\");"
     },
     {
       "name": "chv",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a vector. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1225,13 +1262,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["curve"],
+          "description": "Components the parameter does not have read as zero.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "vector offset = chv(\"offset\");"
     },
     {
       "name": "chs",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a text parameter of the node running the kernel. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1248,13 +1293,20 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "string",
+          "contexts": ["curve"],
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "string label = chs(\"label\");"
     },
     {
       "name": "chramp",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Evaluates a ramp parameter of the node running the kernel at a position along the ramp. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1270,6 +1322,15 @@
         {
           "result": "float",
           "contexts": ["volume"],
+          "description": "Returns the ramp's value at the position.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
+            { "name": "position", "type": "float", "description": "Position along the ramp to evaluate." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["curve"],
           "description": "Returns the ramp's value at the position.",
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
@@ -4671,6 +4732,56 @@
         }
       ],
       "example": "vector pos = volumeindextopos(0, \"density\", {ix, iy, iz});"
+    },
+    {
+      "name": "curveSample",
+      "contexts": ["curve"],
+      "category": "Curve",
+      "summary": "Reads a curve of input 0 or 1 at one of its sample indices, through the curve's interpolation and extend modes. Input 0 is the curves as they were before the run.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Returns the curve's value at the sample index, or 0 when the input has no curve of that name.",
+          "params": [
+            { "name": "input", "type": "int", "constant": true, "description": "Input number to read: 0 or 1." },
+            { "name": "curve", "type": "string", "description": "Name of the curve to read." },
+            { "name": "index", "type": "int", "description": "Sample index to read at." }
+          ]
+        }
+      ],
+      "example": "float previous = curveSample(0, curveName(), @I - 1);"
+    },
+    {
+      "name": "curveSampleAt",
+      "contexts": ["curve"],
+      "category": "Curve",
+      "summary": "Reads a curve of input 0 or 1 at a frame, through the curve's interpolation and extend modes. Input 0 is the curves as they were before the run.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Returns the curve's value at the frame, or 0 when the input has no curve of that name.",
+          "params": [
+            { "name": "input", "type": "int", "constant": true, "description": "Input number to read: 0 or 1." },
+            { "name": "curve", "type": "string", "description": "Name of the curve to read." },
+            { "name": "frame", "type": "float", "description": "Frame to read at." }
+          ]
+        }
+      ],
+      "example": "float later = curveSampleAt(1, curveName(), @Frame + 10);"
+    },
+    {
+      "name": "curveName",
+      "contexts": ["curve"],
+      "category": "Curve",
+      "summary": "The name of the curve being processed.",
+      "overloads": [
+        {
+          "result": "string",
+          "description": "Returns the curve's name.",
+          "params": []
+        }
+      ],
+      "example": "string name = curveName();"
     }
   ]
 }

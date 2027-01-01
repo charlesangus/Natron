@@ -25,15 +25,17 @@
 
 #include "TrackerContext.h"
 
+#include <cmath>
 #include <limits>
 #include <set>
 #include <sstream> // stringstream
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QWaitCondition>
-#include <QThread>
 #include <QCoreApplication>
+#include <QThread>
+#include <QTimer>
+#include <QWaitCondition>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -43,8 +45,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
 #include "Engine/TLSHolder.h"
@@ -346,6 +351,9 @@ TrackerContext::appendMarker(const TrackMarkerPtr& marker)
         GraphEditRecorder::onTrackerChanged(getNode());
     }
     Q_EMIT trackInserted(marker, index);
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 }
 
 void
@@ -368,6 +376,9 @@ TrackerContext::insertMarker(const TrackMarkerPtr& marker,
         GraphEditRecorder::onTrackerChanged(getNode());
     }
     Q_EMIT trackInserted(marker, index);
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 }
 
 void
@@ -386,6 +397,9 @@ TrackerContext::removeMarker(const TrackMarkerPtr& marker)
         GraphEditRecorder::onTrackerChanged(getNode());
     }
     Q_EMIT trackRemoved(marker);
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 
     removeItemAsPythonField(marker);
     beginEditSelection(TrackerContext::eTrackSelectionInternal);
@@ -500,6 +514,27 @@ TrackerContext::trackSelectedMarkers(int start,
     }
 
     trackMarkers(markers, start, end, frameStep, viewer);
+}
+
+std::string
+TrackerContext::getTrackingRefusal(const std::list<TrackMarkerPtr>& markers) const
+{
+    const NodePtr node = getNode();
+    const AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+    const CurveNetKnobDrivers* const drivers = app ? app->getCurveNetKnobDrivers() : nullptr;
+    if (!drivers) {
+        return std::string();
+    }
+    for (const TrackMarkerPtr& marker : markers) {
+        const KnobDoublePtr center = marker ? marker->getCenterKnob() : KnobDoublePtr();
+        for (int i = 0; center && (i < center->getDimension()); ++i) {
+            if (const NodePtr driver = drivers->getDriver(*center, i)) {
+                return "Cannot track " + marker->getScriptName_mt_safe() + ": " + driver->getFullyQualifiedName() + " drives its center.";
+            }
+        }
+    }
+
+    return std::string();
 }
 
 bool
@@ -1157,6 +1192,63 @@ TrackerContext::resetTransformCenter()
     centerKnob->setValues(center.x, center.y, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
 }
 
+namespace {
+// The frames over which an override from a set of curves drives a dimension of center, joined
+// over its dimensions. Main thread: that is where an override tells its curve.
+bool
+getDrivenRange(const KnobDouble& center,
+               std::pair<double, double>* range)
+{
+    bool found = false;
+    for (int i = 0; i < center.getDimension(); ++i) {
+        const KnobValueOverridePtr valueOverride = center.getValueOverride(i);
+        CurveNetSampleSetConstPtr set;
+        std::size_t index = 0;
+        if (!valueOverride || !valueOverride->getSampledCurve(&set, &index) || !set || (index >= set->curveCount())) {
+            continue;
+        }
+        const CurveNetSampleSet::SampledCurve& curve = set->curve(index);
+        const double first = curve.startFrame();
+        const double last = std::max(first, curve.endFrame());
+        if (!found) {
+            *range = std::make_pair(first, last);
+            found = true;
+        } else {
+            range->first = std::min(range->first, first);
+            range->second = std::max(range->second, last);
+        }
+    }
+
+    return found;
+}
+}
+
+void
+TrackerContext::onMarkerCenterOverrideChanged()
+{
+    if (_imp->drivenSolveScheduled) {
+        return;
+    }
+    _imp->drivenSolveScheduled = true;
+    QTimer::singleShot(0, this, [this]() { runScheduledDrivenSolve(); });
+}
+
+void
+TrackerContext::runScheduledDrivenSolve()
+{
+    if (_imp->lastSolveRequest.tWatcher || _imp->lastSolveRequest.cpWatcher) {
+        // The running solve's threads read the request a new solve would replace.
+        QTimer::singleShot(20, this, [this]() { runScheduledDrivenSolve(); });
+
+        return;
+    }
+    _imp->drivenSolveScheduled = false;
+    // The solve that ends a tracking run reads the driven centers as they are by then.
+    if (!isCurrentlyTracking()) {
+        solveTransformParamsIfAutomatic();
+    }
+}
+
 void
 TrackerContext::solveTransformParamsIfAutomatic()
 {
@@ -1205,12 +1297,24 @@ TrackerContext::solveTransformParams()
     _imp->setSolverParamsEnabled(false);
 
     std::set<double> keyframes;
+    const std::shared_ptr<TrackerContextPrivate::DrivenCenterRanges> drivenCenters = std::make_shared<TrackerContextPrivate::DrivenCenterRanges>();
     {
         for (std::size_t i = 0; i < markers.size(); ++i) {
             std::set<double> keys;
             markers[i]->getCenterKeyframes(&keys);
             for (std::set<double>::iterator it = keys.begin(); it != keys.end(); ++it) {
                 keyframes.insert(*it);
+            }
+            std::pair<double, double> range;
+            const KnobDoublePtr markerCenter = markers[i]->getCenterKnob();
+            if (markerCenter && getDrivenRange(*markerCenter, &range)) {
+                (*drivenCenters)[markers[i].get()] = range;
+                for (double frame = std::ceil(range.first); frame <= range.second; frame += 1.) {
+                    // A frame with no enabled marker has nothing to solve from.
+                    if (markers[i]->isEnabled(frame)) {
+                        keyframes.insert(frame);
+                    }
+                }
             }
         }
     }
@@ -1262,6 +1366,7 @@ TrackerContext::solveTransformParams()
     _imp->lastSolveRequest.jitterAdd = jitterAdd;
     _imp->lastSolveRequest.allMarkers = markers;
     _imp->lastSolveRequest.keyframes = keyframes;
+    _imp->lastSolveRequest.drivenCenters = drivenCenters;
     _imp->lastSolveRequest.robustModel = robustModel;
     _imp->lastSolveRequest.maxFittingError = maxFittingError;
 

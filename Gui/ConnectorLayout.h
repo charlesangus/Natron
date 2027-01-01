@@ -125,6 +125,15 @@ public:
     virtual ConnectorAnchor outputAnchor(const std::string& outputName, const QGraphicsItem* space) const = 0;
 
     /**
+     * @brief Where a connection that reads the node as a whole leaves it, as a Viewer's does: the
+     * Viewer picks which output it shows by layer, so its pipe must not seem to leave one output.
+     **/
+    virtual ConnectorAnchor nodeAnchor(const QGraphicsItem* space) const
+    {
+        return outputAnchor(std::string(), space);
+    }
+
+    /**
      * @brief Whether the node has an output edge: the stub drawn below an unconnected output, which
      * is picked up to connect it.
      **/

@@ -193,3 +193,4 @@
 - 2026-12-30 — materialx-closures-approximate-and-flag: closures translate even when only approximated, and every approximated input raises an approximation note (user) → DECISIONS/2026-12-30-materialx-closures-approximate-and-flag.md
 - 2026-12-31 — opendrt-route-native-nodes: ODT tools are native nodes used through a Display Encoded Viewer Process and before Write; a baked OCIO config generated from them covers the 3D viewport and other apps (user) → DECISIONS/2026-12-31-opendrt-route-native-nodes.md
 - [Curve link lines: groups and parallel lines](2026-12-31-curve-link-lines-groups-and-parallel.md) — outer-graph line for grouped targets; parallel lines per relation; curveNet() draws a line (user)
+- [2027-01-01 F31 lands after F38 (user)](2027-01-01-f31-lands-after-f38.md)

@@ -51,7 +51,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - approach: find what `quiesce()` waits on and why it sometimes exceeds 125 s under debug load; fix the wait condition or the work, not the bound.
   - verify: 100 repeats with parallel load and no FAILED iteration.
   - size: M
-- [ ] M1191.P1.T6 — Fix the USDTexturePaintPrepare flakes (Test and Race cases)
+- [x] M1191.P1.T6 — Fix the USDTexturePaintPrepare flakes (Test and Race cases)
   - files: `Tests/Scene/USDTexturePaintPrepare_Test.cpp` (~821, ~865), the paint-prepare code
   - approach: `isPaintPrepared()` never turns true within `kWaitMs` on first try. Look for a lost wake-up or a stop/prepare race and fix the code; change the test pump only if the pump is the fault.
   - verify: 100 repeats with no FAILED; `USDTexturePaintPart1/Part2` no longer retry.
@@ -88,10 +88,4 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2027-01-01 — Repeat run 53160356818 (fa925ae9e6): prepare waits held, but the stroke-without-prepare wait (:498) and uploadStarted (:563) time the same host-base build and stayed at 10 s; all 4 copies failed identically at those points (~3x slowdown under the gate, no lock/starvation pattern; consultant, high confidence). 9f300789e1 puts all host-base waits on kHostBaseWaitMs = 30 s with state diagnostics; the stroke after a completed prepare and all cancel bounds keep 10 s. --repeat-parallel stays 4.
 - 2027-01-01 — Repeat gate Rows/EdgePolicyMatrixTest ×50 debug (run 53159819081, d6c3c9c590): 50/50, full suite 2017/2017 first try.
 - 2027-01-01 — 9f300789e1 failed to compile on the remote gate (run 53177178861: `effect` undeclared in DeleteDuringPrepareEndsClean); fixed in 446ed59697, repeat gate rerun as run 53180307688.
-
-
-
-
-
-
-
+- 2027-01-01 — T6 verified on 446ed59697 (debug repeat, run 53180307688): USDTexturePaintPrepareTest passed 100 of 100 with no FAILED, full suite 2017/2017 with no retries. The run is marked failed only because the 100 debug repeats (4 at a time) reached the 'Repeat one ctest case' step's 90-minute limit as they finished; a CI time budget, not a test failure.

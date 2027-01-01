@@ -1,8 +1,10 @@
 """Adding 500 Roto shapes with the settings panel open costs the same per add at the end as at the
 start, and deleting 50 of them through the panel's remove button is quick.
 
-Two passes, each on a fresh Roto node whose settings panel is open: in the first the dope sheet's
-tab is in front, in the second the node graph's tab is, so the dope sheet is hidden. Each pass adds
+A first pass adds 500 Beziers to a Roto node with no settings panel open, only to time each call
+for comparison. Two passes follow, each on a fresh Roto node whose settings panel is open: in the
+first the dope sheet's tab is in front, in the second the node graph's tab is, so the dope sheet is
+hidden. Each reports how much of createBezier's growth the open panel adds. Each pass adds
 500 Beziers keyed at frames 1 and 10, timing each add through the event-loop turn that follows. It
 fails when the last 50 adds average over MAX_SCALING times the first 50, or when the 500th add takes
 over MAX_SCALING times the first. It then selects 50 shapes in the panel's curve list, presses the
@@ -181,7 +183,37 @@ try:
                 what, name, EDGE_WINDOW, 1000.0 * first, EDGE_WINDOW, 1000.0 * last,
                 last / first if first > 0.0 else 0.0))
 
-    def run_pass(what, dope_in_front, previous):
+    def create_bezier_growth(steps):
+        durations = steps.get("createBezier", [])
+        if not durations:
+            return 0.0
+        return mean(durations[-EDGE_WINDOW:]) - mean(durations[:EDGE_WINDOW])
+
+    def run_closed_pass(what):
+        roto = app.createNode("Roto")
+        gt.require(roto is not None, "%s: created Roto" % what, gt.plugin_problem("Roto"))
+        ctx = roto.getRotoContext()
+        gt.require(ctx is not None, "%s: Roto has a roto context" % what)
+        check(not gt.any_panel_open(), "%s: no settings panel is open" % what)
+        gt.section(what + ": add")
+        steps = {}
+        yield from add_shapes(ctx, what, SHAPE_COUNT, EDGE_WINDOW, steps)
+        report_steps(steps, what)
+        roto.destroy()
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        return steps
+
+    def report_panel_share(steps, closed_steps, what):
+        with_panel = create_bezier_growth(steps)
+        without_panel = create_bezier_growth(closed_steps)
+        report("NOTE %s: createBezier's last %d adds average %.2f ms over its first %d with the settings "
+               "panel open and %.2f ms over with no panel open; the settings panel's widgets account "
+               "for %.2f ms of that growth" % (
+                   what, EDGE_WINDOW, 1000.0 * with_panel, EDGE_WINDOW, 1000.0 * without_panel,
+                   1000.0 * (with_panel - without_panel)))
+
+    def run_pass(what, dope_in_front, previous, closed_steps):
         if previous is not None:
             previous.destroy()
             QApplication.processEvents()
@@ -213,6 +245,7 @@ try:
         shapes, times = yield from add_shapes(ctx, what, SHAPE_COUNT, EDGE_WINDOW, steps)
         report("NOTE %s add times (ms): %s" % (what, series(times)))
         report_steps(steps, what)
+        report_panel_share(steps, closed_steps, what)
         check(gt.any_panel_open(), "%s: the Roto settings panel stayed open" % what)
         check(all(tuple(b.getKeyframes()) == KEY_TIMES for b in shapes),
               "%s: every shape is keyed at frames 1 and 10" % what)
@@ -240,8 +273,9 @@ try:
 
     def steps():
         yield from startup()
-        roto = yield from run_pass("front pass", True, None)
-        yield from run_pass("hidden pass", False, roto)
+        closed_steps = yield from run_closed_pass("closed pass")
+        roto = yield from run_pass("front pass", True, None, closed_steps)
+        yield from run_pass("hidden pass", False, roto, closed_steps)
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

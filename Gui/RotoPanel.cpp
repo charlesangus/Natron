@@ -1157,19 +1157,10 @@ RotoPanelPrivate::insertItemRecursively(double time,
                                         const RotoItemPtr & item,
                                         int indexInParentLayer)
 {
+    // The row is filled before it joins the tree: each data change on a row in the tree makes the
+    // view re-measure every row for its resize-to-contents columns.
     QTreeWidgetItem* treeItem = new QTreeWidgetItem;
     RotoLayerPtr parent = item->getParentLayer();
-
-    if (parent) {
-        TreeItems::iterator parentIT = findItem(parent);
-
-        ///the parent must have already been inserted!
-        assert( parentIT != items.end() );
-        parentIT->treeItem->insertChild(indexInParentLayer, treeItem);
-    } else {
-        tree->insertTopLevelItem(0, treeItem);
-    }
-    addTreeItem(treeItem, item);
 
     treeItem->setText( COL_LABEL, QString::fromUtf8( item->getLabel().c_str() ) );
     treeItem->setToolTip( COL_LABEL, scriptNameToolTipFromItem(item) );
@@ -1236,7 +1227,27 @@ RotoPanelPrivate::insertItemRecursively(double time,
         treeItem->setIcon(COL_INVERTED, drawable->getInverted(time)  ? iconInverted : iconUninverted);
         treeItem->setToolTip( COL_INVERTED, NATRON_NAMESPACE::convertFromPlainText(tr(kRotoInvertedHint), NATRON_NAMESPACE::WhiteSpaceNormal) );
 #endif
+    } else if (layer) {
+        treeItem->setIcon(0, iconLayer);
+    }
 
+    if (parent) {
+        TreeItems::iterator parentIT = findItem(parent);
+
+        /// the parent must have already been inserted!
+        assert(parentIT != items.end());
+        parentIT->treeItem->insertChild(indexInParentLayer, treeItem);
+    } else {
+        tree->insertTopLevelItem(0, treeItem);
+    }
+    addTreeItem(treeItem, item);
+    // The tree reports setting a label cell as an edit, which writes the label back to the item. A
+    // row filled outside the tree reports nothing, so the edit is passed on here.
+    if (!tree->signalsBlocked()) {
+        publicInterface->onItemChanged(treeItem, COL_LABEL);
+    }
+
+    if (drawable) {
         publicInterface->makeCustomWidgetsForItem(drawable, treeItem);
         QObject::connect( drawable.get(), SIGNAL(invertedStateChanged()), publicInterface, SLOT(onRotoItemInvertedStateChanged()) );
         QObject::connect( drawable.get(),
@@ -1256,7 +1267,6 @@ RotoPanelPrivate::insertItemRecursively(double time,
             trackStrokeLifeTime(strokePtr);
         }
     } else if (layer) {
-        treeItem->setIcon(0, iconLayer);
         ///insert children
         const std::list<RotoItemPtr> & children = layer->getItems();
         int i = 0;

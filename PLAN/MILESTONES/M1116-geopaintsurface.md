@@ -43,19 +43,19 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 ## Phase 1116.1: Surface and node
 
-- [ ] M1116.P1.T1 — Planar stroke polygons and booleans
+- [x] M1116.P1.T1 — Planar stroke polygons and booleans
   - files: `Engine/Geo/GeoPlanarSurface.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoPlanarSurface_Test.cpp` (new)
   - approach: pure functions: turn a polyline, radius and resolution into its swept outline with round caps and joins; union it with, or subtract it from, a planar polygon set; dissolve inner edges; bridge holes. Points closer than a tenth of the radius are dropped from the stroke first.
   - verify: gtests: one straight stroke has the area of a rectangle plus the two caps to 1e-4; two overlapping strokes have the union's area; an erase through the middle gives two polygons; a ring keeps its hole; 200 random strokes give valid, simple polygons whose area matches a sampled estimate within 1%, and the last union takes under 100 ms.
   - size: L
 
-- [ ] M1116.P1.T2 — GeoPaintSurface node and storage
+- [x] M1116.P1.T2 — GeoPaintSurface node and storage
   - files: `Engine/Nodes/Geometry/GeoPaintSurface.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoPaintSurface.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoPaintSurface_Test.cpp` (new)
   - approach: the knobs, the painted surface saved in the project as compact geometry data, `applyStroke(points, erase)` as one undoable change, Reset All Changes, and the Snapshot buttons through the geometry file writers. After Move Stash To New File the node reads the file and the project holds only its path.
   - verify: gtests: a stroke applied, undone and redone; the surface survives project save and load exactly; move to a file and load back are lossless; an unreadable file errors and keeps the last surface.
   - size: M
 
-- [ ] M1116.P1.T3 — Viewer brush
+- [x] M1116.P1.T3 — Viewer brush
   - files: `Gui/GeoPaintSurfaceTool.{h,cpp}` (new), `Gui/SceneViewport.cpp`, `Gui/CMakeLists.txt`, `Tests/gui/m1116_paint_surface.py` (new)
   - approach: follow `GeoAttribPaintTool`'s structure: target node by open panel, view ray to plane, cursor ring, a preview built with T1's outline function in the paint or erase colour, commit on release. Only the preview updates while dragging; the node cooks once, at the end of the stroke.
   - verify: Xvfb script: paint two crossing strokes, erase across them, undo twice, resize with the wheel; check polygon counts and areas through the Python API. Captioned screenshots of the preview and the result.
@@ -63,16 +63,17 @@ References and code (origin/main cd500e4239, 2026-12-26):
 
 ## Phase 1116.2: Workflow and audit
 
-- [ ] M1116.P2.T1 — End-to-end scattering example
+- [x] M1116.P2.T1 — End-to-end scattering example
   - files: `Tests/gui/m1116_scatter_workflow.py` (new), `examples/` (new small project, following the examples already there), the scattering docs page
   - approach: a terrain grid; GeoPaintSurface for the area; GeoScatter on a projection plane onto the terrain; GeoMaskBuilder, GeoMaskByFeature and GeoMaskByCurve chained; GeoPrune; GeoPointTransform; GeoCluster and GeoPrototypes; GeoFrustumCull; GeoCopyToPoints onto small built-in shapes. Add a docs page describing the workflow, linked from each node's page. No downloaded assets.
   - verify: the script builds the graph and renders in Storm without errors; editing the terrain in one corner leaves points elsewhere exactly where they were; captioned screenshots.
   - size: M
 
-- [ ] M1116.P2.T2 — Parity audit of the whole toolkit
+- [x] M1116.P2.T2 — Parity audit of the whole toolkit
   - files: report only (PR body); the Scope In lists of M742, M1113, M1114, M1115 and M1116, and their node headers
   - approach: re-check the source repository for releases newer than its 2026-11-22 push, list any new parameter or tool, then tabulate all eleven tools and their parameters against our nodes with every deliberate difference and its reason.
   - verify: all eleven tools are covered with no unexplained gap; anything new upstream is reported to the user.
   - size: M
 
 **Verification gate:** release build, full ctest including the two new tests, and `--gui` running `Tests/gui/m1116_paint_surface.py` and `Tests/gui/m1116_scatter_workflow.py`; the parity table is in the PR body with no gaps; no docs page, tooltip, example or comment names the source tools or Houdini; UAT collected at F48 - Scatter Toolkit.
+- 2027-01-01 — Implemented in 67c238774c + 84ba202e83 (milestone/M1116-geopaintsurface); the first implementer hit its turn cap after P2.T1's example, a second finished the docs links and the parity audit (.local/tmp/f48/m1116-parity-audit.md, for the PR body): nothing missing; label differences in GeoPointTransform (Rotation/Scale variance labels lack the prefix), the frustum-cull camera knob labelled Camera Path, and GeoScatter's Plane Scale sizing one tile (PM).

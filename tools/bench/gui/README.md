@@ -351,7 +351,9 @@ A stall is any stretch where the main thread doesn't service a 10 ms heartbeat t
 file (`stderr` writes to stderr), and `run.sh` sets it. `NATRON_STALL_STACKS=main` also samples
 the main thread's native stack every `NATRON_STALL_STACKS_INTERVAL_MS` (default 20) during a stall,
 and `all` adds every thread's stack at a stall's first sample. The samples go to stderr as
-`StallMonitor:` lines, each distinct stack printed once under a number.
+`StallMonitor:` lines, each distinct stack printed once under a number. `NATRON_STALL_STACKS=line`
+prints nothing to stderr and puts the main thread's stack on the stall's own line instead (see
+"Attributing a stall").
 
 Each rep has its own timeout: 5 times the larger of the op's budget (16 ms per event for
 interaction ops, 100 ms for edits, `OP_BUDGET_MS`) and its baseline median, clamped to 2–30 s. It is
@@ -673,6 +675,16 @@ line with the steal time of `/proc/stat`'s `cpu` line since the previous one, su
 It is pinned to no core and runs at normal priority, so it is scheduled as Natron is; a gap in it
 that overlaps a Natron stall means the machine stopped. It stops by itself if `run.sh` goes away.
 `--xvfb` runs have no canary, so none of their stalls is `vm`.
+
+`run.sh` sets `NATRON_STALL_STACKS=line` for the roto driver, so each stall line carries
+`"stacks": [[{"module", "offset"}, ...], ...]`: up to three snapshots of the main thread's native
+stack, taken when the monitor sees the stall (50 ms in) and 25 and 50 ms after that while it lasts,
+each up to 48 frames from the innermost out. `module` is the shared object or executable path
+`dladdr` gives and `offset` the hex return address less that module's load base, so the frames
+symbolise offline with `addr2line -f -C -e <module> <offset>` against a `--debug-symbols` build of
+the same commit (a return address points just after its call). A snapshot the main thread does not
+answer within 100 ms is left out; without the variable, or with `main` or `all`, the line keeps
+only `start_ms` and `duration_ms`.
 
 `jitter_canary.py --self-test` and `stall_classify.py --self-test` check both with synthetic clocks
 and logs (ctest `JitterCanarySelfTest`, `StallClassifySelfTest`).

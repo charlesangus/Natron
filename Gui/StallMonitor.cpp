@@ -38,6 +38,7 @@
 #include <vector>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -55,6 +56,10 @@ const int kMaxSlots = 1024;
 const int kMaxSamplesPerStall = 25;
 const int kDefaultStackIntervalMs = 20;
 const double kSampleWaitMs = 100.;
+// Three snapshots bound what a long stall costs: the signal and the wait for its answer.
+const int kLineSnapshots = 3;
+const double kLineIntervalMs = 25.;
+const int kLineFrames = 48;
 
 enum SlotStateEnum {
     eSlotFree = 0,
@@ -310,6 +315,55 @@ stackId(const std::vector<void*>& frames)
 
     return id;
 }
+
+void
+appendJsonString(std::string& out,
+                 const char* text)
+{
+    out += '"';
+    for (const char* c = text; *c; ++c) {
+        const unsigned char u = (unsigned char)*c;
+        if ((u == '"') || (u == '\\')) {
+            out += '\\';
+            out += *c;
+        } else if (u < 0x20) {
+            char escaped[8];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04x", u);
+            out += escaped;
+        } else {
+            out += *c;
+        }
+    }
+    out += '"';
+}
+
+std::string
+stacksJson(const std::vector<std::vector<void*>>& stacks)
+{
+    std::string out = "[";
+
+    for (std::size_t i = 0; i < stacks.size(); ++i) {
+        out += (i == 0) ? "[" : ", [";
+        for (std::size_t j = 0; j < stacks[i].size(); ++j) {
+            void* const address = stacks[i][j];
+            Dl_info info;
+            std::memset(&info, 0, sizeof(info));
+            const bool found = (dladdr(address, &info) != 0) && info.dli_fname && info.dli_fname[0];
+            const std::uintptr_t base = found ? (std::uintptr_t)info.dli_fbase : 0;
+            char offset[32];
+            std::snprintf(offset, sizeof(offset), "0x%llx", (unsigned long long)((std::uintptr_t)address - base));
+            out += (j == 0) ? "{\"module\": " : ", {\"module\": ";
+            appendJsonString(out, found ? info.dli_fname : "?");
+            out += ", \"offset\": \"";
+            out += offset;
+            out += "\"}";
+        }
+        out += "]";
+    }
+    out += "]";
+
+    return out;
+}
 } // anon namespace
 
 double
@@ -337,8 +391,10 @@ StallMonitor::createFromEnvironment()
         stacks = eStacksMain;
     } else if (stacksName == QString::fromUtf8("all")) {
         stacks = eStacksAll;
+    } else if (stacksName == QString::fromUtf8("line")) {
+        stacks = eStacksLine;
     } else if (!stacksName.isEmpty()) {
-        qWarning() << "StallMonitor: NATRON_STALL_STACKS is main or all, not" << stacksName;
+        qWarning() << "StallMonitor: NATRON_STALL_STACKS is main, all or line, not" << stacksName;
     }
     int stackIntervalMs = kDefaultStackIntervalMs;
     const int envInterval = qEnvironmentVariableIntValue("NATRON_STALL_STACKS_INTERVAL_MS", &ok);
@@ -387,6 +443,7 @@ StallMonitor::StallMonitor(std::FILE* log,
     , _stallSamples(0)
     , _nextSampleMs(0.)
     , _stallRanMs(0.)
+    , _lineStacks()
     , _heartbeatTimer()
     , _lastBeatMs(nowMs())
     , _stopMutex()
@@ -443,18 +500,26 @@ StallMonitor::watch()
             if (nowMs() - beat > _thresholdMs) {
                 inStall = true;
                 stallStartMs = beat;
-                if (_stacks != eStacksNone) {
+                if (_stacks == eStacksLine) {
+                    _lineStacks.clear();
+                    _stallSamples = 0;
+                    _nextSampleMs = nowMs();
+                } else if (_stacks != eStacksNone) {
                     openStallStacks(stallStartMs);
                 }
             }
         } else if (beat > stallStartMs) {
             writeStall(stallStartMs, beat - stallStartMs);
-            if (_stacks != eStacksNone) {
+            if ((_stacks == eStacksMain) || (_stacks == eStacksAll)) {
                 closeStallStacks(beat - stallStartMs);
             }
             inStall = false;
         }
-        if (inStall && (_stacks != eStacksNone) && (_stallSamples < kMaxSamplesPerStall) && (nowMs() >= _nextSampleMs)) {
+        if (inStall && (_stacks == eStacksLine)) {
+            if ((_stallSamples < kLineSnapshots) && (nowMs() >= _nextSampleMs)) {
+                snapshotMainStack();
+            }
+        } else if (inStall && (_stacks != eStacksNone) && (_stallSamples < kMaxSamplesPerStall) && (nowMs() >= _nextSampleMs)) {
             sampleStall(stallStartMs, (_stacks == eStacksAll) && (_stallSamples == 0));
         }
     }
@@ -465,8 +530,28 @@ void
 StallMonitor::writeStall(double startMs,
                          double durationMs)
 {
-    std::fprintf(_log, "{\"start_ms\": %.3f, \"duration_ms\": %.3f}\n", startMs, durationMs);
+    if (_stacks == eStacksLine) {
+        std::fprintf(_log, "{\"start_ms\": %.3f, \"duration_ms\": %.3f, \"stacks\": %s}\n", startMs, durationMs, stacksJson(_lineStacks).c_str());
+        _lineStacks.clear();
+    } else {
+        std::fprintf(_log, "{\"start_ms\": %.3f, \"duration_ms\": %.3f}\n", startMs, durationMs);
+    }
     std::fflush(_log);
+}
+
+void
+StallMonitor::snapshotMainStack()
+{
+    const std::vector<std::pair<long, std::vector<void*>>> stacks = sampleThreads(std::vector<long>(1, _mainTid));
+
+    ++_stallSamples;
+    _nextSampleMs += kLineIntervalMs;
+    for (const std::pair<long, std::vector<void*>>& stack : stacks) {
+        if (!stack.second.empty()) {
+            const std::size_t depth = std::min(stack.second.size(), (std::size_t)kLineFrames);
+            _lineStacks.push_back(std::vector<void*>(stack.second.begin(), stack.second.begin() + depth));
+        }
+    }
 }
 
 void

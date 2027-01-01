@@ -29,9 +29,12 @@
 #include <string>
 #include <thread>
 
+#include <dlfcn.h>
+
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
@@ -95,6 +98,43 @@ private:
     bool _had;
     QByteArray _value;
 };
+
+// Kept out of line so its return address, and so its module, is on the sampled stack.
+__attribute__((noinline)) void
+blockMainThread(int ms)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    asm volatile("" ::: "memory");
+}
+
+std::string
+moduleOf(const void* address)
+{
+    Dl_info info;
+
+    if (!dladdr(address, &info) || !info.dli_fname) {
+        return std::string();
+    }
+
+    return info.dli_fname;
+}
+
+QJsonObject
+blockOnceFromEnvironment(const QString& path)
+{
+    {
+        std::unique_ptr<StallMonitor> monitor = StallMonitor::createFromEnvironment();
+        if (!monitor) {
+            return QJsonObject();
+        }
+        spinEventLoop(60);
+        blockMainThread(150);
+        spinEventLoop(100);
+    }
+    const QList<QByteArray> lines = readLines(path);
+
+    return (lines.size() == 1) ? QJsonDocument::fromJson(lines.front()).object() : QJsonObject();
+}
 } // namespace
 
 TEST(StallMonitor, OffWhenEnvironmentUnset)
@@ -179,4 +219,69 @@ TEST(StallMonitor, SamplesTheBlockedMainThread)
     EXPECT_NE(std::string::npos, output.find("threads answered")) << output;
     EXPECT_NE(std::string::npos, output.find("StallMonitor: stall over after")) << output;
     EXPECT_EQ(std::string::npos, output.find("no stack within")) << output;
+}
+
+TEST(StallMonitor, LineModePutsMainStacksOnTheStallLine)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("stalls.jsonl"));
+    EnvRestore restoreLog("NATRON_STALL_LOG");
+    EnvRestore restoreStacks("NATRON_STALL_STACKS");
+    EnvRestore restoreThreshold("NATRON_STALL_THRESHOLD_MS");
+    qputenv("NATRON_STALL_LOG", QFile::encodeName(path));
+    qputenv("NATRON_STALL_STACKS", QByteArray("line"));
+    qunsetenv("NATRON_STALL_THRESHOLD_MS");
+
+    const std::string module = moduleOf(reinterpret_cast<const void*>(&blockMainThread));
+    ASSERT_FALSE(module.empty());
+
+    testing::internal::CaptureStderr();
+    const QJsonObject stall = blockOnceFromEnvironment(path);
+    const std::string output = testing::internal::GetCapturedStderr();
+
+    EXPECT_EQ(std::string::npos, output.find("StallMonitor:")) << output;
+    ASSERT_EQ(3, stall.size()) << QJsonDocument(stall).toJson().constData();
+    EXPECT_TRUE(stall.contains(QString::fromUtf8("start_ms")));
+    EXPECT_TRUE(stall.contains(QString::fromUtf8("duration_ms")));
+    ASSERT_TRUE(stall.value(QString::fromUtf8("stacks")).isArray());
+    const QJsonArray stacks = stall.value(QString::fromUtf8("stacks")).toArray();
+    EXPECT_GE(stacks.size(), 1);
+    EXPECT_LE(stacks.size(), 3);
+    for (const QJsonValue& stackValue : stacks) {
+        ASSERT_TRUE(stackValue.isArray());
+        const QJsonArray frames = stackValue.toArray();
+        EXPECT_FALSE(frames.isEmpty());
+        EXPECT_LE(frames.size(), 48);
+        bool sawModule = false;
+        for (const QJsonValue& frameValue : frames) {
+            const QJsonObject frame = frameValue.toObject();
+            ASSERT_TRUE(frame.value(QString::fromUtf8("module")).isString());
+            ASSERT_TRUE(frame.value(QString::fromUtf8("offset")).isString());
+            EXPECT_TRUE(frame.value(QString::fromUtf8("offset")).toString().startsWith(QString::fromUtf8("0x")));
+            if (frame.value(QString::fromUtf8("module")).toString().toStdString() == module) {
+                sawModule = true;
+            }
+        }
+        EXPECT_TRUE(sawModule) << QJsonDocument(frames).toJson().constData();
+    }
+}
+
+TEST(StallMonitor, WithoutStacksTheLineKeepsTwoFields)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("stalls.jsonl"));
+    EnvRestore restoreLog("NATRON_STALL_LOG");
+    EnvRestore restoreStacks("NATRON_STALL_STACKS");
+    EnvRestore restoreThreshold("NATRON_STALL_THRESHOLD_MS");
+    qputenv("NATRON_STALL_LOG", QFile::encodeName(path));
+    qunsetenv("NATRON_STALL_STACKS");
+    qunsetenv("NATRON_STALL_THRESHOLD_MS");
+
+    const QJsonObject stall = blockOnceFromEnvironment(path);
+
+    ASSERT_EQ(2, stall.size()) << QJsonDocument(stall).toJson().constData();
+    EXPECT_TRUE(stall.contains(QString::fromUtf8("start_ms")));
+    EXPECT_TRUE(stall.contains(QString::fromUtf8("duration_ms")));
 }

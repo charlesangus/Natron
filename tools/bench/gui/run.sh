@@ -82,7 +82,7 @@
 # Both modes run Natron under a throwaway HOME seeded with checkForUpdates=false, set
 # NATRON_STALL_LOG so the stall monitor records main-thread stalls beside the result (a --host run of
 # the roto driver also runs jitter_canary.py into canary.jsonl beside it, named to the driver by
-# GUI_BENCH_CANARY_LOG), and pass
+# GUI_BENCH_CANARY_LOG, and NATRON_STALL_STACKS=line puts the main thread's stacks on each stall line), and pass
 # GUI_BENCH_OP_TIMEOUT_S (default 30, the cap on every per-rep timeout) and GUI_BENCH_IDLE_S through. GUI_BENCH_TIMEOUT caps the
 # whole run in seconds (default 21600), and GUI_BENCH_EXTRACT_S the AppImage extraction (--host, default
 # 300). Natron's start-up and the hold-file wait are bounded in gui_bench.py and report which wait expired.
@@ -490,6 +490,9 @@ run_driver() {
         run_cases
     fi
     export NATRON_GUI_TEST_OUT="$work" NATRON_STALL_LOG="$work/stalls.jsonl"
+    if [ "$driver" = roto ]; then
+        export NATRON_STALL_STACKS=line
+    fi
     rm -f "$NATRON_STALL_LOG"
     start_canary
     run_one "$timeout_s"

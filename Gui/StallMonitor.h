@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <QString>
 #include <QTimer>
@@ -54,6 +55,13 @@ NATRON_NAMESPACE_ENTER
  * the first sample of each stall takes every thread's stack too, so a lock's holder shows beside
  * its waiter. Samples go to stderr as "StallMonitor:" lines, each distinct stack printed once
  * under a number that later samples refer to. NATRON_STALL_LOG=stderr writes the stalls there too.
+ *
+ * With NATRON_STALL_STACKS=line nothing goes to stderr: the watcher snapshots the main thread's
+ * stack when it sees a stall and again 25 and 50 ms later while the stall lasts, up to 48 frames
+ * each, and the stall's line gains "stacks": [[{"module", "offset"}, ...], ...], one list per
+ * snapshot the main thread answered, innermost frame first. module is the path dladdr() gives for
+ * the return address and offset its distance from that module's load base as a hex string, for
+ * offline symbolisation. Without the variable, or with main or all, the line keeps its two fields.
  **/
 class StallMonitor {
 public:
@@ -83,7 +91,8 @@ public:
     enum StacksEnum {
         eStacksNone,
         eStacksMain,
-        eStacksAll
+        eStacksAll,
+        eStacksLine
     };
 
     /**
@@ -99,6 +108,7 @@ private:
     void openStallStacks(double startMs);
     void sampleStall(double startMs, bool allThreads);
     void closeStallStacks(double durationMs);
+    void snapshotMainStack();
 
     std::FILE* _log;
     const double _thresholdMs;
@@ -108,6 +118,7 @@ private:
     int _stallSamples;
     double _nextSampleMs;
     double _stallRanMs;
+    std::vector<std::vector<void*>> _lineStacks;
     QTimer _heartbeatTimer;
     std::atomic<double> _lastBeatMs;
     std::mutex _stopMutex;

@@ -5091,3 +5091,12 @@ Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in
 - refs: M1191
 - New flake for M1191 - Gate Flakes Round 6: `USDRenderCyclesLiveTextureTest.AFailedUdimTileShowsMagentaAndWarns` (`Tests/Scene/USDRenderCycles_Test.cpp`) fails `graph.material->hasPersistentMessage()` on release gates: the "UDIM tile 1002 ... shows magenta" message is posted, then gone when checked. Seen on run 53112688240 (M925, first run and rerun) and on the F56 release gate at 9a37ff5db5 (`ctest-shard2.log`, before any M925 code); passes on the fast preset at the same commit. Suspected race: `LiveTextureStore::prepare` posts via `flushWarnings()`, while `USDEmissiveMaterial::renderScene` (~line 289) rebuilds it from `getLiveTextureWarnings()` → `getFailure(setUri)` and clears it when the set failure isn't recorded yet (`setFailureLocked` runs at the end of `prepare()`, skipped when `gaveUp`). Found by natron-executor-7 gating M925 - UDIM Files In Every Delegate.
 - applied 2027-01-01 by natron-executor-4: follow-up row M1215 - Live Texture Warning Race.
+
+### 2027-01-01T12:20:00Z — info
+- refs: M1191
+- For M1191 - Gate Flakes Round 6 (CI reliability): the hosted runner is being killed for running out of memory during the **release** build's Engine compile, with `ninja -j4` (`NATRON_BUILD_JOBS: 4` in `remote-build.yml`/`ci.yml`). It happened three times today, at a different file each time:
+  - PR CI 53097577937 attempt 1 (job 164423114588): "The hosted runner lost communication with the server" at [1153/3850].
+  - Remote gate 53127779323 attempt 1 (job 164517341640): the same message at [1156/3853], on VectorFollow*/TrackerContextPrivate.
+  - Attempt 2 (job 164541438938): exit 137 at [1382/3853], on the Nodes/Geometry/VDB*.cpp TUs.
+  - The re-run of PR CI 53097577937 passed. Possible fix: a lower `NATRON_BUILD_JOBS` for the release preset, or a memory-aware job pool for the OpenVDB and Eigen-heavy TUs. (from natron-executor-2)
+- applied 2027-01-01 by natron-executor-4: follow-up row M1216 - Release Build Runner OOM.

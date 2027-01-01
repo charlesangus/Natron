@@ -741,6 +741,10 @@ RotoPanel::RotoPanel(const NodeGuiPtr&  n,
     _imp->tree->setDragEnabled(true);
     _imp->tree->setExpandsOnDoubleClick(false);
     _imp->tree->setAttribute(Qt::WA_MacShowFocusRect, 0);
+    // Each row of a paint context carries an Operator combo box, and every insert or selection
+    // change lays the rows out again and moves every combo box. With varying heights that measures
+    // every row each time and places each combo box by summing the heights above it.
+    _imp->tree->setUniformRowHeights(true);
     QString treeToolTip = NATRON_NAMESPACE::convertFromPlainText(tr("This tree contains the hierarchy of shapes, strokes and layers along with some "
                                                             "most commonly used attributes for each of them. "
                                                             "Each attribute can be found in the parameters above in the panel.\n"
@@ -1182,8 +1186,8 @@ RotoPanelPrivate::insertItemRecursively(double time,
                                         const RotoItemPtr & item,
                                         int indexInParentLayer)
 {
-    // The row is filled before it joins the tree: each data change on a row in the tree makes the
-    // view re-measure every row for its resize-to-contents columns.
+    // The row is filled before it joins the tree: the tree reports each data change on a row it
+    // holds to the view one at a time.
     QTreeWidgetItem* treeItem = new QTreeWidgetItem;
     RotoLayerPtr parent = item->getParentLayer();
 
@@ -1197,6 +1201,11 @@ RotoPanelPrivate::insertItemRecursively(double time,
     treeItem->setIcon(COL_LOCKED, item->getLocked() ? iconLocked : iconUnlocked);
     treeItem->setToolTip( COL_LOCKED, NATRON_NAMESPACE::convertFromPlainText(tr(kRotoLockedHint), NATRON_NAMESPACE::WhiteSpaceNormal) );
     refreshHostColumns(treeItem, item);
+    if (isPaintContext) {
+        // The tree takes every row's height from its first row, a layer without a combo box, so
+        // each row reserves the combo box's fixed height.
+        treeItem->setSizeHint(COL_OPERATOR, QSize(0, TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE)));
+    }
 
     RotoDrawableItemPtr drawable = std::dynamic_pointer_cast<RotoDrawableItem>(item);
     RotoLayerPtr layer = std::dynamic_pointer_cast<RotoLayer>(item);

@@ -44,6 +44,7 @@ the table build at a virtual focus. Work happens on the Feature branch `feature/
 - 2026-12-31 — GPU parity added as P1.T3 (PM, freshness check): `zdefocus_traced.slang` re-implements `toFrame`/`blendLookup`/`fromTraced`, so a CPU-only change breaks `LensLookupGpu.FieldGrid*MatchTheCpu`; the phase lands CPU and GPU together.
 - Phase 751.2 landed as 9c19766da5 on milestone/m751-traced-lens-off-axis-and-virtual-focus: negative Filmback Offset builds a virtual-focus table (CPU and GPU).
 - Gate 1 (run 53013939721) showed the Phase 1 bake dropped the sagittal intercept, so off-axis entries had no sideways component to rotate. abd454b46b bakes shiftY and a density-weighted centroidY for non-symmetric lenses (CPU+GPU entry layout grew two slots) and replaces the out-of-coverage blend test with one against a coincident grid node (centre ≤2%, measured 0.95%). The anamorphic ZDefocus golden change is intended (corner spots only); re-recorded by gate 2.
+- 2026-12-31 — **Sub-focal-length focus renders with a warning (user):** a traced Focal Plane nearer than the lens can focus (no real image) renders at the closest focus the traced lens can reach and shows a node-status warning, instead of failing. Same for a Filmback Offset that would put the sensor inside the lens.
 
 ## Phase 751.1: Turn shift and rim with the kernel
 

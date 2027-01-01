@@ -991,7 +991,7 @@ future core work has solid ground to build on.
 | M914 | Cycles Coloured Points Heap Corruption | done | M852 |  natron-executor-7 | E9 | F56 |  | [M914-cycles-coloured-points-heap-corruption.md](PLAN/MILESTONES/M914-cycles-coloured-points-heap-corruption.md) |
 | M915 | Unpublished On-The-Fly Planes | done | M201 | natron-executor-3 | E14 | F58 |  | [M915-unpublished-on-the-fly-planes.md](PLAN/MILESTONES/M915-unpublished-on-the-fly-planes.md) |
 | M916 | Tests Link Runner OOM | done | M768 | natron-executor-4 | E2 |  |  | [M916-tests-link-runner-oom.md](PLAN/MILESTONES/M916-tests-link-runner-oom.md) |
-| M917 | NodeGroup Input Order Survives Load | doing | M482 | natron-executor-6 | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
+| M917 | NodeGroup Input Order Survives Load | done | M482 | natron-executor-6 | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
 | M918 | Island Load Below Stall | todo | - |  | E9 | F60 |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
 | M919 | Zero-Net Gizmo Drag Inserts Nothing | done | M879 | natron-executor-2 | E9 | F59 |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
 | M920 | GeoSolverEnd Commit Race | todo | M841 |  | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |

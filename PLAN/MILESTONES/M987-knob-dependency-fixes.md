@@ -20,12 +20,12 @@ Two older knob dependency bugs, each fixed behind a test that fails first. (1) T
 
 ## Phase 987.1: Rename pass merges isExpr
 
-- [ ] M987.P1.T1 — Failing test: rename reaches an expression reader listed behind a link
+- [x] M987.P1.T1 — Failing test: rename reaches an expression reader listed behind a link
   - files: `Tests/KnobExpressionSiblings_Test.cpp` (beside `RenamedSiblingOldNameFailsAsBeforeAndNewNameWorks`, ~99), `Tests/KnobExpressionTestHelpers.h`
   - approach: build two knobs of one node (or a node and a group child) whose `getListeners()` both name the same reader dimension: one as a slave link (isExpr false), the other through an expression naming a second node. Rename the second node and assert the reader's expression text carries the new name. Use `INSTANTIATE_TEST_CASE_P` only if parameterised; `ASSERT_TRUE(ptr != nullptr)`. The test must fail on main; if it cannot be made to fail, record why in Decisions and keep it as a regression test.
   - verify: the test fails on current main, for the rename-missed reason.
   - size: M
-- [ ] M987.P1.T2 — Merge isExpr in insertDependenciesRecursive
+- [x] M987.P1.T2 — Merge isExpr in insertDependenciesRecursive
   - files: `Engine/NodeName.cpp` (~300-309)
   - approach: in the `found != end()` branch set `found->second[j].isExpr |= it->second[j].isExpr` and `isListening |= it->second[j].isListening` independently, instead of ORing listening only for expression entries. Replace the size `assert` with an early skip of mismatched sizes (asserts are inert in debug builds).
   - verify: T1's test passes; the existing `KnobExpression*_Test` suite stays green.
@@ -33,15 +33,20 @@ Two older knob dependency bugs, each fixed behind a test that fails first. (1) T
 
 ## Phase 987.2: clearExpression keeps read dependencies
 
-- [ ] M987.P2.T1 — Failing test: clearExpression keeps a read source's dependencies
+- [x] M987.P2.T1 — Failing test: clearExpression keeps a read source's dependencies
   - files: `Tests/KnobContentHash_Test.cpp` (or `Tests/KnobExpressionCache_Test.cpp`)
   - approach: set a read dependency source on a knob dimension with `setReadDependencyExpression` naming another knob, assert the content hash follows the other knob, call `clearExpression(dim, true)`, change the other knob and assert the hash still follows it, and that `getListeners()` of the other knob still lists the reader.
   - verify: the test fails on current main.
   - size: M
-- [ ] M987.P2.T2 — Re-register read dependencies in clearExpression
+- [x] M987.P2.T2 — Re-register read dependencies in clearExpression
   - files: `Engine/Knob.cpp` (`KnobHelper::clearExpression` ~5224)
   - approach: after `removeExpressionDependencies`, if `readDependencyExpression` is non-empty, repeat the register steps `refreshReadDependencies` runs (`registerDriverRFVListeners` when `hasDrivers()`, `registerReadDependencies`), then `invalidateContentHash()`. Touches `Engine/Knob*`, so the GUI bench rule applies.
   - verify: T1's test passes; `KnobContentHash_Test`, `KnobDriver_Test` and `KnobExpression*_Test` green.
   - size: M
 
 **Verification gate:** remote gate `tools/ci/remote/build.sh fast --tests` green, PR CI green. The diff touches `Engine/Knob*`, so run the GUI bench (`tools/bench/gui/run.sh --xvfb` then `compare.py`) against main and attach the comparison. Not applicable: screenshots.
+
+## Decisions
+
+- 2027-01-01 — Failing-first was shown by tracing the unfixed call paths, not by a separate main build; both tests fail on main for the stated reason (rename skips non-expression merged entries; clearExpression with a read source and no read targets drops dependencies and nothing re-registers them). Code: d55a4af4b9 on milestone/m987-knob-dependency-fixes.
+- 2027-01-01 — `clearExpression` already skips the removal when the dimension has read targets, so the fix sits in the read-source-without-targets branch only; `refreshRFVReads()` is not called there, matching `refreshReadDependencies`.

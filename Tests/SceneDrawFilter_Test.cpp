@@ -1735,6 +1735,47 @@ TEST_F(SceneDrawFilterTest, TheBudgetMasksPointInstancerInstancesByIndexOverWhat
     EXPECT_EQ(1u, recorder.dirtied.count("/World/pi"));
 }
 
+TEST_F(SceneDrawFilterTest, ReapplyingALargeUnchangedBudgetSendsNothingAndAChangeSendsOnlyItsPrims)
+{
+    // Several chunks of paths, so the budget's visibility diff is taken in parallel.
+    const int kMeshes = 5000;
+    HdRetainedSceneIndex::AddedPrimEntries entries;
+    SceneDrawFilter::Budget budget;
+    for (int index = 0; index < kMeshes; ++index) {
+        const SdfPath path("/World/b/many" + std::to_string(index));
+        entries.push_back({ path, HdPrimTypeTokens->mesh, someData() });
+        budget.hidden.insert(path);
+    }
+    scene->AddPrims(entries);
+    filter->setBudgetBound(true);
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_EQ(std::size_t(kMeshes), recorder.invisible.size());
+    EXPECT_EQ(std::size_t(kMeshes), filter->getBudgetHiddenCount());
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+    EXPECT_EQ(0u, recorder.addedEntries);
+
+    budget.hidden.erase(SdfPath("/World/b/many7"));
+    budget.hidden.insert(SdfPath("/World/c"));
+    filter->applyBudget(budget);
+
+    EXPECT_EQ((PathSet { "/World/b/many7" }), recorder.shows);
+    EXPECT_EQ((PathSet { "/World/c" }), recorder.invisible);
+    EXPECT_TRUE(recorder.dirtied.empty());
+    EXPECT_TRUE(recorder.removed.empty());
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+}
+
 TEST_F(SceneDrawFilterTest, AResultTurnsDemotedCulledAndFractionedOutInstancesOff)
 {
     SceneViewBudget::Result result;

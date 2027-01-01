@@ -9348,20 +9348,19 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
                 StormTextureBudget::sampleFreeVideoMemory();
             }
             const quint64 executeStart = Implementation::steadyNs();
-            double prepareMs = 0.;
-            double renderBatchMs = 0.;
             {
                 const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
                 const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
-                _imp->engine->renderTimed(stage->GetPseudoRoot(), frame.params, &prepareMs, &renderBatchMs);
+                _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
             }
-            // Only the long renders, whose split a stall needs to be read by.
+            const quint64 executeNs = Implementation::steadyNs() - executeStart;
+            // Only the long renders, which a stall needs to be read by.
             const double kSlowRenderMs = 1000.;
-            if ((prepareMs + renderBatchMs) > kSlowRenderMs) {
-                _imp->noteSpan("slowRenderPrepareBatch", prepareMs);
-                _imp->noteSpan("slowRenderSyncAndExecute", renderBatchMs);
+            const double executeMs = double(executeNs) * 1e-6;
+            if (executeMs > kSlowRenderMs) {
+                _imp->noteSpan("slowRender", executeMs);
             }
-            _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
+            _imp->frameNow.executeNs += executeNs;
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
             _imp->refreshLightsHidden();

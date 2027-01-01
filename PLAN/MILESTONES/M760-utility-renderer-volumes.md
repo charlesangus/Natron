@@ -109,6 +109,13 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - `TheSphereGridIsMarched...` assumed a flat density, but the fixture fades over the outer fifth of the radius; the march matched trilinear sampling to 4e-6.
   - `AStopBeforeTheReadReadsNothing` now uses a private pool, so the background frame can't race it.
 
+- 2027-01-01 — P2.T3 (code 840f9df354):
+  - The transmittance lattice is flat, with a quarter of the density voxels per axis and at most 128 nodes; the cache is keyed by volume, placement and light path.
+  - A grid is rebuilt only when an input it depends on changes (the density grid, placement, bounds, material density, or the light's direction or position); a colour or intensity edit does not rebuild.
+  - A uniform box uses exact exp(−σ·d) shadowing. The noisy Fog Box needs noise-sampling in the builder (P2.T5).
+  - Lights with shadows off get no self-shadowing, and volumes don't shadow each other.
+  - The 128³ build cost is unmeasured; the P8 bench should report it.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate
@@ -149,7 +156,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - verify: `NatronUtilityVolumeTest.*`: render pairs differing in one control change the output as documented (doubling density gives alpha 1 − T²; colour changes the scattered colour only; emission strength 0 versus 1 lights an unlit scene); an unbound volume matches one bound to a USDVolumeMaterial left at the Storm default values.
   - size: M
 
-- [ ] M760.P2.T3 — Self-shadowing from a cached per-light transmittance grid
+- [x] M760.P2.T3 — Self-shadowing from a cached per-light transmittance grid
   - files: new `Engine/Nodes/Scene/Utility/UtilityVolumeShadow.cpp/.h`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/UtilityScene.h/.cpp` (cache keyed by light, volume and material versions)
   - approach: for each (light, volume) pair, build a coarse dense transmittance grid over the volume's active bounds (a quarter of the density resolution per axis, capped at 128³) by marching from each cell toward the light (along the direction for distant lights, toward the position for local ones). The march reads it trilinearly in place of P2.T1's transmittance of 1. Build lazily, polling the stop flag, and reuse it across progressive passes and frames until the light, volume or material version changes. A uniform Fog Box with noise amplitude 0 skips the grid and uses the exact exp(−σ·d) to the box exit toward the light.
   - verify: `NatronUtilityVolumeTest.*`: a sphere VDB lit from one side is darker on its far side than its near side by a margin; a uniform box's in-scatter matches the analytic single-scatter value for a distant light within 3%; a second pass with no edits rebuilds no grid (a build counter); a light move rebuilds only that light's grids.

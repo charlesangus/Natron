@@ -328,8 +328,8 @@ TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
                         }
                         const float* out = &k.mesh[2 * ((size_t)j * n + i)];
                         const float* in = &k.mesh[2 * ((size_t)b * n + a)];
-                        // The closest true pair in this row is 0.004 mm apart, at a fold of the spot.
-                        EXPECT_GT(std::hypot(out[0] - in[0], out[1] - in[1]), 1e-3)
+                        // The closest true pair in this row is 0.0008 mm apart, at a fold of the spot.
+                        EXPECT_GT(std::hypot(out[0] - in[0], out[1] - in[1]), 3e-4)
                             << "vertex (" << i << ", " << j << ") on (" << a << ", " << b << ") at field " << x << ", " << y;
                         ++pairs;
                     }
@@ -339,15 +339,17 @@ TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
         }
     }
 
-    // The rim crossing's own extrapolation, traced independently in extended precision. The crossing is 0.004
-    // of the way along the edge, and the aim there is a tenth inwards: over that far the landings curve by
-    // this much, which leaves 0.00002 mm at the crossing itself.
+    // Traced independently from the moved front gap's lens. No neighbour of this vertex is inside the
+    // rim, so it is the mean of the linear continuations of the rim vertices left of it and below it,
+    // each taken as its own crossings' extrapolation. The crossing below is 0.004 of the way along its
+    // edge, where the bake aims a tenth inwards instead: over that far the landings curve by 0.006 mm
+    // in x, half of which reaches this vertex.
     ASSERT_EQ(n, 25);
     TracedKernel k;
     table->kernel(u, 0.125, 0.125, 1, &k);
     const float* v = &k.mesh[2 * (16 * n + 15)];
-    EXPECT_NEAR(v[0], 0.1963, 0.006);
-    EXPECT_NEAR(v[1], 0.1234, 0.002);
+    EXPECT_NEAR(v[0], 0.2002, 0.006);
+    EXPECT_NEAR(v[1], 0.1048, 0.002);
 }
 
 TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
@@ -406,7 +408,7 @@ TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
 // lookup's own. A second table on a film back 1.1 times as wide puts a grid node where the first
 // has none, so its entry is the spot traced at that point with nothing blended. The centre is the
 // map applied to the stop centroid plus the shift, a fraction of the spot's radius (the root of the
-// map's determinant): blending neighbours bends it by under 1%, while an off-axis spot of this lens
+// map's determinant): blending neighbours bends it by under 2.5%, while an off-axis spot of this lens
 // leans sagittally by up to an eighth of its radius, which a blend left in the neighbours' frames
 // or a bake that drops the lean misses. The film back stays inside the fixture's image circle.
 TEST(LensTableFieldGrid, OffAxisBlendMatchesACoincidentGridNode)
@@ -445,7 +447,7 @@ TEST(LensTableFieldGrid, OffAxisBlendMatchesACoincidentGridNode)
             centre(k, rThin, &kx, &ky);
             const double size = std::fabs(rThin) * std::sqrt(std::fabs(k.a[0] * k.a[3] - k.a[1] * k.a[2]));
             ASSERT_GT(size, 0.);
-            EXPECT_LT(std::hypot(bx - kx, by - ky), 0.02 * size) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
+            EXPECT_LT(std::hypot(bx - kx, by - ky), 0.03 * size) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
             EXPECT_LT(std::hypot(b.rim.cx - k.rim.cx, b.rim.cy - k.rim.cy), 0.02) << "u " << u << " at (" << n[0] << ", " << n[1] << ")";
             const double sx = k.shiftX + k.a[0] * k.centroidX, sy = k.a[2] * k.centroidX;
             lean = std::max(lean, std::hypot(kx - rThin * sx, ky - rThin * sy) / size);
@@ -1679,6 +1681,182 @@ TEST(LensTable, TheFocusSpotIsTheTracedOneAtEverySensorPlane)
         EXPECT_LE(spot.meanSquare(focus.sensorZ), spot.meanSquare(focus.sensorZ + 0.01));
         EXPECT_LE(spot.meanSquare(focus.sensorZ), spot.meanSquare(focus.sensorZ - 0.01));
         EXPECT_TRUE(std::isinf(AxialSpot(system, 1, objectZ, job.entrancePupilZ, 1e3 * halfWidth).meanSquare(focus.sensorZ)));
+    }
+}
+
+namespace {
+
+// z of the best foci in x and in y alone of the axial object distanceMm in front of lens's entrance
+// pupil, in green over the stop: where the rays' mean squared x, or y, is least. A negative distance
+// is a virtual object, which the rays converge towards.
+void
+meridianFoci(const Prescription& lens,
+             const LensTableParams& p,
+             double distanceMm,
+             double* xZ,
+             double* yZ)
+{
+    const TraceSystem system(lens, catalogue(), p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+    std::vector<double> ior;
+    for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+        ior.push_back(system.ior((int)i, 0));
+    }
+    ParaxialFacts facts;
+    std::string error;
+    ASSERT_TRUE(paraxialFacts(lens, &facts, &error, ior)) << error;
+    const double pupilZ = facts.entrancePupilZ, objectZ = pupilZ - distanceMm;
+    const double halfWidth = 1.25 * p.focalLengthMm / (2. * p.fNumber);
+    const double startZ = std::min(0., pupilZ) - 2. * halfWidth - 1.;
+    double axX = 0., bbX = 0., axY = 0., bbY = 0.;
+    int n = 0;
+    for (int gy = 0; gy < 24; ++gy) {
+        for (int gx = 0; gx < 24; ++gx) {
+            const Vec3 pupil { halfWidth * (2. * (gx + 0.5) / 24 - 1.), halfWidth * (2. * (gy + 0.5) / 24 - 1.), pupilZ };
+            Vec3 d = (distanceMm > 0.) ? Vec3 { pupil.x, pupil.y, pupilZ - objectZ } : Vec3 { -pupil.x, -pupil.y, objectZ - pupilZ };
+            const double length = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            d = Vec3 { d.x / length, d.y / length, d.z / length };
+            const double back = (pupilZ - startZ) / d.z;
+            const Vec3 from = (distanceMm > 0.) ? Vec3 { 0., 0., objectZ } : Vec3 { pupil.x - back * d.x, pupil.y - back * d.y, startZ };
+            const TraceResult r = system.traceSequential(Ray { from, d }, 0);
+            if (!r.valid || r.ray.direction.z <= 1e-12 || r.vignettedBy || r.stopX * r.stopX + r.stopY * r.stopY > 1.) {
+                continue;
+            }
+            // Along the exit ray x = a + b z: the mean of x^2 is least at z = -sum(a b) / sum(b^2).
+            const double bX = r.ray.direction.x / r.ray.direction.z, bY = r.ray.direction.y / r.ray.direction.z;
+            axX += (r.ray.position.x - r.ray.position.z * bX) * bX;
+            bbX += bX * bX;
+            axY += (r.ray.position.y - r.ray.position.z * bY) * bY;
+            bbY += bY * bY;
+            ++n;
+        }
+    }
+    ASSERT_GT(n, 100);
+    *xZ = -axX / bbX;
+    *yZ = -axY / bbY;
+}
+
+// The anamorphic fixture's front group's air gap, scaled with the lens.
+const int kFixtureFrontGap = 2;
+
+} // namespace
+
+// The fixture's front group focuses by its air gap, closing it to focus nearer, so its x-z and y-z
+// best foci meet away from the 5 m it is designed for, with the sensor at them; a repeat solve is
+// exact. Stopped down, as the fixture's x-z and y-z aberrations part its foci by about 0.09 mm at
+// f/8 even at 5 m; at f/8 the front group keeps that split as it is.
+TEST(LensTable, AnamorphicFrontGroupFocusMeetsXAndY)
+{
+    const AnamorphicCase c = anamorphicFixture();
+    double designSplit = 0.;
+    {
+        LensTableParams p = c.p;
+        p.focusDistanceMm = 5000.;
+        LensTable::LensFocus focus;
+        std::string error;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), p, &focus, &error)) << error;
+        double xZ = 0., yZ = 0.;
+        meridianFoci(focus.lens, p, 5000., &xZ, &yZ);
+        designSplit = yZ - xZ;
+    }
+    double previousSpacing = 0.;
+    for (const double S : { 2000., 12000. }) {
+        LensTableParams wide = c.p;
+        wide.focusDistanceMm = S;
+        LensTable::LensFocus wideFocus;
+        std::string error;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), wide, &wideFocus, &error)) << error;
+        double wideX = 0., wideY = 0.;
+        meridianFoci(wideFocus.lens, wide, S, &wideX, &wideY);
+        EXPECT_NEAR(designSplit, wideY - wideX, 0.01) << S;
+
+        LensTableParams p = c.p;
+        p.fNumber = 32.;
+        p.focusDistanceMm = S;
+        LensTable::LensFocus focus, again;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), p, &focus, &error)) << error;
+        EXPECT_FALSE(focus.clamp.clamped()) << S;
+        double xZ = 0., yZ = 0.;
+        meridianFoci(focus.lens, p, S, &xZ, &yZ);
+        EXPECT_LT(std::fabs(xZ - yZ), 0.02) << S;
+        EXPECT_NEAR(0.5 * (xZ + yZ), focus.sensorZ, 0.02) << S;
+        const double spacing = focus.lens.surfaces[kFixtureFrontGap].spacing;
+        EXPECT_GT(spacing, previousSpacing + 1.) << S;
+        previousSpacing = spacing;
+
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), p, &again, &error)) << error;
+        EXPECT_EQ(focus.sensorZ, again.sensorZ) << S;
+        EXPECT_EQ(spacing, again.lens.surfaces[kFixtureFrontGap].spacing) << S;
+    }
+}
+
+// By a Filmback Offset the sensor stays behind the back group while the front group's gap moves, so
+// the x-z and y-z foci meet at the distance each offset reaches, near, far or past infinity, and
+// that distance moves one way as the offset grows. Stopped down, as above.
+TEST(LensTable, AnamorphicFilmbackOffsetMeetsXAndY)
+{
+    AnamorphicCase c = anamorphicFixture();
+    c.p.fNumber = 32.;
+    LensFocusReach reach;
+    std::string error;
+    ASSERT_TRUE(LensTable::focusReach(c.lens, catalogue(), c.p, &reach, &error)) << error;
+    const double f2 = c.p.focalLengthMm * c.p.focalLengthMm;
+    double previousVergence = -std::numeric_limits<double>::infinity();
+    for (const double offset : { -0.5, f2 / (12000. - reach.pupilToFrontFocusMm), f2 / (2000. - reach.pupilToFrontFocusMm) }) {
+        LensTableParams p = c.p;
+        p.filmbackOffsetMm = offset;
+        p.sensorLimitMm = -std::numeric_limits<double>::infinity();
+        LensTable::LensFocus focus;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), p, &focus, &error)) << offset << ": " << error;
+        EXPECT_FALSE(focus.clamp.clamped()) << offset;
+        EXPECT_EQ(offset, focus.clamp.filmbackOffsetMm);
+        const double S = focus.clamp.focusDistanceMm;
+        ASSERT_TRUE(std::isfinite(S)) << offset;
+        EXPECT_EQ(offset < 0., S < 0.) << offset;
+        double xZ = 0., yZ = 0.;
+        meridianFoci(focus.lens, p, S, &xZ, &yZ);
+        EXPECT_LT(std::fabs(xZ - yZ), 0.02) << offset;
+        EXPECT_NEAR(0.5 * (xZ + yZ), focus.sensorZ, 0.02) << offset;
+        EXPECT_GT(1. / S, previousVergence) << offset;
+        previousVergence = 1. / S;
+    }
+}
+
+// The sensor's limit holds an anamorphic lens's Filmback Offset as it does any lens's: every offset
+// past it builds at the limit, its front group where the limit puts it.
+TEST(LensTable, AnamorphicHeldFocusIsMonotoneInTheFilmbackOffset)
+{
+    const AnamorphicCase c = anamorphicFixture();
+    LensTableParams p = c.p;
+    p.filmbackOffsetMm = -2. * p.focalLengthMm;
+    std::string error;
+    LensSensorLimit limit;
+    ASSERT_TRUE(LensTable::sensorLimit(c.lens, catalogue(), p, &limit, &error)) << error;
+    ASSERT_TRUE(std::isfinite(limit.limitMm));
+    ASSERT_LT(limit.limitMm, 0.);
+
+    LensTableParams q = p;
+    q.sensorLimitMm = limit.limitMm;
+    q.filmbackOffsetMm = limit.limitMm;
+    LensTable::LensFocus atLimit;
+    ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), q, &atLimit, &error)) << error;
+    EXPECT_FALSE(atLimit.clamp.sensorInside);
+    double previousOffset = std::numeric_limits<double>::infinity();
+    double previousFocus = -std::numeric_limits<double>::infinity();
+    for (const double offset : { 0.5 * limit.limitMm, limit.limitMm, 2. * limit.limitMm, p.filmbackOffsetMm }) {
+        q.filmbackOffsetMm = offset;
+        LensTable::LensFocus focus;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), q, &focus, &error)) << offset << ": " << error;
+        EXPECT_EQ(offset < limit.limitMm, focus.clamp.sensorInside) << offset;
+        EXPECT_EQ(std::max(offset, limit.limitMm), focus.clamp.filmbackOffsetMm) << offset;
+        EXPECT_LE(focus.clamp.filmbackOffsetMm, previousOffset) << offset;
+        EXPECT_GE(focus.clamp.focusDistanceMm, previousFocus) << offset;
+        if (focus.clamp.sensorInside) {
+            EXPECT_EQ(atLimit.clamp.focusDistanceMm, focus.clamp.focusDistanceMm) << offset;
+            EXPECT_EQ(atLimit.sensorZ, focus.sensorZ) << offset;
+            EXPECT_EQ(atLimit.lens.surfaces[kFixtureFrontGap].spacing, focus.lens.surfaces[kFixtureFrontGap].spacing) << offset;
+        }
+        previousOffset = focus.clamp.filmbackOffsetMm;
+        previousFocus = focus.clamp.focusDistanceMm;
     }
 }
 

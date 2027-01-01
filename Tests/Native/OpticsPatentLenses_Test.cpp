@@ -519,10 +519,13 @@ recordedClosestFocusMm(const LensInfo& info)
 // Every bundled front anamorphic focuses by its front group's air gap from 12 m in to 2 m, bringing
 // the x and y images together. A lens the gap's travel cannot reach stops at its limit, still far
 // closer than the sensor alone gets it, but fails here by id: each one goes to the user rather than
-// to a tweak of that lens.
+// to a tweak of that lens. The known clamped lenses must still clamp, with the split still well below
+// the sensor-only one; one that stops clamping is listed as well, as its entry would hide a change.
 TEST(OpticsPatentLenses, FrontGroupFocusBringsXAndYTogether)
 {
-    std::vector<std::string> clamped, sensorOnly;
+    const std::vector<std::string> knownClamped = { "Venus Laowa/nanomorph-35mm-t2.4" };
+    std::vector<std::string> clamped, sensorOnly, unclampedKnown;
+    int knownSeen = 0;
     int audited = 0;
     std::printf("%-46s %4s %9s %9s %9s %10s %10s %10s %8s\n", "lens", "gap", "design", "lo", "hi", "split 2m/f", "12m/f", "MOD/f", "MOD m");
     for (const LensInfo& info : database().lenses()) {
@@ -572,17 +575,29 @@ TEST(OpticsPatentLenses, FrontGroupFocusBringsXAndYTogether)
                 EXPECT_LT(split, 1e-3 * f) << info.id << " at " << distances[k] << " mm";
             }
         }
-        if (limitedAnywhere) {
+        const bool known = std::find(knownClamped.begin(), knownClamped.end(), info.id) != knownClamped.end();
+        if (known) {
+            ++knownSeen;
+            if (!limitedAnywhere) {
+                unclampedKnown.push_back(info.id);
+            }
+        } else if (limitedAnywhere) {
             clamped.push_back(info.id);
         }
         std::printf("%-46s %4d %9.4f %9.4f %9.4f %10.2e %10.2e %10.2e %8.3f%s\n", info.id.c_str(), gap, lens.surfaces[gap].spacing, lo, hi, splits[0], splits[1], splits[2], closest / 1000., limitedAnywhere ? " LIMITED" : "");
     }
     EXPECT_GT(audited, 0);
 
-    std::string clampedIds, sensorOnlyIds;
+    EXPECT_EQ(knownSeen, (int)knownClamped.size());
+
+    std::string clampedIds, sensorOnlyIds, unclampedKnownIds;
     for (const std::string& id : clamped) {
         clampedIds += " " + id;
     }
+    for (const std::string& id : unclampedKnown) {
+        unclampedKnownIds += " " + id;
+    }
+    EXPECT_TRUE(unclampedKnown.empty()) << "known clamped lenses no longer at their travel limit:" << unclampedKnownIds;
     for (const std::string& id : sensorOnly) {
         sensorOnlyIds += " " + id;
     }

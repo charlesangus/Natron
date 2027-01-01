@@ -455,6 +455,10 @@ TracedLensKnobs::knownFocusClamp(const KnobReader& reader,
             return false;
         }
     }
+    bool frontLimited = false;
+    if (!LensTrace::LensTable::frontGroupLimited(design, catalogue, table, &frontLimited, &error) || frontLimited) {
+        return false;
+    }
     *clamp = LensTrace::LensFocusClamp();
 
     return true;
@@ -701,6 +705,13 @@ tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
     }
     const double unit = (millimetresPerUnit > 0.) ? millimetresPerUnit : 1.;
     const std::string distance = shortNumber(clamp.focusDistanceMm / unit) + (unitName.empty() ? std::string() : " " + unitName);
+    if (!clamp.nearFocus) {
+        if (!std::isnan(clamp.filmbackOffsetMm)) {
+            return "The front anamorphic group cannot travel far enough to focus at an offset of " + offset + "; rendering with the group at the end of its travel.";
+        }
+
+        return "The front anamorphic group cannot travel far enough to focus at " + distance + "; rendering at " + distance + " with the group at the end of its travel.";
+    }
     if (!std::isnan(clamp.filmbackOffsetMm)) {
         return "The lens cannot focus closer than " + distance + "; rendering at an offset of " + offset + ".";
     }

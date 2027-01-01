@@ -408,13 +408,16 @@ namespace LensTrace {
         bool nearFocus = false;
         // The Filmback Offset put the sensor inside the lens.
         bool sensorInside = false;
+        // The front anamorphic group's air gap reached the end of its travel before the x-z and
+        // y-z images of the focus met, so they stay apart.
+        bool frontGroupLimit = false;
         // The focus the table is built at, in mm from the entrance pupil: the closest focus when
         // nearFocus, and by a Filmback Offset the one the reached offset gives.
         double focusDistanceMm = std::numeric_limits<double>::quiet_NaN();
         // The Filmback Offset the table is built at, when it focuses by one.
         double filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
 
-        bool clamped() const { return nearFocus || sensorInside; }
+        bool clamped() const { return nearFocus || sensorInside || frontGroupLimit; }
     };
 
     // How near the lens a Filmback Offset can bring the sensor: every offset below limitMm builds at
@@ -750,6 +753,15 @@ namespace LensTrace {
                                const LensTableParams& p,
                                LensFocusReach* out,
                                std::string* error);
+
+        // Whether a build at p would leave its front anamorphic group at the end of its travel
+        // (LensFocusClamp::frontGroupLimit), by the paraxial solve alone, taking p's focus as within
+        // the lens's reach. False with *error set when the lens has no paraxial focus.
+        static bool frontGroupLimited(const Optics::Prescription& lens,
+                                      const Optics::GlassCatalogue& catalogue,
+                                      const LensTableParams& p,
+                                      bool* limited,
+                                      std::string* error);
 
         // The sensor's limit for p, whatever its Filmback Offset and sensorLimitMm, always
         // traced; false with *error set when build() would fail before its sensor plane, or when

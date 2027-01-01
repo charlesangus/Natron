@@ -1951,6 +1951,27 @@ TEST_F(NativeZDefocusTest, TracedFocalPlaneNearerThanTheLensFocusesWarns)
     EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
 }
 
+// A Focal Plane nearer than an anamorphic lens's front group can travel to renders with the group at
+// the end of its travel, the x-z and y-z foci apart, with a warning the next render takes back once
+// the plane is in the group's reach. The fixture's air gap is 1 mm, which stops it short of 2 m.
+TEST_F(NativeZDefocusTest, TracedFrontGroupAtItsTravelLimitWarns)
+{
+    NodePtr zdefocus = makeAnimatedTracedZDefocus(kZDefocusParamFocalPlane, 1., 10.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x_short_travel.zmx")));
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+    const QString warning = persistentMessage(zdefocus);
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("front anamorphic group cannot travel far enough to focus at 1 m;"))) << warning.toStdString();
+    EXPECT_FALSE(warning.contains(QString::fromUtf8("cannot focus closer than"))) << warning.toStdString();
+    EXPECT_GT(pixelAt(plane, 46, 24, 1), 0.f);
+
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane, kTime + 1.));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+}
+
 // A Filmback Offset that puts the sensor inside the traced Double-Gauss renders at the nearest offset
 // where the table traces, warning until a render with a valid offset takes the warning back.
 TEST_F(NativeZDefocusTest, TracedFilmbackOffsetInsideTheLensWarns)

@@ -23,13 +23,13 @@ USDAssignMaterial with a blank Prim Pattern binds nothing and says nothing (inbo
 
 ## Phase 921.1: Warn on an empty pattern
 
-- [ ] M921.P1.T1 — Add the warning and tests
+- [x] M921.P1.T1 — Add the warning and tests
   - files: `Engine/Nodes/Scene/USDAssignMaterial.cpp` (pattern read ~685, match block ~780, warnings ~949-965), `Tests/Scene/USDAssignMaterial_Test.cpp`
   - approach: where the pattern is read, when blank and the material is not blank, append the warning to the same `warnings` string the other cases use, using `tr()`. Keep passing the scene through unchanged. No mention of other applications.
   - verify: new tests in `Tests/Scene/USDAssignMaterial_Test.cpp` (bundled old gtest: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`): a blank pattern with a material gives the warning and no binding; setting a pattern clears it; blank pattern and blank material gives only the existing message.
   - size: M
 
-- [ ] M921.P1.T2 — Tooltip and docs
+- [x] M921.P1.T2 — Tooltip and docs
   - files: `Engine/Nodes/Scene/USDAssignMaterial.cpp` (tooltip ~568), `Engine/Nodes/Scene/docs/USDAssignMaterial.md`
   - approach: say that a blank pattern binds nothing and the node warns.
   - verify: docs check in the gate.
@@ -41,3 +41,4 @@ USDAssignMaterial with a blank Prim Pattern binds nothing and says nothing (inbo
 ## Decisions
 
 - 2026-12-15 — Planner default: warn only; the match-everything default is not adopted (no user decision recorded; the inbox said "consider").
+- 2026-12-31 — P1.T1+T2 landed as ce430e0896 on milestone/m921-empty-prim-pattern-warning. The "no material to bind" message lived only in the non-blank branch, so a blank pattern with a blank material was silent; it now emits that existing message (the edge case's intent). Replace mode ignores Prim Pattern and gets no new warning.

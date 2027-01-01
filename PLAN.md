@@ -1289,6 +1289,7 @@ future core work has solid ground to build on.
 | M1217 | Roto Undo And Linked Knob Refresh Tests | todo | - |  |  |  |  | [M1217-roto-undo-and-linked-knob-refresh-tests.md](PLAN/MILESTONES/M1217-roto-undo-and-linked-knob-refresh-tests.md) |
 | M1218 | Shader View Cancel And Readout | todo | - |  |  |  |  | [M1218-shader-view-cancel-and-readout.md](PLAN/MILESTONES/M1218-shader-view-cancel-and-readout.md) |
 | M1219 | MoonRay MaterialX UDIM Shader Fix | todo | - |  |  |  |  | [M1219-moonray-materialx-udim-shader-fix.md](PLAN/MILESTONES/M1219-moonray-materialx-udim-shader-fix.md) |
+| M1220 | Storm MaterialX Live UDIM Textures | todo | - |  |  |  |  | [M1220-storm-materialx-live-udim-textures.md](PLAN/MILESTONES/M1220-storm-materialx-live-udim-textures.md) |
 
 # Epics
 

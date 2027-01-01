@@ -1282,6 +1282,7 @@ future core work has solid ground to build on.
 | M1210 | MoonRay Render Memory Stat | todo | M810, M1173 |  |  |  |  | [M1210-moonray-render-memory-stat.md](PLAN/MILESTONES/M1210-moonray-render-memory-stat.md) |
 | M1211 | MoonRay Test Flakes | todo |  |  |  |  |  | [M1211-moonray-test-flakes.md](PLAN/MILESTONES/M1211-moonray-test-flakes.md) |
 | M1212 | Roto Paint Tree Nodes In Deactivated Layers | todo | - |  |  |  |  | [M1212-roto-paint-tree-nodes-in-deactivated-layers.md](PLAN/MILESTONES/M1212-roto-paint-tree-nodes-in-deactivated-layers.md) |
+| M1213 | Cost-Aware Abort Checks In Kernel Loops | todo |  |  |  |  |  | [M1213-cost-aware-abort-checks-in-kernel-loops.md](PLAN/MILESTONES/M1213-cost-aware-abort-checks-in-kernel-loops.md) |
 
 # Epics
 

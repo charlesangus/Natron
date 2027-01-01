@@ -1780,7 +1780,7 @@ public:
      */
     bool isPaintNode;
     std::list<RotoLayerPtr> layers;
-    // The elements of layers.
+    // Membership of layers without a walk of the list.
     std::unordered_set<const RotoItem*> layerSet;
     // Every item in the subtree of a layer of layers, by script name, newest last. Several items
     // share a name only while a copy is being renamed.
@@ -1869,7 +1869,7 @@ public:
     int transformTiesSuspended = 0;
 
     std::list<RotoItemPtr> selectedItems;
-    // Each element of selectedItems' position in it.
+    // Lets a select test membership and a deselect erase without a walk of selectedItems.
     std::unordered_map<const RotoItem*, std::list<RotoItemPtr>::iterator> selectedPositions;
     // Selected only because a layer holding them was: edits on the node's item knobs skip them.
     std::list<RotoItemPtr> selectedThroughLayer;

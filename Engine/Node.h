@@ -1428,6 +1428,12 @@ public:
     void attachRotoItem(const RotoDrawableItemPtr& stroke);
     RotoDrawableItemPtr getAttachedRotoItem() const;
 
+    /**
+     * @brief True for a node with a paint context that is not itself a node of another paint
+     * tree: the Roto effect node of each item has an empty context of its own.
+     **/
+    bool isPaintTreeHost() const;
+
 protected:
 
     void runInputChangedCallback(int index);

@@ -2419,7 +2419,7 @@ Node::flushHashDirtyMarks()
             // A paint tree host dirty from an item change alone leaves the nodes of the other
             // items clean, and its paint tree reads what is upstream through it, so the walk goes
             // on into the whole tree.
-            if (node->_imp->rotoContext) {
+            if (node->isPaintTreeHost()) {
                 node->_imp->paintTreeFullMarkOwed.store(true);
 
                 return true;
@@ -2446,7 +2446,7 @@ Node::flushHashDirtyMarks()
             }
             // A paint tree host walked from its own mark this pass may have marked only the nodes of
             // the items whose state moved.
-            if ((mark(node) || owed) && ((node->_imp->hashFlushRootVisit != pass) || node->_imp->rotoContext)) {
+            if ((mark(node) || owed) && ((node->_imp->hashFlushRootVisit != pass) || node->isPaintTreeHost())) {
                 toExpand.push_back(node);
             }
         };
@@ -2744,10 +2744,11 @@ Node::onKnobContentChanged(const KnobI* knob)
     if (knob && dynamic_cast<NodeGroup*>(_imp->effect.get())) {
         groupState = (knob == _imp->disableNodeKnob.lock().get()) || (knob == _imp->lifeTimeKnob.lock().get()) || (knob == _imp->enableLifeTimeKnob.lock().get());
     }
-    // No node of a paint tree folds in its host's knobs: what the items take from them is pushed
-    // into their own knobs, which marks their nodes, or read through links, which keeps the
-    // items' hashes live and their nodes marked with every change.
-    markHashDirtyInternal(groupState, "knob content changed", knob, bool(_imp->rotoContext));
+    // A knob mirroring the selected items pushes its value into their own knobs, which marks the
+    // nodes of the items it changed. Any other knob of a paint tree host, such as the motion blur
+    // knobs a Bezier reads, may be read by every node of the tree.
+    const bool itemProxyKnob = isPaintTreeHost() && _imp->rotoContext->isItemProxyKnob(knob);
+    markHashDirtyInternal(groupState, "knob content changed", knob, itemProxyKnob);
 
     // Building a node sets every knob, and a knob that does not evaluate changes no image, so neither is an edit.
     if (knob && isNodeCreated() && knob->getEvaluateOnChange()) {
@@ -12523,6 +12524,12 @@ RotoDrawableItemPtr
 Node::getAttachedRotoItem() const
 {
     return _imp->paintStroke.lock();
+}
+
+bool
+Node::isPaintTreeHost() const
+{
+    return _imp->rotoContext && _imp->paintStroke.expired();
 }
 
 void

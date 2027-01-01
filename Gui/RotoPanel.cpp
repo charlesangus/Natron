@@ -1276,8 +1276,9 @@ RotoPanelPrivate::insertItemRecursively(double time,
     }
     addTreeItem(treeItem, item);
     // The tree reports setting a label cell as an edit, which writes the label back to the item. A
-    // row filled outside the tree reports nothing, so the edit is passed on here.
-    if (!tree->signalsBlocked()) {
+    // row filled outside the tree reports nothing, so the edit is passed on here. The edit only
+    // changes an item whose script name differs from its label.
+    if (!tree->signalsBlocked() && (item->getScriptName() != item->getLabel())) {
         publicInterface->onItemChanged(treeItem, COL_LABEL);
     }
 
@@ -3069,6 +3070,8 @@ DragItemsUndoCommand::undo()
             it->dropped->droppedRotoItem->setParentLayer( RotoLayerPtr() );
         }
     }
+    // An item left out of every layer above went through no layer edit, which is what queues a
+    // relink, so the tree is rewired in full.
     _roto->getContext()->onStructureChanged();
     _roto->getContext()->evaluateChange();
 
@@ -3093,6 +3096,7 @@ DragItemsUndoCommand::redo()
         it->dropped->newParentItem->setExpanded(true);
         it->dropped->newParentLayer->insertItem(it->dropped->droppedRotoItem, it->dropped->insertIndex);
     }
+    // Rewired in full, as in undo(), so a drag and its undo never leave the tree wired differently.
     _roto->getContext()->onStructureChanged();
     _roto->getContext()->evaluateChange();
     setText( tr("Re-organize items of %2").arg( QString::fromUtf8( _roto->getNodeName().c_str() ) ) );

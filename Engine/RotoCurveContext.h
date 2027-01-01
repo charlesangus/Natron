@@ -690,6 +690,7 @@ public:
      * animation belongs to the item, so the editors list it under the item instead.
      **/
     bool isItemProxyKnob(const KnobIPtr& knob) const;
+    bool isItemProxyKnob(const KnobI* knob) const;
 
     NodePtr getNode() const;
 

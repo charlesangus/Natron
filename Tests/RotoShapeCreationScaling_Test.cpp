@@ -95,8 +95,6 @@ counterLabel(int counter)
         return "prevVisited";
     case RotoWorkCounters::eCounterItemByNameCalls:
         return "byNameCalls";
-    case RotoWorkCounters::eCounterItemByNameCompared:
-        return "byNameCmp";
     case RotoWorkCounters::eCounterProxyKnobStateRefreshes:
         return "proxyRefresh";
     case RotoWorkCounters::eCounterTransformKnobTieRefreshes:
@@ -549,7 +547,6 @@ TEST_F(RotoShapeCreationScalingTest, CreateIsLinear)
     // An insert at the top of the base layer wires the new shape when its nodes are made and
     // once more in the one tree refresh; no other shape links to it.
     expectFlatPerUnit(RotoWorkCounters::eCounterPreviousItemsVisited, RotoWorkCounters::eCounterPreviousItemLookups);
-    expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCompared);
     expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCalls);
     expectFlatPerBlock(RotoWorkCounters::eCounterNodesConnectionRefreshes);
     expectFlatPerBlock(RotoWorkCounters::eCounterLayerItemListCopies);
@@ -610,6 +607,34 @@ TEST_F(RotoShapeCreationScalingTest, ItemChangesMarkTheirNodes)
     for (std::size_t i = 0; i < layered.size(); ++i) {
         EXPECT_TRUE(itemNodesChanged(layered[i], before)) << "shape " << i << " in the deactivated layer";
     }
+}
+
+// A change of a knob mirroring the selected items reaches only the items it pushes into; any
+// other knob of the node may be read by every node of the tree, so it reaches them all.
+TEST_F(RotoShapeCreationScalingTest, HostKnobChangesReachTheTree)
+{
+    ASSERT_TRUE(addShapes(kBlock));
+    readRenderedHashes();
+    const std::size_t itemNodes = itemNodeHashes().size();
+    ASSERT_GE(itemNodes, (std::size_t)kBlock);
+
+    KnobIPtr proxy = _node->getKnobByName("opacity");
+    ASSERT_NE(proxy, nullptr);
+    ASSERT_TRUE(_context->isItemProxyKnob(proxy));
+    unsigned long long fullBefore = RotoWorkCounters::get(RotoWorkCounters::eCounterPaintTreeFullFanOuts);
+    _node->onKnobContentChanged(proxy.get());
+    readRenderedHashes();
+    EXPECT_EQ(fullBefore, RotoWorkCounters::get(RotoWorkCounters::eCounterPaintTreeFullFanOuts));
+
+    KnobBoolPtr disabled = _node->getDisabledKnob();
+    ASSERT_NE(disabled, nullptr);
+    ASSERT_FALSE(_context->isItemProxyKnob(disabled.get()));
+    fullBefore = RotoWorkCounters::get(RotoWorkCounters::eCounterPaintTreeFullFanOuts);
+    const unsigned long long markedBefore = RotoWorkCounters::get(RotoWorkCounters::eCounterPaintTreeNodesMarked);
+    _node->onKnobContentChanged(disabled.get());
+    readRenderedHashes();
+    EXPECT_LT(fullBefore, RotoWorkCounters::get(RotoWorkCounters::eCounterPaintTreeFullFanOuts));
+    EXPECT_LE(markedBefore + itemNodes, RotoWorkCounters::get(RotoWorkCounters::eCounterPaintTreeNodesMarked));
 }
 
 TEST_F(RotoShapeCreationScalingTest, PreviousInHierarchyMatchesReference)
@@ -858,9 +883,21 @@ TEST_F(RotoShapeCreationScalingTest, MixedBezierAndStroke)
         if ((i + 1) % 10 == 0) {
             const Snapshot after = Snapshot::take();
             printRow(2 * (i + 1), before, after);
+            BlockGrowth growth;
+            for (int c = 0; c < RotoWorkCounters::eCounterCount; ++c) {
+                growth.values[c] = after.values[c] - before.values[c];
+            }
+            _blocks.push_back(growth);
             before = Snapshot::take();
         }
     }
+    std::vector<RotoDrawableItemPtr> drawables;
+    collectDrawables(_context->getBaseLayer(), &drawables);
+    EXPECT_EQ((std::size_t)(2 * pairs), drawables.size());
+    expectFlatPerBlock(RotoWorkCounters::eCounterTreeRefreshes);
+    expectFlatPerBlock(RotoWorkCounters::eCounterNodesConnectionRefreshes);
+    expectFlatPerBlock(RotoWorkCounters::eCounterItemByNameCalls);
+    expectWiringMatchesFullRefresh(_context, "after the mixed inserts");
 }
 
 TEST_F(RotoShapeCreationScalingTest, SingleAndBatchedInsertsWireLikeAFullRefresh)

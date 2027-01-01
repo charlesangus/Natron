@@ -4463,8 +4463,7 @@ Bezier::appendLiveContentHash(ContentHasher& h) const
 {
     RotoDrawableItem::appendLiveContentHash(h);
 
-    // The answer is memoized, so unlinked curves, the usual case, skip copying their points on
-    // every hash of their layer.
+    // Unlinked curves, the usual case, skip copying their points.
     if (!hasTrackLinks()) {
         return;
     }

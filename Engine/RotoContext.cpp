@@ -3553,7 +3553,8 @@ RotoContext::retargetRotoPaintTreeItems(const std::list<RotoDrawableItemPtr>& al
         QMutexLocker k(&_imp->rotoContextMutex);
         mergeNodes = _imp->globalMergeNodes;
     }
-    const std::size_t first = sameLayer ? _imp->retargetedGlobalMerges : 0;
+    // A list shorter than the one last retargeted was rebuilt, so none of it is known retargeted.
+    const std::size_t first = (sameLayer && (_imp->retargetedGlobalMerges <= mergeNodes.size())) ? _imp->retargetedGlobalMerges : 0;
     std::size_t index = 0;
     for (NodesList::const_iterator it = mergeNodes.begin(); it != mergeNodes.end(); ++it, ++index) {
         if (index >= first) {

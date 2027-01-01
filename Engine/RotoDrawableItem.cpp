@@ -433,7 +433,6 @@ static RotoDrawableItem*
 findPreviousOfItemInLayer(RotoLayer* layer,
                           RotoItem* item)
 {
-    // Holds each ancestor while the walk is in it.
     RotoLayerPtr holder;
 
     for (;;) {

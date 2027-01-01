@@ -40,7 +40,6 @@ public:
         eCounterPreviousItemLookups,
         eCounterPreviousItemsVisited,
         eCounterItemByNameCalls,
-        eCounterItemByNameCompared,
         eCounterProxyKnobStateRefreshes,
         eCounterTransformKnobTieRefreshes,
         eCounterItemMirrors,
@@ -82,9 +81,6 @@ public:
 
     /// Calls of RotoCurveContext::getItemByName().
     static unsigned long long itemByNameCalls() { return get(eCounterItemByNameCalls); }
-
-    /// Item names compared by RotoCurveContext::getItemByName().
-    static unsigned long long itemByNameCompared() { return get(eCounterItemByNameCompared); }
 
     /// Calls of RotoCurveContext::refreshProxyKnobStates().
     static unsigned long long proxyKnobStateRefreshes() { return get(eCounterProxyKnobStateRefreshes); }

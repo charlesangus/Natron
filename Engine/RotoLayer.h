@@ -102,7 +102,7 @@ public:
     ///MT-safe
     std::list<RotoItemPtr> getItems_mt_safe() const;
 
-    /// MT-safe; no copy of the list
+    /// MT-safe
     bool hasItems_mt_safe() const;
 
     /**

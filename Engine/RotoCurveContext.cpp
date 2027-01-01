@@ -3060,17 +3060,23 @@ RotoCurveContext::getNCurves() const
 bool
 RotoCurveContext::isItemProxyKnob(const KnobIPtr& knob) const
 {
+    return isItemProxyKnob(knob.get());
+}
+
+bool
+RotoCurveContext::isItemProxyKnob(const KnobI* knob) const
+{
     if (!knob) {
         return false;
     }
 #ifdef NATRON_ROTO_ENABLE_MOTION_BLUR
     // These sit in the knob list but drive the whole node, not one item.
-    if ((knob == _imp->motionBlurTypeKnob.lock()) || (knob == _imp->globalMotionBlurKnob.lock()) || (knob == _imp->globalShutterKnob.lock()) || (knob == _imp->globalShutterTypeKnob.lock()) || (knob == _imp->globalCustomOffsetKnob.lock())) {
+    if ((knob == _imp->motionBlurTypeKnob.lock().get()) || (knob == _imp->globalMotionBlurKnob.lock().get()) || (knob == _imp->globalShutterKnob.lock().get()) || (knob == _imp->globalShutterTypeKnob.lock().get()) || (knob == _imp->globalCustomOffsetKnob.lock().get())) {
         return false;
     }
 #endif
     for (std::list<KnobIWPtr>::const_iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
-        if (it->lock() == knob) {
+        if (it->lock().get() == knob) {
             return true;
         }
     }
@@ -3098,7 +3104,6 @@ RotoCurveContext::getItemByName(const std::string& n) const
     QMutexLocker l(&_imp->rotoContextMutex);
 
     RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCalls);
-    RotoWorkCounters::add(RotoWorkCounters::eCounterItemByNameCompared);
     std::unordered_map<std::string, std::vector<RotoItem*>>::const_iterator found = _imp->itemsByName.find(n);
     if ((found == _imp->itemsByName.end()) || found->second.empty()) {
         return RotoItemPtr();
@@ -3970,9 +3975,6 @@ RotoCurveContext::pasteItems(const std::string& blob,
     {
         RotoTreeRefreshScope scope(shared_from_this());
         pasted = pasteSerialization(serialization, layer, &names, droppedStrokes);
-        if (!pasted.empty()) {
-            onStructureChanged();
-        }
     }
     if (!pasted.empty()) {
         evaluateChange();

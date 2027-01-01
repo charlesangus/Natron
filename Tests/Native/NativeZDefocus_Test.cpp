@@ -2154,7 +2154,8 @@ TEST_F(NativeZDefocusFieldGridTest, DesqueezedAnamorphicKernelsStayTallerThanWid
 namespace {
 
 // The table a render builds of lens at focalLengthMm, focused focusMm from its entrance pupil: a
-// 36 mm film back over a 4:3 frame, f/2.8, Draft, green only.
+// 36 mm film back over a 4:3 frame, f/2.8, Draft, green only. Only every fourth defocus row is
+// baked; a lookup at one of those rows reads exactly what the full table holds there.
 std::shared_ptr<const LensTrace::LensTable>
 renderDraftTable(const Optics::Prescription& lens,
                  double focalLengthMm,
@@ -2170,6 +2171,7 @@ renderDraftTable(const Optics::Prescription& lens,
     p.focusDistanceMm = focusMm;
     p.fieldRadiusMm = 18. * std::hypot(1., 0.75);
     p.quality = LensTrace::LensTableQuality::Draft;
+    p.defocusStride = 4;
     std::string buildError;
     std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
     EXPECT_TRUE(table != nullptr) << buildError;
@@ -2177,16 +2179,22 @@ renderDraftTable(const Optics::Prescription& lens,
     return table;
 }
 
-// Height over width of the desqueezed axial kernel of lens focused at 2 m, 5 m and 12 m, for a
-// highlight 8 m away, each at least bar: a front anamorphic keeps its tall bokeh on both sides of
-// focus and away from the distance its cylinders are designed for.
+// Height over width of the desqueezed axial kernel of lens focused at 2 m, 5 m and 12 m, each at
+// least bar: a front anamorphic keeps its tall bokeh on both sides of focus and away from the
+// distance its cylinders are designed for.
+// Each highlight sits where the defocus blur, not the lens's in-focus spot, sets the kernel's shape:
+// in thin-lens radii at infinity that spot grows with the focus distance, from about 0.2 at 2 m to
+// 1 at 12 m for the 2x fixture, while the paraxial disc is 2 |u| across. A highlight beyond focus
+// cannot pass u = 1, too little at 12 m, so the far focuses take a near highlight. The 2 m focus
+// takes one 5.7 m away (u = 0.65), the 5 m and 12 m focuses one at a fifth of the focus distance
+// (u = -4, the table's nearest row): a disc at least 6x the spot. The kernel's radius is held at
+// 32 px by the radius at infinity.
 void
 expectFrontAnamorphicBokehTallerThanWide(const Optics::Prescription& lens,
                                          double focalLengthMm,
                                          double bar)
 {
-    const double highlightMm = 8000.;
-    const double infinity = 48.;
+    const double radius = 32.;
     LensAberrationParams aberration;
     aberration.perCell = true;
     aberration.cellSize = kLensCellSize;
@@ -2196,17 +2204,21 @@ expectFrontAnamorphicBokehTallerThanWide(const Optics::Prescription& lens,
     TracedLensSettings settings;
     settings.enabled = true;
     settings.desqueezed = true;
-    for (const double focusMm : { 2000., 5000., 12000. }) {
-        const std::shared_ptr<const LensTrace::LensTable> table = renderDraftTable(lens, focalLengthMm, focusMm);
-        ASSERT_TRUE(table != nullptr) << focusMm;
-        ASSERT_GT(table->squeeze(), 1.5) << focusMm;
-        const double u = 1. - focusMm / highlightMm;
-        const double radius = std::fabs(u) * infinity;
+    struct Case {
+        double focusMm;
+        double u;
+    };
+    const Case cases[] = { { 2000., 0.65 }, { 5000., -4. }, { 12000., -4. } };
+    for (const Case& c : cases) {
+        const std::shared_ptr<const LensTrace::LensTable> table = renderDraftTable(lens, focalLengthMm, c.focusMm);
+        ASSERT_TRUE(table != nullptr) << c.focusMm;
+        ASSERT_GT(table->squeeze(), 1.5) << c.focusMm;
+        const double infinity = radius / std::fabs(c.u);
         int capX = 0, capY = 0;
-        tracedKernelCaps(table.get(), settings, u, radius, radius, infinity, infinity, 1000., &capX, &capY);
+        tracedKernelCaps(table.get(), settings, c.u, radius, radius, infinity, infinity, 1000., &capX, &capY);
         BokehRunCache cache;
-        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, radius, radius, infinity, infinity, capX, capY, 1, 0, 0);
-        ASSERT_TRUE(bool(runs)) << focusMm;
+        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, c.u, radius, radius, infinity, infinity, capX, capY, 1, 0, 0);
+        ASSERT_TRUE(bool(runs)) << c.focusMm;
         int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
         for (const BokehRun& run : *runs) {
             if (run.weight <= 0.f) {
@@ -2218,10 +2230,10 @@ expectFrontAnamorphicBokehTallerThanWide(const Optics::Prescription& lens,
             y1 = std::max(y1, (int)run.dy);
         }
         const int width = x1 - x0 + 1, height = y1 - y0 + 1;
-        ASSERT_GT(width, 1) << focusMm;
+        ASSERT_GT(width, 1) << c.focusMm;
         const double ratio = (double)height / width;
-        std::cout << "focus " << focusMm / 1000. << " m, highlight " << highlightMm / 1000. << " m: " << width << " x " << height << " px, height/width " << ratio << "\n";
-        EXPECT_GE(ratio, bar) << "focus " << focusMm << " mm";
+        std::cout << "focus " << c.focusMm / 1000. << " m, highlight " << c.focusMm / (1. - c.u) / 1000. << " m: " << width << " x " << height << " px, height/width " << ratio << "\n";
+        EXPECT_GE(ratio, bar) << "focus " << c.focusMm << " mm";
     }
 }
 

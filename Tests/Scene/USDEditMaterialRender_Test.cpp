@@ -534,9 +534,7 @@ TEST_F(USDEditMaterialRenderCyclesTest, AnImageInputInPlaceOfTheTextureShowsItsC
     expectGreenDominant(centreColour(swapped, _size));
 }
 
-// MoonRay cannot translate the BSDF mix, so the loaded material renders as its magenta fallback
-// until an open_pbr_surface replaces the network.
-TEST_F(USDEditMaterialRenderMoonRayTest, AnOpenPbrSurfaceReplacesTheFallbackThenTakesAnImageInput)
+TEST_F(USDEditMaterialRenderMoonRayTest, AnOpenPbrSurfaceReplacesTheBsdfMixThenTakesAnImageInput)
 {
     if (!MoonRayShaderTestUtils::moonRayOrSkip()) {
         return;
@@ -544,11 +542,8 @@ TEST_F(USDEditMaterialRenderMoonRayTest, AnOpenPbrSurfaceReplacesTheFallbackThen
     ASSERT_TRUE(buildAndLoad());
     ShaderRenderTestUtils::ShaderRender loaded;
     ASSERT_TRUE(render(&loaded));
-    EXPECT_NE(std::string::npos, loaded.warning.find(kFallbackWarning)) << loaded.warning;
-    const PXR_NS::GfVec3f fallback = centreColour(loaded, _size);
-    EXPECT_GT(fallback[0], 0.5f) << describe(fallback);
-    EXPECT_NEAR(fallback[0], fallback[2], 0.1f * fallback[0]) << describe(fallback);
-    EXPECT_LT(fallback[1], 0.1f * fallback[0]) << describe(fallback);
+    expectNoFallbackWarning(loaded);
+    expectRedDominant(centreColour(loaded, _size));
 
     ASSERT_TRUE(replaceSurfaceWithOpenPbr());
     ShaderRenderTestUtils::ShaderRender replaced;

@@ -78,8 +78,7 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
-const char* const kMoonRayBsdfMix = "ND_mix_bsdf";
-const char* const kHeightToNormal = "ND_heighttonormal_vector3";
+const float kMixWeight = 0.5f;
 
 // What the installed MoonRay shaders would contribute, without needing MoonRay.
 const std::set<std::string>&
@@ -90,6 +89,16 @@ moonRayClasses()
         "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
         "ND_multiply_float", "ND_image_color3", "ND_tiledimage_color3", "ND_constant_color3"
     };
+
+    return classes;
+}
+
+// The installed classes once MoonRay's closure shaders are among them.
+std::set<std::string>
+moonRayClassesWithClosures()
+{
+    std::set<std::string> classes = moonRayClasses();
+    classes.insert({ "ND_surface", "ND_mix_bsdf", "ND_oren_nayar_diffuse_bsdf", "ND_dielectric_bsdf" });
 
     return classes;
 }
@@ -147,6 +156,7 @@ protected:
     }
 
     // surface <- mix(glossy, diffuse), diffuse's normal <- heighttonormal, as a Blender export has it.
+    // The mix weighs both sides, since translate() folds a mix at its default of 0 into its bg.
     void buildBlenderShape()
     {
         _surface = createMtlx("surface");
@@ -160,6 +170,17 @@ protected:
         ASSERT_TRUE(connect(_glossy, _mix, "fg"));
         ASSERT_TRUE(connect(_diffuse, _mix, "bg"));
         ASSERT_TRUE(connect(_height, _diffuse, "normal"));
+        const KnobDoublePtr weight = std::dynamic_pointer_cast<KnobDouble>(_mix->getKnobByName("mix"));
+        ASSERT_TRUE(bool(weight));
+        weight->setValue(kMixWeight);
+    }
+
+    // A blur feeding the diffuse colour: MoonRay rejects its category whatever shaders it has.
+    void addBlur()
+    {
+        _blur = createMtlx("blur", "color3");
+        ASSERT_TRUE(bool(_blur));
+        ASSERT_TRUE(connect(_blur, _diffuse, "color"));
     }
 
     // The same network as translate() reads it.
@@ -172,6 +193,7 @@ protected:
             hd.nodeTypeId = TfToken(shaderEffect(node)->getShaderId());
             network.nodes[SdfPath("/Mat/" + node->getScriptName_mt_safe())] = hd;
         }
+        network.nodes[SdfPath("/Mat/" + _mix->getScriptName_mt_safe())].parameters[TfToken("mix")] = VtValue(kMixWeight);
         const auto link = [&network](const NodePtr& from, const NodePtr& to, const char* input) {
             network.nodes[SdfPath("/Mat/" + to->getScriptName_mt_safe())].inputConnections[TfToken(input)]
                 = { HdMaterialConnection2 { SdfPath("/Mat/" + from->getScriptName_mt_safe()), TfToken("out") } };
@@ -208,6 +230,7 @@ protected:
     NodePtr _diffuse;
     NodePtr _glossy;
     NodePtr _height;
+    NodePtr _blur;
 };
 
 } // namespace
@@ -223,7 +246,7 @@ TEST_F(RendererSupportTest, ChoicesAreNoneThenTheRegisteredBackends)
     EXPECT_FALSE(registered.empty());
 }
 
-TEST_F(RendererSupportTest, MoonRayMarksTheBsdfMixAndHeightToNormal)
+TEST_F(RendererSupportTest, MoonRayWithoutClosureShadersMarksTheBsdfMixButNotHeightToNormal)
 {
     buildBlenderShape();
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(moonRayClasses());
@@ -231,7 +254,19 @@ TEST_F(RendererSupportTest, MoonRayMarksTheBsdfMixAndHeightToNormal)
     const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *backend));
 
     EXPECT_EQ(1u, marked.count(_mix));
-    EXPECT_EQ(1u, marked.count(_height));
+    EXPECT_EQ(0u, marked.count(_height));
+    EXPECT_EQ(0u, marked.count(_surface));
+}
+
+TEST_F(RendererSupportTest, MoonRayWithClosureShadersMarksOnlyWhatItRejects)
+{
+    buildBlenderShape();
+    addBlur();
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(moonRayClassesWithClosures());
+
+    const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *backend));
+
+    EXPECT_EQ(std::set<NodePtr>({ _blur }), marked);
 }
 
 TEST_F(RendererSupportTest, TheResultAgreesWithTranslate)
@@ -306,6 +341,7 @@ TEST_F(RendererSupportTest, APlaceholderIsUnsupportedAndNamesItsShader)
 TEST_F(RendererSupportTest, ChangingTheCheckKnobChangesNeitherTheHashNorTheLayer)
 {
     buildBlenderShape();
+    addBlur();
     const KnobChoicePtr check = std::dynamic_pointer_cast<KnobChoice>(_builder->getKnobByName(kRendererSupportParamCheckRenderer));
     ASSERT_TRUE(bool(check));
     USDMaterialBuilder* builderEffect = dynamic_cast<USDMaterialBuilder*>(_builder->getEffectInstance().get());

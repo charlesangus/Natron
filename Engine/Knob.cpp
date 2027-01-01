@@ -6042,10 +6042,12 @@ KnobHelper::clearExpression(int dimension,
     KnobContentWrite write;
     PythonGILLocker pgl;
     bool hadExpression;
+    bool hasReadSource;
     PyObject* function = 0;
     {
         QMutexLocker k(&_imp->expressionMutex);
         hadExpression = !_imp->expressions[dimension].originalExpression.empty();
+        hasReadSource = !_imp->expressions[dimension].readDependencyExpression.empty();
         _imp->expressions[dimension].expression.clear();
         _imp->expressions[dimension].originalExpression.clear();
         _imp->expressions[dimension].exprInvalid.clear();
@@ -6058,6 +6060,14 @@ KnobHelper::clearExpression(int dimension,
     // Without an expression, the dependencies are not one's to remove.
     if (hadExpression || !hasReadTargets(dimension)) {
         removeExpressionDependencies(dimension, NULL);
+        // Nothing else re-registers the source when there was no expression to clear.
+        if (!hadExpression && hasReadSource) {
+            if (hasDrivers()) {
+                _imp->registerDriverRFVListeners(dimension);
+            }
+            registerReadDependencies(dimension);
+            invalidateContentHash();
+        }
     }
     if (hadExpression) {
         moveHashedMetadataSourcesGeneration();

@@ -752,6 +752,28 @@ TEST_F(KnobContentHash, StructuredReadIsExclusiveWithReadSourceAndExpression)
     EXPECT_TRUE(isRead(second.amount, reader));
 }
 
+// A dimension with no expression has nothing to clear; its read source still names what it reads.
+TEST_F(KnobContentHash, ClearExpressionKeepsReadSourceDependencies)
+{
+    PathNode node = make();
+    PathNode source = make();
+    ASSERT_TRUE(node.amount && source.amount);
+    KnobDoublePtr reader = node.amount;
+
+    reader->setReadDependencyExpression(0, source.node->getScriptName() + ".amount.getValue()");
+    ASSERT_TRUE(isRead(source.amount, reader));
+    const U64 before = reader->getContentHash();
+    source.amount->setValue(3.);
+    const U64 followed = reader->getContentHash();
+    ASSERT_NE(before, followed);
+
+    reader->clearExpression(0, true);
+    EXPECT_TRUE(isRead(source.amount, reader));
+    EXPECT_EQ(followed, reader->getContentHash());
+    source.amount->setValue(5.);
+    EXPECT_NE(followed, reader->getContentHash());
+}
+
 namespace {
 class KnobContentHashExpressionTest
     : public KnobExpressionTestBase {

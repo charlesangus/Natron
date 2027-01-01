@@ -30,12 +30,12 @@ Acceptance sketch:
 
 ## Phase 925.1: Disk tile lister and Cycles
 
-- [ ] M925.P1.T1 — Add a disk UDIM tile lister
+- [x] M925.P1.T1 — Add a disk UDIM tile lister
   - files: `Engine/Nodes/Scene/UdimFileTiles.{h,cpp}` (new), the Engine CMake source list, `Tests/Scene/UdimFileTiles_Test.cpp` (new), `Tests/CMakeLists.txt`
   - approach: Given a resolved `<UDIM>` path, return the sorted tiles found on disk via `UsdShadeUdimUtils::ResolveUdimTilePaths` (empty layer), the gaps between 1001 and the highest tile found, and any tiles beyond 1100 (`LiveTextureSource::kLastUsdUdimTile`). Pure function, no cache.
   - verify: gtest on a temp dir with tiles 1001 and 1003 returns {1001, 1003} with gap {1002}; a path without the token returns empty.
   - size: M
-- [ ] M925.P1.T2 — Set Cycles `tiles` for UDIM files on disk
+- [x] M925.P1.T2 — Set Cycles `tiles` for UDIM files on disk
   - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` (`filterNetwork`), `Tests/Scene/LiveTexture_Test.cpp`
   - approach: In `filterNetwork`, for Cycles, a `UsdUVTexture` or `cycles_image_texture` file that is not `natron://` and holds `<UDIM>` gets `tiles` = found tiles plus gaps. Cycles shows a listed tile that fails to load as `IMAGE_MISSING_RGBA` (1,0,1) (`src/util/types_image.h:18`). Post a warning naming the gaps. With no tile found: `replaceWithMissingColour` plus a warning. `hextiledimage` is left alone (Out).
   - verify: A unit test on an `HdMaterialNetworkInterface` network shows the `tiles` array authored, and the no-tile case becomes `cycles_value`.
@@ -82,6 +82,8 @@ Rebase onto F71 - MaterialX Closures And Bumps before this phase if it has lande
 **Verification gate:** `tools/ci/remote/build.sh release --tests` green, including the new Cycles, Storm and MoonRay UDIM-file goldens (no `--gui` scripts: every check is a ctest).
 
 ## Decisions
+
+- 2027-01-01 (natron-executor-7) — M925.P1.T1 and P1.T2 in 6a3c5a4730 on milestone/m925-udim-files-in-every-delegate (off feature/f56 1beb145d76), with the P1.T3 tests; P1.T3 stays open until its golden is recorded. Implementer choices: a relative `<UDIM>` path lists no tiles (no layer to anchor it); a `tiles` value already authored on the node is kept.
 
 - 2027-01-01 (natron-executor-7) — Elaborated by an opus consultant. Natron-side fix, no Cycles fork change: the pin (18a83a2) has no UDIM code under `src/hydra`, but `tiles` is a node socket (`src/scene/shader_nodes.cpp:284`) that hdCycles maps by name, already used by M426 (`LiveTextureSceneIndex.cpp:516-518`).
 - 2027-01-01 — One filter for both Cycles paths: `MtlxSceneIndex` runs before the live-texture filter (`EngineLifecycle.cpp:181-196`, `AppManager.cpp:827`), whose `fileParameter` covers `cycles_image_texture`; `tiledimage` inlines to `image`; UsdImaging keeps `<UDIM>` in the resolved path (`materialParamUtils.cpp:78-95`).

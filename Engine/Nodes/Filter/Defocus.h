@@ -107,10 +107,11 @@ struct DefocusParams {
     // when unknown.
     double cocAtInfinity = 0.;
     // Whether size is the Manual Size rather than the lens's: with a traced lens, the size of the
-    // whole kernel, aberrations included.
+    // whole on-axis kernel, aberrations included.
     bool manualSize = false;
     // The factor a traced kernel's radii, at infinity too, are drawn at so that a manual size
-    // bounds its whole extent (tracedManualSizeScale()); 1 until scaleToManualSize() has a table.
+    // bounds its on-axis kernel's whole extent (tracedManualSizeScale()); 1 until
+    // scaleToManualSize() has a table.
     double tracedScale = 1.;
     TracedLensSettings traced;
     /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
@@ -198,8 +199,8 @@ public:
 
     /**
      * @brief Sets params' tracedScale from table for a traced kernel of manual size, so that the
-     * kernel keeps its optics' shape and its whole extent is the size; leaves any other params,
-     * and any without a table, alone.
+     * kernel keeps its optics' shape and its on-axis kernel's whole extent is the size; leaves any
+     * other params, and any without a table, alone.
      **/
     static void scaleToManualSize(DefocusParams* params,
                                   const LensTrace::LensTable* table);

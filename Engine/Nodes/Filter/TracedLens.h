@@ -425,10 +425,12 @@ double tracedStopScale(const LensTrace::LensTable& table,
 
 /**
  * @brief The factor a traced kernel of relative defocus u is scaled by, thin-lens radius and
- * radius at infinity alike, so that its whole extent matches the thin-lens radius it is drawn at:
- * Manual Size sets the extent of the light, aberrations included, not the defocus disc alone. The
- * extent is the disc at Lens Character 0 and table's reach() at 1, as tracedKernelCaps() bounds
- * it, blended by the character between; 1 when it is unknown.
+ * radius at infinity alike, so that the whole extent of its on-axis kernel matches the thin-lens
+ * radius it is drawn at: Manual Size sets the extent of the light, aberrations included, not the
+ * defocus disc alone. The extent is the disc at Lens Character 0 and table's axialReach() at 1,
+ * blended by the character between; 1 when it is unknown. It is judged on the axis because the
+ * whole field's reach() may be many times larger towards and past the corners, which would shrink
+ * the centre's kernel below a pixel; the kernels off the axis keep their size beside it.
  **/
 double tracedManualSizeScale(const LensTrace::LensTable& table,
                              const TracedLensSettings& settings,

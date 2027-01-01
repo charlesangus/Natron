@@ -4006,19 +4006,33 @@ namespace LensTrace {
         }
         tab->_rowReach.assign(nU, 0.);
         tab->_rowMapReach.assign(nU, 0.);
+        tab->_rowAxialReach.assign(nU, 0.);
+        tab->_rowAxialMapReach.assign(nU, 0.);
         for (size_t e = 0; e < tab->_k->size(); ++e) {
             const size_t iu = (e / nR) % nU;
             const double reach = entryReach[e];
             if (!std::isfinite(reach)) {
                 continue;
             }
+            // Entry 0 of a row is at the field's centre, radially and on the grid alike.
+            const bool axial = (e % nR) == 0;
             tab->_absMax = std::max(tab->_absMax, reach);
             tab->_rowReach[iu] = std::max(tab->_rowReach[iu], reach);
+            if (axial) {
+                tab->_axialAbsMax = std::max(tab->_axialAbsMax, reach);
+                tab->_rowAxialReach[iu] = std::max(tab->_rowAxialReach[iu], reach);
+            }
             if (std::isfinite(entryMapReach[e])) {
                 tab->_rowMapReach[iu] = std::max(tab->_rowMapReach[iu], entryMapReach[e]);
+                if (axial) {
+                    tab->_rowAxialMapReach[iu] = std::max(tab->_rowAxialMapReach[iu], entryMapReach[e]);
+                }
             }
             if ((iu == 0) || (iu + 1 == nU)) {
                 tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
+                if (axial) {
+                    tab->_axialRelEnd = std::max(tab->_axialRelEnd, reach / std::fabs(tab->_u[iu]));
+                }
             }
         }
 
@@ -4148,6 +4162,9 @@ namespace LensTrace {
             built->_plainAbsMax = built->_absMax;
             built->_plainRelEnd = built->_relEnd;
             built->_plainRowReach = built->_rowReach;
+            built->_plainAxialAbsMax = built->_axialAbsMax;
+            built->_plainAxialRelEnd = built->_axialRelEnd;
+            built->_plainRowAxialReach = built->_rowAxialReach;
             for (const TracedKernel& k : *built->_k) {
                 for (const float v : k.slope) {
                     if (std::isfinite(v)) {
@@ -4297,19 +4314,35 @@ namespace LensTrace {
             if (!std::isfinite(reach)) {
                 continue;
             }
+            const bool axial = (e % nR) == 0;
             tab->_absMax = std::max(tab->_absMax, reach);
             tab->_rowReach[iu] = std::max(tab->_rowReach[iu], reach);
+            if (axial) {
+                tab->_axialAbsMax = std::max(tab->_axialAbsMax, reach);
+                tab->_rowAxialReach[iu] = std::max(tab->_rowAxialReach[iu], reach);
+            }
             if ((iu == 0) || (iu + 1 == nU)) {
                 tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
+                if (axial) {
+                    tab->_axialRelEnd = std::max(tab->_axialRelEnd, reach / std::fabs(tab->_u[iu]));
+                }
             }
         }
         for (size_t e = 0; e < tab->_k->size(); ++e) {
             const size_t iu = (e / nR) % nU;
             if (std::isfinite(entryMapReach[e])) {
+                const bool axial = (e % nR) == 0;
                 tab->_rowReach[iu] = std::max(tab->_rowReach[iu], entryMapReach[e]);
                 tab->_rowMapReach[iu] = std::max(tab->_rowMapReach[iu], entryMapReach[e]);
+                if (axial) {
+                    tab->_rowAxialReach[iu] = std::max(tab->_rowAxialReach[iu], entryMapReach[e]);
+                    tab->_rowAxialMapReach[iu] = std::max(tab->_rowAxialMapReach[iu], entryMapReach[e]);
+                }
                 if ((iu == 0) || (iu + 1 == nU)) {
                     tab->_relEnd = std::max(tab->_relEnd, entryMapReach[e] / std::fabs(tab->_u[iu]));
+                    if (axial) {
+                        tab->_axialRelEnd = std::max(tab->_axialRelEnd, entryMapReach[e] / std::fabs(tab->_u[iu]));
+                    }
                 }
             }
         }
@@ -4378,6 +4411,9 @@ namespace LensTrace {
         _absMax = _plainAbsMax;
         _relEnd = _plainRelEnd;
         _rowReach = _plainRowReach;
+        _axialAbsMax = _plainAxialAbsMax;
+        _axialRelEnd = _plainAxialRelEnd;
+        _rowAxialReach = _plainRowAxialReach;
         if (!phase.active() || !(_rInfMm != 0.) || !(_slopeMax > 0.)) {
             return;
         }
@@ -4387,44 +4423,74 @@ namespace LensTrace {
         // share of the nearest row's thin-lens radius.
         const double extra = 2. * phase.maxTravel() * _slopeMax * std::sqrt(2.) / std::fabs(_rInfMm);
         _absMax += extra;
+        _axialAbsMax += extra;
         for (double& r : _rowReach) {
+            r += extra;
+        }
+        for (double& r : _rowAxialReach) {
             r += extra;
         }
         const double endU = std::min(std::fabs(_u.front()), std::fabs(_u.back()));
         if (endU > 0.) {
             _relEnd += extra / endU;
+            _axialRelEnd += extra / endU;
         }
     }
+
+    namespace {
+
+        double
+        rowsReach(const std::vector<double>& us,
+                  const std::vector<double>& rowReach,
+                  const std::vector<double>& rowMapReach,
+                  double absMax,
+                  double relEnd,
+                  double u,
+                  double radius,
+                  double radiusAtInfinity)
+        {
+            const double r = std::fabs(radius);
+            const double inf = std::fabs(radiusAtInfinity);
+            const size_t nU = us.size();
+            if (!std::isfinite(u) || (nU < 2) || (rowReach.size() != nU) || (rowMapReach.size() != nU)) {
+                return std::max(absMax * inf, relEnd * r);
+            }
+            const double a = std::fabs(u);
+            if ((u < us.front()) || (u > us.back())) {
+                // Past the ends the lookup is the end row's relative kernel: a mesh scaled by u against
+                // the radius at infinity, a map by the thin-lens radius.
+                return relEnd * std::max(r, a * inf);
+            }
+            size_t iu = 0;
+            while ((iu + 2 < nU) && (u > us[iu + 1])) {
+                ++iu;
+            }
+            // Within the table the blend is of the two rows' absolute kernels, so each stop point lands
+            // within the farther row's reach. A mesh draws it against the radius at infinity; a map is
+            // made relative to u again and drawn against the thin-lens radius, which Max Size or a lens
+            // scale may hold away from u times the radius at infinity.
+            const double meshReach = std::max(rowReach[iu], rowReach[iu + 1]) * inf;
+            const double mapReach = std::max(rowMapReach[iu], rowMapReach[iu + 1]) * r / std::max(a, 1e-6);
+
+            return std::max(meshReach, mapReach);
+        }
+
+    } // namespace
 
     double
     LensTable::reach(double u,
                      double radius,
                      double radiusAtInfinity) const
     {
-        const double r = std::fabs(radius);
-        const double inf = std::fabs(radiusAtInfinity);
-        const size_t nU = _u.size();
-        if (!std::isfinite(u) || (nU < 2) || (_rowReach.size() != nU) || (_rowMapReach.size() != nU)) {
-            return std::max(_absMax * inf, _relEnd * r);
-        }
-        const double a = std::fabs(u);
-        if ((u < _u.front()) || (u > _u.back())) {
-            // Past the ends the lookup is the end row's relative kernel: a mesh scaled by u against
-            // the radius at infinity, a map by the thin-lens radius.
-            return _relEnd * std::max(r, a * inf);
-        }
-        size_t iu = 0;
-        while ((iu + 2 < nU) && (u > _u[iu + 1])) {
-            ++iu;
-        }
-        // Within the table the blend is of the two rows' absolute kernels, so each stop point lands
-        // within the farther row's reach. A mesh draws it against the radius at infinity; a map is
-        // made relative to u again and drawn against the thin-lens radius, which Max Size or a lens
-        // scale may hold away from u times the radius at infinity.
-        const double meshReach = std::max(_rowReach[iu], _rowReach[iu + 1]) * inf;
-        const double mapReach = std::max(_rowMapReach[iu], _rowMapReach[iu + 1]) * r / std::max(a, 1e-6);
+        return rowsReach(_u, _rowReach, _rowMapReach, _absMax, _relEnd, u, radius, radiusAtInfinity);
+    }
 
-        return std::max(meshReach, mapReach);
+    double
+    LensTable::axialReach(double u,
+                          double radius,
+                          double radiusAtInfinity) const
+    {
+        return rowsReach(_u, _rowAxialReach, _rowAxialMapReach, _axialAbsMax, _axialRelEnd, u, radius, radiusAtInfinity);
     }
 
     double

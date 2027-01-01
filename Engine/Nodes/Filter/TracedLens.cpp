@@ -828,7 +828,7 @@ tracedManualSizeScale(const LensTrace::LensTable& table,
         return 1.;
     }
     const double ch = std::isfinite(settings.character) ? std::clamp(settings.character, 0., 1.) : 1.;
-    const double lens = tracedStopScale(table, settings) * table.reach(u, disc, 1.);
+    const double lens = tracedStopScale(table, settings) * table.axialReach(u, disc, 1.);
     const double extent = (1. - ch) * disc + ch * lens;
 
     return (std::isfinite(extent) && (extent > 0.)) ? disc / extent : 1.;

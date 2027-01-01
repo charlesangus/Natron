@@ -662,7 +662,7 @@ Defocus::initializeKnobs()
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(this, tr("Size"));
     sizeKnob->setName(kDefocusParamSize);
     sizeKnob->setValueRole(eValueRoleSize);
-    sizeKnob->setHintToolTip(tr("Diameter of the bokeh, in pixel units (>=0). With a traced lens, the diameter of its whole kernel, aberrations included, scaled without changing its shape. Below one pixel the image is left unchanged."));
+    sizeKnob->setHintToolTip(tr("Diameter of the bokeh, in pixel units (>=0). With a traced lens, the diameter of its whole kernel at the frame centre, aberrations included, scaled without changing its shape; kernels towards the corners keep their size beside it. Below one pixel the image is left unchanged."));
     sizeKnob->setSpatial(true);
     sizeKnob->setMinimum(0.);
     sizeKnob->setMaximum(kMaxSize);

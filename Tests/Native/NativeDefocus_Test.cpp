@@ -1524,7 +1524,7 @@ TEST_F(NativeDefocusTest, TracedNegativeFilmbackOffsetBlursInfinity)
 
 // A manual size keeps its positive radius at infinity, so a negative offset leaves the traced table
 // at a real focus that agrees with it rather than racking it past infinity. That focus is far, where
-// the aberrations outgrow the defocus disc many times over, and the size bounds them all.
+// the aberrations outgrow the defocus disc many times over, and the size bounds them on the axis.
 TEST_F(NativeDefocusTest, TracedManualSizeIgnoresANegativeFilmbackOffset)
 {
     NodePtr source = makeBoxOverBlack(RectI(32, 24, 33, 25), { 1., 1., 1., 1. });
@@ -1565,11 +1565,20 @@ TEST_F(NativeDefocusTest, TracedManualSizeIgnoresANegativeFilmbackOffset)
     int haloX = 0;
     int haloY = 0;
     Defocus::halo(scaled, context, table.get(), &haloX, &haloY);
-    // Size 12 is a whole radius of 6 pixels, which the halo rounds up past the thinnest line.
+    double rx = 0.;
+    double ry = 0.;
+    Defocus::radii(scaled, context, &rx, &ry);
+    double infX = 0.;
+    double infY = 0.;
+    Defocus::radiiAtInfinity(scaled, context, &infX, &infY);
+    const double u = Defocus::tracedDefocus(scaled);
+    const double stop = tracedStopScale(*table, scaled.traced);
+    const double ch = scaled.traced.character;
+    // Size 12 is a whole on-axis radius of 6 pixels; the halo holds the kernels off the axis too.
+    EXPECT_NEAR((1. - ch) * rx + ch * stop * table->axialReach(u, rx, infX), 6., 1e-6);
+    EXPECT_NEAR((1. - ch) * ry + ch * stop * table->axialReach(u, ry, infY), 6., 1e-6);
     EXPECT_GE(haloX, 6);
-    EXPECT_LE(haloX, 7);
     EXPECT_GE(haloY, 6);
-    EXPECT_LE(haloY, 7);
     for (int y = kWindow.y1; y < kWindow.y2; ++y) {
         for (int x = kWindow.x1; x < kWindow.x2; ++x) {
             ASSERT_TRUE(std::isfinite(pixelAt(plane, x, y, 1))) << x << ", " << y;

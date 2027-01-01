@@ -857,6 +857,11 @@ namespace LensTrace {
         double reach(double u,
                      double radius,
                      double radiusAtInfinity) const;
+        // As reach(), of a lookup() at the field's centre alone: the on-axis kernel, which the
+        // entries towards and past the frame's corners may outreach many times over.
+        double axialReach(double u,
+                          double radius,
+                          double radiusAtInfinity) const;
         // Unique to this table among all built in the process, unlike its address.
         uint64_t serial() const { return _serial; }
 
@@ -1001,6 +1006,9 @@ namespace LensTrace {
         // Per u row, the most any entry of the row reaches, as absMax() is of all of them, and the
         // most its map and shift alone do. _plainRowReach is _rowReach before the phase image.
         std::vector<double> _rowReach, _rowMapReach, _plainRowReach;
+        // As the above, of the entries at the field's centre alone.
+        double _axialAbsMax = 0., _axialRelEnd = 0., _plainAxialAbsMax = 0., _plainAxialRelEnd = 0.;
+        std::vector<double> _rowAxialReach, _rowAxialMapReach, _plainRowAxialReach;
         uint64_t _serial = 0;
         size_t _meshBytes = 0;
         int _meshEntries = 0;

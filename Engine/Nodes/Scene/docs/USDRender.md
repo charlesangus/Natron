@@ -59,6 +59,11 @@ layer named after the AOV:
 - `albedo`, `coverage`, `diffuse`, `specular`, `reflection`, `refraction`,
   `emission`, `shadow` and `lightgroup:<name>`: the surface colour, the share of
   the pixel the surface covers, the shading lobes and one light group each.
+- `volume`: the light the volumes along each camera ray give off and scatter
+  towards the camera, premultiplied, in `R`, `G` and `B`, and their opacity in
+  `A`. It holds no surface light, and the surfaces behind the volumes do not
+  dim it. The beauty is the render without the volumes, dimmed by `1 - A`, plus
+  this layer. It is 0 where no volume is.
 - `CryptoObject00`, `CryptoMaterial00` and `CryptoAsset00`, with the next two
   digits for each further pair of ranks: Cryptomatte layers whose `R` and `B`
   hold the ids of two surfaces seen at the pixel, as floats, and `G` and `A`
@@ -184,6 +189,20 @@ is loaded in the Viewer.
     The defaults of Deep Max Samples, Deep Alpha Cull and Deep Occlusion
     Cutoff, 0, 0 and 1, leave the samples as they are; Deep Z Tolerance
     still merges surface samples at its default of 0.1.
+  - Natron Utility records every surface and every volume along the camera
+    ray. A volume's samples run from Z to a ZBack behind it, each covering a
+    stretch of the ray. One volume never takes more than half of Deep Working
+    Samples (`deepWorkingSamples`) for a pixel: a volume marched in more steps
+    than that merges neighbouring steps into one sample, so a long or finely
+    stepped volume never crowds out the surfaces. A camera ray's volume
+    samples stop at the surface it hits, so they never overlap it. The pixel
+    is then compacted with Deep Max Samples, Deep Alpha Cull and Deep
+    Occlusion Cutoff; Deep Merge Distance merges only surface samples, and
+    volume samples merge only to fit Deep Max Samples. Flattened, the samples
+    give the flat render. A deep render with volumes renders on the CPU: on Auto the GPU
+    falls back to it, and with Device set to GPU the node is an error. The
+    volumes' light is in the samples' colour but in no light group, shading
+    lobe or `volume` layer.
   - Deep output takes the same camera, resolution and renderer settings as the
     flat one; the renderer's deep settings choose how its samples are merged.
     Cycles' deep output is described under Deep output with Cycles.

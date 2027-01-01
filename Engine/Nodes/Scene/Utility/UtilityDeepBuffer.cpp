@@ -317,6 +317,7 @@ UtilityDeepBuffer::beginFrame(const WavefrontAovs& aovs,
     _bins.aovFloats = wavefrontDeepAovFloats(aovs);
     _bins.mergeDistance = settings.compaction.mergeDistance;
     _bins.colorFloats = settings.opacityOnly ? 0u : kKernelDeepColorFloats;
+    _bins.spanFloats = settings.volumes ? kKernelDeepSpanFloats : 0u;
     _storage.assign(std::size_t(_width) * _height * _bins.pixelFloats(), 0.f);
     _bins.data = _storage.data();
 
@@ -466,6 +467,10 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
                 uncovered = std::max(0.f, uncovered - share);
                 z[k] = bin[kKernelDeepZSum] / weight;
                 zback[k] = z[k];
+                if (_bins.spanFloats != 0 && bin[_bins.spanFloat() + 1] > bin[_bins.spanFloat()]) {
+                    z[k] = std::min(z[k], bin[_bins.spanFloat()]);
+                    zback[k] = std::max(zback[k], bin[_bins.spanFloat() + 1]);
+                }
                 scratch[0][k] = alpha;
                 for (std::size_t c = 0; c < colourChannels; ++c) {
                     scratch[1 + c][k] = bin[kKernelDeepColor + c] * toSample;

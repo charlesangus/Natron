@@ -538,6 +538,9 @@ struct Cursor {
     double t1 = 0.;
     double dt = 0.;
     std::uint64_t k = 0;
+    // The ray's segment record this source's steps add to now, -1 for none, and which of its equal stretches it is.
+    std::int64_t segment = -1;
+    std::uint64_t stretch = 0;
 
     double sampleT(double jitter) const
     {
@@ -628,6 +631,8 @@ struct PendingShadow {
     float tMax = 0.f;
     float time = 0.f;
     float contribution[3] = { 0.f, 0.f, 0.f };
+    // The segment's colour the light adds to as well; null for none.
+    float* segment = nullptr;
 };
 
 class ShadowQueue {
@@ -683,6 +688,11 @@ public:
 
                 for (int c = 0; c < 3; ++c) {
                     out[c] += _contributions[4 * i + c];
+                }
+                if (_pending[i].segment) {
+                    for (int c = 0; c < 3; ++c) {
+                        _pending[i].segment[c] += _contributions[4 * i + c];
+                    }
                 }
             }
         }
@@ -1122,7 +1132,8 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                    float* color,
                    float* transmittance,
                    UtilityVolumeMarchStats* stats,
-                   const UtilityVolumeCrossings* crossings)
+                   const UtilityVolumeCrossings* crossings,
+                   const UtilityVolumeSegments* segments)
 {
     const std::size_t n = rays.stride;
     const float inverseFourPi = 1.f / (4.f * kPi);
@@ -1161,6 +1172,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
         if (crossings) {
             crossings->source[ray] = -1;
             crossings->t[ray] = 0.f;
+        }
+        if (segments) {
+            segments->counts[ray] = 0;
         }
     }
     if (sources.empty() || !(params.stepRate > 0.f)) {
@@ -1237,6 +1251,42 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
         float* out = color + 4 * ray;
         float T = 1.f;
         std::uint64_t steps = 0;
+        UtilityVolumeSegment* records = segments ? segments->records + ray * segments->capacity : nullptr;
+        // Until the march ends, a record's alpha holds the optical depth of its steps and its colour the light they
+        // give as it reaches the camera.
+        const auto segmentOf = [&](Cursor& cursor, double t, double from, double to) -> UtilityVolumeSegment* {
+            if (!records) {
+                return nullptr;
+            }
+
+            const double span = cursor.t1 - cursor.t0;
+            const double scaled = span > 0. ? std::floor((t - cursor.t0) / span * segments->perSource) : 0.;
+            const std::uint64_t stretch = static_cast<std::uint64_t>(std::clamp(scaled, 0., static_cast<double>(segments->perSource - 1)));
+            std::uint32_t& used = segments->counts[ray];
+
+            if (cursor.segment < 0 || stretch != cursor.stretch) {
+                if (used < segments->capacity) {
+                    UtilityVolumeSegment& opened = records[used];
+
+                    opened = UtilityVolumeSegment();
+                    opened.front = static_cast<float>(from);
+                    opened.back = static_cast<float>(to);
+                    opened.source = static_cast<std::int32_t>(cursor.index);
+                    cursor.segment = used++;
+                }
+                cursor.stretch = stretch;
+            }
+            if (cursor.segment < 0) {
+                return nullptr;
+            }
+
+            UtilityVolumeSegment& record = records[cursor.segment];
+
+            record.front = std::min(record.front, static_cast<float>(from));
+            record.back = std::max(record.back, static_cast<float>(to));
+
+            return &record;
+        };
 
         while (!cursors.empty() && !(T < params.cutoff)) {
             std::size_t next = 0;
@@ -1312,6 +1362,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const float sigma = std::max(0.f, density) * std::max(0.f, shading.density);
             const float length = static_cast<float>((to - from) * worldLength);
             const float tau = sigma * length;
+            UtilityVolumeSegment* record = (cursor.emits || tau > 0.f) ? segmentOf(cursor, t, from, to) : nullptr;
 
             if (cursor.emits) {
                 const float field = cursor.emissionGrid     ? std::max(0.f, trilinear(*cursor.emissionAccessor, pe))
@@ -1322,6 +1373,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
 
                 for (int c = 0; c < 3; ++c) {
                     out[c] += through * field * shading.emission[c];
+                    if (record) {
+                        record->color[c] += through * field * shading.emission[c];
+                    }
                 }
             }
             if (!(tau > 0.f)) {
@@ -1342,6 +1396,11 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     out[0] += fromDomes.x;
                     out[1] += fromDomes.y;
                     out[2] += fromDomes.z;
+                    if (record) {
+                        record->color[0] += fromDomes.x;
+                        record->color[1] += fromDomes.y;
+                        record->color[2] += fromDomes.z;
+                    }
                 }
             }
             if (scatter.x > 0.f || scatter.y > 0.f || scatter.z > 0.f) {
@@ -1372,6 +1431,11 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                         out[0] += contribution.x;
                         out[1] += contribution.y;
                         out[2] += contribution.z;
+                        if (record) {
+                            record->color[0] += contribution.x;
+                            record->color[1] += contribution.y;
+                            record->color[2] += contribution.z;
+                        }
                         continue;
                     }
 
@@ -1390,6 +1454,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     shadow.contribution[0] = contribution.x;
                     shadow.contribution[1] = contribution.y;
                     shadow.contribution[2] = contribution.z;
+                    shadow.segment = record ? record->color : nullptr;
                     if (!queue.add(shadow)) {
                         return false;
                     }
@@ -1398,6 +1463,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const bool opaqueBefore = T < 0.5f;
 
             T *= std::exp(-tau);
+            if (record) {
+                record->alpha += tau;
+            }
             if (crossings && !opaqueBefore && T < 0.5f) {
                 crossings->source[ray] = static_cast<std::int32_t>(cursor.index);
                 crossings->t[ray] = static_cast<float>(t);
@@ -1407,7 +1475,33 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
         transmittance[ray] = T;
     }
 
-    return queue.flush() && !stop.load(std::memory_order_relaxed);
+    if (!queue.flush()) {
+        return false;
+    }
+    if (segments) {
+        for (std::size_t ray = rays.first; ray < rays.first + rays.count; ++ray) {
+            UtilityVolumeSegment* records = segments->records + ray * segments->capacity;
+            UtilityVolumeSegment* end = records + segments->counts[ray];
+
+            std::stable_sort(records, end, [](const UtilityVolumeSegment& a, const UtilityVolumeSegment& b) { return a.front < b.front; });
+
+            // The deep bins show each sample through the samples in front of it, in this order, so each record's own
+            // colour is what reached the camera over what those let through.
+            float through = 1.f;
+
+            for (UtilityVolumeSegment* record = records; record != end; ++record) {
+                const float alpha = 1.f - std::exp(-record->alpha);
+
+                for (int c = 0; c < 3; ++c) {
+                    record->color[c] = through > 0.f ? record->color[c] / through : 0.f;
+                }
+                record->alpha = alpha;
+                through *= 1.f - alpha;
+            }
+        }
+    }
+
+    return !stop.load(std::memory_order_relaxed);
 }
 
 NATRON_NAMESPACE_EXIT

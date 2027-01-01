@@ -4732,6 +4732,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
         deepParams.binAovFloats = deepBins->aovFloats;
         deepParams.colorFloats = deepBins->colorFloats;
+        deepParams.spanFloats = deepBins->spanFloats;
         deepParams.accumulate = 1u;
 
         const std::array<gpu::GpuBinding, 12> bindings = {
@@ -5112,6 +5113,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         { aovs.has(UtilityAov::Depth), depth, &readback.planes[utilityAovIndex(UtilityAov::Depth)], count * utilityAovPixelBytes(UtilityAov::Depth) },
         { aovs.has(UtilityAov::PrimId), primId, &readback.planes[utilityAovIndex(UtilityAov::PrimId)], count * utilityAovPixelBytes(UtilityAov::PrimId) },
         { aovs.has(UtilityAov::InstanceId), instanceId, &readback.planes[utilityAovIndex(UtilityAov::InstanceId)], count * utilityAovPixelBytes(UtilityAov::InstanceId) },
+        { aovs.has(UtilityAov::Volume) && marches, volumeColor, &readback.planes[utilityAovIndex(UtilityAov::Volume)], count * utilityAovPixelBytes(UtilityAov::Volume) },
         // Which of the bounces that ran had a path to trace.
         { ran > 0 && !defers, liveBounces, &flagReadback, ran * sizeof(std::uint32_t) },
     };
@@ -5128,6 +5130,11 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
                 continue;
             }
             if (gpu::GpuStatus s = rec.ctx().copyBuffer(*copy.source, 0, *copy.target, 0, copy.bytes); !s) {
+                return fail("WavefrontGpu could not read a batch back", s);
+            }
+        }
+        if (aovs.has(UtilityAov::Volume) && !marches) {
+            if (gpu::GpuStatus s = rec.ctx().fillBuffer(readback.planes[utilityAovIndex(UtilityAov::Volume)], count * utilityAovPixelBytes(UtilityAov::Volume), 0u); !s) {
                 return fail("WavefrontGpu could not read a batch back", s);
             }
         }
@@ -5606,6 +5613,13 @@ WavefrontGpu::recordPass(std::span<const WavefrontFrame> frames,
 
     const WavefrontRect& window = frame.window;
     const WavefrontDeepBins* deepBins = deepBinsOf(film);
+
+    if (deepBins && imp.volumeSourceCount > 0 && frame.mapping != WavefrontMapping::UvUnwrap) {
+        imp.outcome = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu does not lay volumes into deep samples" };
+
+        return false;
+    }
+
     UtilityRenderBuffer* deviceColor = imp.deviceColorOf(film);
     UtilityDeviceAovs* deviceAovs = nullptr;
     int row = 0;

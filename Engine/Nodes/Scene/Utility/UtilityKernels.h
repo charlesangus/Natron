@@ -442,6 +442,9 @@ struct KernelCryptomatteParams {
 const std::uint32_t kKernelDeepHeaderFloats = 3;
 const std::uint32_t kKernelDeepBaseFloats = 5;
 const std::uint32_t kKernelDeepColorFloats = 3;
+// After the colour, when the frame has volumes, the nearest front and farthest back view depth of the volume
+// fragments in a bin; a bin without any keeps a back no farther than its front.
+const std::uint32_t kKernelDeepSpanFloats = 2;
 // Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times the alpha they show,
 // then weight times each channel of the colour they show, and where a pixel's header keeps the weight of all its
 // samples and its bins in use. What a fragment shows is scaled by the transmittance of its sample's fragments in
@@ -483,6 +486,13 @@ struct KernelDeepBinsParams {
     std::uint32_t accumulate;
     // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for an opacity-only frame.
     std::uint32_t colorFloats;
+    // kKernelDeepSpanFloats when each bin keeps the view depths its volume fragments span, else 0; they follow the
+    // colour.
+    std::uint32_t spanFloats;
+    // For runDeepVolumeSegmentsKernel, the records each ray has.
+    std::uint32_t segments;
+    std::uint32_t padding0;
+    std::uint32_t padding1;
 };
 
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
@@ -853,6 +863,25 @@ void runDeepBinsKernel(const KernelDeepBinsParams& params,
                        float* bins,
                        float* aovOut,
                        std::size_t aovOutFloats);
+
+/**
+ * @brief Runs the C++ build of DeepBins.slang's utilityDeepVolumeSegments over the params.count camera rays of a deep
+ * frame's tile, before their bounce 0 hits are recorded: records each ray's stretches of volume as fragments in the
+ * bins of its pixel, whose bins then keep the view depths the stretches span. Per ray, counts holds how many of its
+ * params.segments records are in use, and per record spans holds the ray parameters of its front and back and
+ * colors its own premultiplied colour and alpha. aovOut holds params.aovRays records of AOVs laid out as the
+ * shading's, of aovOutFloats floats. MT-safe for tiles that do not overlap.
+ **/
+void runDeepVolumeSegmentsKernel(const KernelDeepBinsParams& params,
+                                 const float* rays,
+                                 const float* spans,
+                                 const std::uint32_t* counts,
+                                 const float* colors,
+                                 const float* weights,
+                                 const float* cameraRows,
+                                 float* bins,
+                                 float* aovOut,
+                                 std::size_t aovOutFloats);
 
 NATRON_NAMESPACE_EXIT
 

@@ -217,7 +217,8 @@ UtilityDeepFilm::UtilityDeepFilm(UtilityDeepBuffer& buffer,
     , _aovs(settings.opacityOnly ? WavefrontAovs() : flatAovs)
     , _cancel(cancel)
 {
-    _aovs.mask &= ~(utilityAovBit(UtilityAov::CryptoObject) | utilityAovBit(UtilityAov::CryptoMaterial) | utilityAovBit(UtilityAov::CryptoAsset));
+    _aovs.mask &= ~(utilityAovBit(UtilityAov::CryptoObject) | utilityAovBit(UtilityAov::CryptoMaterial) | utilityAovBit(UtilityAov::CryptoAsset)
+                    | utilityAovBit(UtilityAov::Volume));
     _aovs.set(UtilityAov::Color, !settings.opacityOnly);
     _aovs.set(UtilityAov::Deep, true);
     _bins = _buffer.beginFrame(_aovs, primvarName, settings);
@@ -299,6 +300,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
         bool showsBackground;
         // What additive points add to each pixel's sample, as many components as the values'; null for none.
         const float* added;
+        // The volumes are marched along every ray, so their plane holds a value where no surface was hit too.
+        bool takesMisses;
     };
     std::vector<Plane> planes;
 
@@ -325,6 +328,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             utilityAovInfo(aov).kind == UtilityAovKind::Filtered,
             aov == UtilityAov::Color || (index < 32 && ((kKernelLightingAovs >> index) & 1u)),
             aov == UtilityAov::Color ? tile.additiveColor : nullptr,
+            aov == UtilityAov::Volume,
         });
     }
     if (tile.lightGroups) {
@@ -344,6 +348,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                 true,
                 true,
                 nullptr,
+                false,
             });
         }
     }
@@ -363,7 +368,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             const unsigned int x = static_cast<unsigned int>(tile.rect.x + column);
 
             for (const Plane& plane : planes) {
-                const bool taken = hit || (plane.showsBackground && tile.background);
+                const bool taken = hit || plane.takesMisses || (plane.showsBackground && tile.background);
                 const unsigned char* pixel = taken ? plane.values + index * plane.bytes : nullptr;
 
                 for (UtilityRenderBuffer* buffer : *plane.buffers) {
@@ -1383,7 +1388,10 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
             if (deepBuffer) {
                 const TfToken primvarSuffix = boundAovPrimvar(frameBindings);
 
-                deepFilm.reset(new UtilityDeepFilm(*deepBuffer, film.aovs(), primvarSuffix.IsEmpty() ? std::string() : "primvars:" + primvarSuffix.GetString(), deep, &cancel));
+                UtilityDeepSettings frameDeep = deep;
+
+                frameDeep.volumes = !snapshot->volumeInstances.empty();
+                deepFilm.reset(new UtilityDeepFilm(*deepBuffer, film.aovs(), primvarSuffix.IsEmpty() ? std::string() : "primvars:" + primvarSuffix.GetString(), frameDeep, &cancel));
             }
             WavefrontFrame drawn = frame;
 

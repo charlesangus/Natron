@@ -310,7 +310,8 @@ wavefrontBaseAovs()
 inline WavefrontAovs
 wavefrontProducedAovs()
 {
-    return WavefrontAovs(wavefrontBaseAovs().mask | UtilityAovMask(kKernelDataAovs | kKernelLightingAovs) | utilityAovBit(UtilityAov::LightGroup));
+    return WavefrontAovs(wavefrontBaseAovs().mask | UtilityAovMask(kKernelDataAovs | kKernelLightingAovs) | utilityAovBit(UtilityAov::LightGroup)
+                         | utilityAovBit(UtilityAov::Volume));
 }
 
 // The AOVs of aovs that ShadeSurface writes into its aovOut binding, as KernelShadeParams::aovs takes them.
@@ -453,7 +454,7 @@ wavefrontDeepClosestAovs(const WavefrontAovs& aovs)
 
 /**
  * @brief Where an executor accumulates a deep frame's fragments: for each pixel of a width by height film,
- * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBaseFloats + colorFloats + aovFloats floats, laid out as
+ * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBaseFloats + colorFloats + spanFloats + aovFloats floats, laid out as
  * Kernels/DeepBins.slang describes. data holds every pixel's, zeroed before the frame's first pass, and stays
  * the film's; the executor adds to it with each pass's samples, MT-safe for tiles that do not overlap.
  **/
@@ -468,6 +469,9 @@ struct WavefrontDeepBins {
     float mergeDistance = 0.001f;
     // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for bins that hold opacity only.
     std::uint32_t colorFloats = kKernelDeepColorFloats;
+    // kKernelDeepSpanFloats when the bins keep the depths their volume fragments span, or 0 for a frame without
+    // volumes.
+    std::uint32_t spanFloats = 0;
 
     // Whether the bins hold opacity only, which the camera rays decide alone: an executor then samples no lights and
     // follows no bounce, its rays going on only through the surfaces that let them.
@@ -478,6 +482,12 @@ struct WavefrontDeepBins {
 
     // Where a bin's AOV floats start.
     std::size_t baseFloats() const
+    {
+        return kKernelDeepBaseFloats + std::size_t(colorFloats) + std::size_t(spanFloats);
+    }
+
+    // Where a bin's span floats start, when spanFloats is set.
+    std::size_t spanFloat() const
     {
         return kKernelDeepBaseFloats + std::size_t(colorFloats);
     }

@@ -60,10 +60,12 @@ struct UtilityDeepSettings {
     // Whether the host reads none of the flat AOVs bound beside the deep AOV, so that their pass is not drawn; set by
     // the deep AOV's binding.
     bool flatUnread = false;
+    // Whether the frame has volumes, whose fragments span depths; set from the scene rather than by a render setting.
+    bool volumes = false;
 
     bool operator==(const UtilityDeepSettings& other) const
     {
-        return opacityOnly == other.opacityOnly && flatUnread == other.flatUnread && compaction.mergeDistance == other.compaction.mergeDistance && compaction.maxSamples == other.compaction.maxSamples
+        return opacityOnly == other.opacityOnly && flatUnread == other.flatUnread && volumes == other.volumes && compaction.mergeDistance == other.compaction.mergeDistance && compaction.maxSamples == other.compaction.maxSamples
             && compaction.alphaCull == other.compaction.alphaCull && compaction.occlusionCutoff == other.compaction.occlusionCutoff
             && workingSamples == other.workingSamples;
     }

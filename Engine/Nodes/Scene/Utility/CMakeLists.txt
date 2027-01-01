@@ -16,13 +16,14 @@ slang_add_kernel(utility_shade_lights ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ShadeL
 slang_add_kernel(utility_resolve_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ResolveHits.slang ENTRY utilityResolveHits CPP)
 slang_add_kernel(utility_cryptomatte ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Cryptomatte.slang ENTRY utilityCryptomatte CPP)
 slang_add_kernel(utility_deep_bins ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/DeepBins.slang ENTRY utilityDeepBins CPP)
+slang_add_kernel(utility_deep_volume_segments ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/DeepBins.slang ENTRY utilityDeepVolumeSegments CPP)
 slang_add_kernel(utility_point_pixels ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/PointPixels.slang ENTRY utilityPointPixels CPP)
 target_link_libraries(NatronEngine PRIVATE utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits
-                      utility_cryptomatte utility_deep_bins utility_point_pixels)
+                      utility_cryptomatte utility_deep_bins utility_deep_volume_segments utility_point_pixels)
 # At -O0 every generated Slang vector op is an out-of-line call, which makes Debug renders several times
 # slower. Release builds these at -O2 with no fast-math, so the output does not change.
 foreach(_kernel utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits
-                utility_cryptomatte utility_deep_bins utility_point_pixels)
+                utility_cryptomatte utility_deep_bins utility_deep_volume_segments utility_point_pixels)
     target_compile_options(${_kernel} PRIVATE $<$<CONFIG:Debug>:-O2>)
 endforeach()
 

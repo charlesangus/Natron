@@ -73,10 +73,12 @@
 
 #include <QTemporaryDir>
 
+#include "Engine/DeepPixelOps.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/Utility/Kernels/FogNoise.h"
@@ -639,6 +641,29 @@ public:
         buffer->Unmap();
 
         return value;
+    }
+
+    // The frame's deep samples, which setAovs() must have asked for; an invalid buffer, with a failure, if none came.
+    HydraDeepBuffer deep() const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(TfToken("deep"));
+
+        if (!buffer) {
+            ADD_FAILURE() << "no deep buffer";
+
+            return HydraDeepBuffer();
+        }
+        buffer->Resolve();
+
+        const VtValue resource = buffer->GetResource(false);
+
+        if (!resource.IsHolding<HydraDeepBuffer>()) {
+            ADD_FAILURE() << "the deep buffer holds no samples";
+
+            return HydraDeepBuffer();
+        }
+
+        return resource.UncheckedGet<HydraDeepBuffer>();
     }
 
     float leftOf() const
@@ -3387,3 +3412,267 @@ TEST(NatronUtilityVolumeTest, RasterBuildsNoShadowGrid)
     }
 }
 #endif // NATRON_HAVE_GPU
+
+namespace {
+// The fog box over a lit card 2 behind its back face and wider than it. fog: whether the box is active.
+std::string
+litFogOverCard(bool fog)
+{
+    return std::string("over \"World\" {\n")
+        + (fog ? "" : "    over \"Fog\" (\n        active = false\n    ) {\n    }\n")
+        + "    def Mesh \"Card\" {\n"
+          "        float3[] extent = [(-3.5, -3.5, -3), (3.5, 3.5, -3)]\n"
+          "        int[] faceVertexCounts = [4]\n"
+          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+          "        point3f[] points = [(-3.5, -3.5, -3), (3.5, -3.5, -3), (3.5, 3.5, -3), (-3.5, 3.5, -3)]\n"
+          "    }\n"
+          "    def DomeLight \"Sky\" {\n"
+          "        float inputs:intensity = 1\n"
+          "    }\n"
+          "    def DistantLight \"Sun\" {\n"
+          "        float inputs:intensity = 2\n"
+          "        float3 xformOp:rotateXYZ = (-30, 20, 0)\n"
+          "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n"
+          "    }\n"
+          "}\n";
+}
+
+// How far a card inside the fog box, at z -0.0625, lies in front of the fixture's camera. It falls inside one of the
+// box's deep samples rather than on a boundary between two, so the holdout has to cut that sample.
+constexpr float kCardInFogDistance = 10.0625f;
+
+// The card inside the fog box, and no fog.
+const char* const kCardInsideTheBox = "over \"World\" {\n"
+                                      "    over \"Fog\" (\n"
+                                      "        active = false\n"
+                                      "    ) {\n"
+                                      "    }\n"
+                                      "    def Mesh \"Card\" {\n"
+                                      "        float3[] extent = [(-3.5, -3.5, -0.0625), (3.5, 3.5, -0.0625)]\n"
+                                      "        int[] faceVertexCounts = [4]\n"
+                                      "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                      "        point3f[] points = [(-3.5, -3.5, -0.0625), (3.5, -3.5, -0.0625), (3.5, 3.5, -0.0625), (-3.5, 3.5, -0.0625)]\n"
+                                      "    }\n"
+                                      "}\n";
+
+// One sample per pixel through a box filter a pixel wide, so that a pixel's flat colour is its own sample's, as its
+// deep samples are.
+void
+samplePixelsAlone(CameraRender* render)
+{
+    render->setSetting(kUtilitySettingPixelFilter, VtValue(TfToken(kUtilityFilterBox)));
+    render->setSetting(kUtilitySettingFilterWidth, VtValue(1.f));
+}
+
+void
+setCompactionOff(CameraRender* render)
+{
+    render->setSetting(kUtilitySettingDeepMergeDistance, VtValue(0.f));
+    render->setSetting(kUtilitySettingDeepMaxSamples, VtValue(0));
+    render->setSetting(kUtilitySettingDeepAlphaCull, VtValue(0.f));
+    render->setSetting(kUtilitySettingDeepOcclusionCutoff, VtValue(1.f));
+}
+
+GfVec4f
+flattenDeep(const HydraDeepBuffer& deep,
+            int x,
+            int y)
+{
+    const int a = deep.channelIndex("A");
+    const int r = deep.channelIndex("R");
+    const int g = deep.channelIndex("G");
+    const int b = deep.channelIndex("B");
+    GfVec4f out(0.f);
+
+    EXPECT_TRUE(a >= 0 && r >= 0 && g >= 0 && b >= 0);
+    if (a < 0 || r < 0 || g < 0 || b < 0) {
+        return out;
+    }
+
+    const std::uint32_t px = static_cast<std::uint32_t>(x);
+    const std::uint32_t py = static_cast<std::uint32_t>(y);
+
+    for (std::uint32_t s = 0; s < deep.sampleCount(px, py); ++s) {
+        const float remaining = 1.f - out[3];
+
+        out[0] += deep.channel(r, px, py)[s] * remaining;
+        out[1] += deep.channel(g, px, py)[s] * remaining;
+        out[2] += deep.channel(b, px, py)[s] * remaining;
+        out[3] += deep.channel(a, px, py)[s] * remaining;
+    }
+
+    return out;
+}
+
+// The pixels of the middle row the fog box covers, and some of the card beside it.
+std::vector<int>
+middleRowColumns()
+{
+    std::vector<int> columns;
+
+    for (int x = 4; x < kCamSize - 4; x += 3) {
+        columns.push_back(x);
+    }
+
+    return columns;
+}
+
+// Renders the fog box over the card with the deep AOV bound beside the colour, and checks that every pixel of the
+// middle row flattens to its flat colour within tolerance and keeps no more than workingSamples samples.
+void
+expectDeepFlattensToTheBeauty(int workingSamples,
+                              float stepRate,
+                              float tolerance)
+{
+    CameraRender render(litFogOverCard(true), kFogBoxScene);
+
+    samplePixelsAlone(&render);
+    setCompactionOff(&render);
+    render.setSetting(kUtilitySettingDeepWorkingSamples, VtValue(workingSamples));
+    render.setSetting(kUtilitySettingVolumeStepRate, VtValue(stepRate));
+    render.setAovs({ TfToken("deep") });
+    render.render(1.);
+
+    const HydraDeepBuffer deep = render.deep();
+
+    ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+    ASSERT_GE(deep.channelIndex("ZBack"), 0);
+
+    const int zback = deep.channelIndex("ZBack");
+    const int z = deep.channelIndex("Z");
+    const std::uint32_t middle = static_cast<std::uint32_t>(kCamSize / 2);
+    bool volumetric = false;
+
+    for (std::uint32_t s = 0; s < deep.sampleCount(middle, kCamMiddleY); ++s) {
+        volumetric = volumetric || deep.channel(zback, middle, kCamMiddleY)[s] > deep.channel(z, middle, kCamMiddleY)[s];
+    }
+    EXPECT_TRUE(volumetric) << "the fog left no volumetric sample";
+    for (int x : middleRowColumns()) {
+        const GfVec4f flat = render.pixel(x, kCamMiddleY);
+        const GfVec4f flattened = flattenDeep(deep, x, kCamMiddleY);
+
+        EXPECT_LE(deep.sampleCount(static_cast<std::uint32_t>(x), kCamMiddleY), static_cast<std::uint32_t>(workingSamples)) << "pixel " << x;
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(flat[c], flattened[c], tolerance * std::max(1.f, std::abs(flat[c]))) << "channel " << c << " of pixel " << x;
+        }
+    }
+}
+} // anon namespace
+
+TEST(NatronUtilityVolumeTest, TheBeautyIsTheSurfacesDimmedByTheVolumeAovOverThem)
+{
+    CameraRender fog(litFogOverCard(true), kFogBoxScene);
+    CameraRender bare(litFogOverCard(false), kFogBoxScene);
+
+    fog.setAovs({ TfToken("volume") });
+    fog.render(1.);
+    bare.render(1.);
+
+    const std::uint32_t middle = static_cast<std::uint32_t>(kCamSize / 2);
+    const GfVec4f middleVolume = fog.pixelAt<GfVec4f>(TfToken("volume"), middle, kCamMiddleY);
+
+    EXPECT_NEAR(1.f - std::exp(-kFogDensity * kFogDepth), middleVolume[3], 0.01f);
+    EXPECT_GT(middleVolume[0] + middleVolume[1] + middleVolume[2], 0.f) << "the fog took no light";
+    EXPECT_GT(bare.pixel(middle, kCamMiddleY)[0], 0.f) << "the card took no light";
+    for (int x : middleRowColumns()) {
+        const GfVec4f beauty = fog.pixel(x, kCamMiddleY);
+        const GfVec4f surfaces = bare.pixel(x, kCamMiddleY);
+        const GfVec4f volume = fog.pixelAt<GfVec4f>(TfToken("volume"), x, kCamMiddleY);
+        const float transmittance = 1.f - volume[3];
+
+        for (int c = 0; c < 4; ++c) {
+            const float expected = surfaces[c] * transmittance + volume[c];
+
+            EXPECT_NEAR(expected, beauty[c], 1e-4f * std::max(1.f, std::abs(expected))) << "channel " << c << " of pixel " << x;
+        }
+    }
+    EXPECT_EQ(GfVec4f(0.f), fog.pixelAt<GfVec4f>(TfToken("volume"), 1, 1)) << "a pixel the box misses";
+}
+
+TEST(NatronUtilityVolumeTest, TheDeepFogFlattensToTheBeauty)
+{
+    expectDeepFlattensToTheBeauty(static_cast<int>(kWavefrontDefaultDeepSlots), 1.f, 1e-4f);
+}
+
+TEST(NatronUtilityVolumeTest, ManyStepsOfDeepFogStayWithinTheWorkingSamples)
+{
+    // Steps a twentieth of the default long put some four hundred through the box, far more than the 8 bins each
+    // pixel has.
+    expectDeepFlattensToTheBeauty(8, 0.05f, 1e-3f);
+}
+
+TEST(NatronUtilityVolumeTest, ADeepHoldoutInsideTheFogCutsThePartBehindIt)
+{
+    CameraRender fog(std::string(), kFogBoxScene);
+    CameraRender card(kCardInsideTheBox, kFogBoxScene);
+
+    for (CameraRender* render : { &fog, &card }) {
+        samplePixelsAlone(render);
+        setCompactionOff(render);
+        render->setAovs({ TfToken("deep") });
+        render->render(1.);
+    }
+
+    const HydraDeepBuffer fogDeep = fog.deep();
+    const HydraDeepBuffer cardDeep = card.deep();
+
+    ASSERT_TRUE(fogDeep.valid()) << fogDeep.invalidReason();
+    ASSERT_TRUE(cardDeep.valid()) << cardDeep.invalidReason();
+
+    const std::uint32_t x = static_cast<std::uint32_t>(kCamSize / 2);
+    const std::uint32_t y = kCamMiddleY;
+    const auto viewOf = [x, y](const HydraDeepBuffer& deep, std::vector<const float*>* channels) {
+        DeepPixelView view;
+
+        channels->clear();
+        for (std::size_t c = 2; c < deep.channelNames.size(); ++c) {
+            channels->push_back(deep.channel(static_cast<int>(c), x, y));
+        }
+        view.z = deep.channel(deep.channelIndex("Z"), x, y);
+        view.zback = deep.channel(deep.channelIndex("ZBack"), x, y);
+        view.channels = channels->data();
+        view.numChannels = static_cast<int>(channels->size());
+        view.alphaChannelIndex = deep.channelIndex("A") - 2;
+        view.numSamples = static_cast<int>(deep.sampleCount(x, y));
+
+        return view;
+    };
+    std::vector<const float*> fogChannels;
+    std::vector<const float*> cardChannels;
+    const DeepPixelView fogPixel = viewOf(fogDeep, &fogChannels);
+    const DeepPixelView cardPixel = viewOf(cardDeep, &cardChannels);
+
+    ASSERT_EQ(0, fogDeep.channelIndex("Z"));
+    ASSERT_EQ(1, fogDeep.channelIndex("ZBack"));
+    ASSERT_EQ(1, cardPixel.numSamples);
+    EXPECT_NEAR(kCardInFogDistance, cardPixel.z[0], 1e-3);
+    EXPECT_NEAR(1.f, cardPixel.channels[cardPixel.alphaChannelIndex][0], 1e-4f);
+
+    DeepHoldoutMatte holdout;
+
+    DeepPixelOps::prepareHoldoutMatte(cardPixel, &holdout);
+
+    const int count = DeepPixelOps::heldOutSampleCount(fogPixel, holdout);
+    DeepPixelScratch out;
+
+    out.reset(fogPixel.numChannels, fogPixel.alphaChannelIndex);
+    out.setSampleCount(count);
+    DeepPixelOps::holdOutSamples(fogPixel, &holdout, out.view());
+
+    const float* alpha = out.channel(fogPixel.alphaChannelIndex);
+    float whole = 0.f;
+    float kept = 0.f;
+
+    for (int s = 0; s < fogPixel.numSamples; ++s) {
+        whole += fogPixel.channels[fogPixel.alphaChannelIndex][s] * (1.f - whole);
+    }
+    for (int s = 0; s < count; ++s) {
+        if (out.z()[s] >= kCardInFogDistance + 1e-3) {
+            EXPECT_NEAR(0.f, alpha[s], 1e-5f) << "a sample behind the card at " << out.z()[s];
+        }
+        kept += alpha[s] * (1.f - kept);
+    }
+    EXPECT_NEAR(1.f - std::exp(-kFogDensity * kFogDepth), whole, 0.01f);
+    // The box's front face is at distance 9 and its density is constant.
+    EXPECT_NEAR(1.f - std::exp(-kFogDensity * (kCardInFogDistance - 9.f)), kept, 0.01f);
+}

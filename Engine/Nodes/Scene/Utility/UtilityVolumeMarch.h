@@ -237,6 +237,31 @@ struct UtilityVolumeCrossings {
     float* t = nullptr;
 };
 
+// One stretch of a volume along a camera ray, as a deep frame's sample holds it.
+struct UtilityVolumeSegment {
+    // The ray parameters of the stretch's front and back, as tMax and far are.
+    float front = 0.f;
+    float back = 0.f;
+    // The stretch's own premultiplied colour and alpha, over nothing: what shows of it through the stretches in front
+    // is this times their transmittance.
+    float color[3] = { 0.f, 0.f, 0.f };
+    float alpha = 0.f;
+    // Its source, an index in the march's sources.
+    std::int32_t source = -1;
+};
+
+// Per ray of the stride, the stretches of volume the march crossed, front to back.
+struct UtilityVolumeSegments {
+    // The stretches each source may give a ray: the steps of a source coalesce into at most this many, splitting its
+    // clipped ray into as many equal stretches.
+    std::uint32_t perSource = 1;
+    // The records of each ray, perSource times the sources' count, one ray after another.
+    UtilityVolumeSegment* records = nullptr;
+    std::size_t capacity = 0;
+    // Per ray, how many of its records are in use.
+    std::uint32_t* counts = nullptr;
+};
+
 struct UtilityVolumeMarchStats {
     std::uint64_t samples = 0;
     std::uint64_t shadowRays = 0;
@@ -253,7 +278,7 @@ struct UtilityVolumeMarchStats {
  * its albedo at each step, with no rays, dimmed by the source's first shadow grid where it has one. For each ray i
  * from first, writes to color[4 * i] the volume's premultiplied colour with
  * alpha 1 - T, and to transmittance[i] T, what of the surface behind shows through; with crossings, the sample that
- * takes T below one half. The stop flag is polled
+ * takes T below one half; with segments, the stretches the light and alpha came from. The stop flag is polled
  * between rays, every few hundred steps and at each batch of shadow rays; returns false when it ended the march.
  * MT-safe for distinct outputs.
  **/
@@ -266,7 +291,8 @@ bool utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                         float* color,
                         float* transmittance,
                         UtilityVolumeMarchStats* stats = nullptr,
-                        const UtilityVolumeCrossings* crossings = nullptr);
+                        const UtilityVolumeCrossings* crossings = nullptr,
+                        const UtilityVolumeSegments* segments = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

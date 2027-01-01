@@ -11,6 +11,8 @@ import AovData;
 // per light group. closestAovs: the bits of those whose value a merged bin takes from its heavier contributor.
 // accumulate: nonzero for a batch whose slots are its pixels, where colorTotal holds each pixel's colour and a
 // later bounce's colorOut is added to it here. colorFloats: 3, or 0 when the bins keep no colour (opacity only).
+// spanFloats: 2 when each bin keeps the view depths its volume fragments span, else 0. segments: for
+// utilityDeepVolumeSegments, the records each ray has.
 struct DeepBinsParams
 {
     uint count;
@@ -33,6 +35,10 @@ struct DeepBinsParams
     uint binAovFloats;
     uint accumulate;
     uint colorFloats;
+    uint spanFloats;
+    uint segments;
+    uint padding0;
+    uint padding1;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
@@ -70,7 +76,8 @@ static const uint kHeaderShown = 2;
 // the AOVs: a weighted sum as shown for every one that is not in closestAovs, premultiplied by the fragment's alpha
 // unless it is a lighting AOV, which comes premultiplied like the colour; for those in closestAovs the value of the
 // fragment that showed most in the bin. Every sum is a share of the pixel, so bins add, whichever fragments they
-// hold, and the shares of all the bins add up to the pixel's flat colour.
+// hold, and the shares of all the bins add up to the pixel's flat colour. With spanFloats, the colour is followed by
+// the nearest front and farthest back of the volume fragments in the bin, both 0 while it holds none.
 static const uint kBaseFloats = 5;
 static const uint kZSum = 0;
 static const uint kWeightSum = 1;
@@ -79,9 +86,32 @@ static const uint kTag = 3;
 static const uint kSampleAlpha = 4;
 static const uint kColor = 5;
 
-uint binBase()
+uint spanAt()
 {
     return kBaseFloats + params.colorFloats;
+}
+
+uint binBase()
+{
+    return kBaseFloats + params.colorFloats + params.spanFloats;
+}
+
+bool hasSpan(uint at)
+{
+    return bins[at + spanAt() + 1] > bins[at + spanAt()];
+}
+
+void widenSpan(uint at, float front, float back)
+{
+    if (params.spanFloats == 0 || !(back > front))
+        return;
+    if (hasSpan(at)) {
+        bins[at + spanAt()] = min(bins[at + spanAt()], front);
+        bins[at + spanAt() + 1] = max(bins[at + spanAt() + 1], back);
+    } else {
+        bins[at + spanAt()] = front;
+        bins[at + spanAt() + 1] = back;
+    }
 }
 
 uint binFloats()
@@ -276,6 +306,10 @@ void startBin(uint at, uint pixel, float z, float3 color, float alpha, float wei
     bins[at + kTag] = tag;
     bins[at + kSampleAlpha] = alpha;
     setColour(at, weight * shown * color);
+    if (params.spanFloats != 0) {
+        bins[at + spanAt()] = 0.0;
+        bins[at + spanAt() + 1] = 0.0;
+    }
     startAovs(at, pixel, weight * shown, weight * alpha * shown);
 }
 
@@ -323,6 +357,8 @@ void mergeBins(uint front, uint back, float tag)
             bins[front + kColor + c] += bins[back + kColor + c];
     }
     bins[front + kAlpha] += bins[back + kAlpha];
+    if (params.spanFloats != 0 && hasSpan(back))
+        widenSpan(front, bins[back + spanAt()], bins[back + spanAt() + 1]);
 }
 
 /**
@@ -502,4 +538,56 @@ void utilityDeepBins(uint3 id : SV_DispatchThreadID)
 
     if (live && !chained)
         nextPaths[id.x].counters.y |= (slot + 1) << kDeepSlotShift;
+}
+
+float viewDepth(float3 origin, float3 direction, float t)
+{
+    return -dot(cameraRows[2], float4(origin + t * direction, 1.0));
+}
+
+/**
+ * @brief Records the stretches of volume in front of a tile's count camera rays, before the rays' own hits: a
+ * fragment for each, at the view depth of its middle, whose bin keeps the depths of its front and back. The CPU march
+ * hands the stretches over in the bindings a bounce's hits take otherwise, front to back: hitIds holds how many each
+ * ray has, of segments records a ray, and per record hitSurface holds the ray parameters of its front and back and
+ * colorOut its own premultiplied colour and alpha. aovOut holds each record's AOVs, aovRays records of them.
+ **/
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void utilityDeepVolumeSegments(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= params.count || params.tileWidth == 0)
+        return;
+
+    const uint x = params.tileX + id.x % params.tileWidth;
+    const uint y = params.tileY + id.x / params.tileWidth;
+
+    if (x >= params.filmWidth || y >= params.filmHeight)
+        return;
+
+    const float weight = weights[id.x];
+
+    if (!(weight > 0.0))
+        return;
+
+    const uint pixelStart = (y * params.filmWidth + x) * (kHeaderFloats + params.slotCount * binFloats());
+    const float3 origin = float3(rays[kRayOriginX * params.count + id.x], rays[kRayOriginY * params.count + id.x], rays[kRayOriginZ * params.count + id.x]);
+    const float3 direction = float3(rays[kRayDirectionX * params.count + id.x], rays[kRayDirectionY * params.count + id.x], rays[kRayDirectionZ * params.count + id.x]);
+    const uint stretches = min(hitIds[id.x], params.segments);
+
+    for (uint s = 0; s < stretches; ++s) {
+        const uint record = id.x * params.segments + s;
+        const float4 color = colorOut[record];
+        const float front = viewDepth(origin, direction, hitSurface[2 * record]);
+        const float back = viewDepth(origin, direction, hitSurface[2 * record + 1]);
+
+        if (any(isnan(color)) || any(isinf(color)) || (color.w <= 0.0 && all(color.xyz == float3(0.0))))
+            continue;
+        if (isnan(front) || isinf(front) || isnan(back) || isinf(back))
+            continue;
+
+        const uint slot = insertFragment(pixelStart, record, 0.5 * (front + back), color.xyz, color.w, weight, float(params.sampleTag));
+
+        widenSpan(binAt(pixelStart, slot), min(front, back), max(front, back));
+    }
 }

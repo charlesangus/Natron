@@ -179,6 +179,7 @@ extern "C" void utilityPointPixels(KernelVarying*, void* entryPointParams, void*
 extern "C" void utilityShadeLights(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityCryptomatte(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityDeepBins(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityDeepVolumeSegments(KernelVarying*, void* entryPointParams, void* globalParams);
 
 NATRON_NAMESPACE_ENTER
 
@@ -472,7 +473,7 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
 
     KernelVarying varying = varyingFor(count);
     const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
-    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBaseFloats + params.colorFloats + params.binAovFloats);
+    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBaseFloats + params.colorFloats + params.spanFloats + params.binAovFloats);
     DeepBinsGlobals globals {
         { rays, count * kKernelRayArrays },
         { hitSurface, count * 3 },
@@ -490,6 +491,47 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
     };
 
     utilityDeepBins(&varying, nullptr, &globals);
+}
+
+void
+runDeepVolumeSegmentsKernel(const KernelDeepBinsParams& params,
+                            const float* rays,
+                            const float* spans,
+                            const std::uint32_t* counts,
+                            const float* colors,
+                            const float* weights,
+                            const float* cameraRows,
+                            float* bins,
+                            float* aovOut,
+                            std::size_t aovOutFloats)
+{
+    const std::size_t count = params.count;
+
+    if (count == 0 || params.segments == 0) {
+        return;
+    }
+
+    KernelVarying varying = varyingFor(count);
+    const std::size_t records = count * params.segments;
+    const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
+    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBaseFloats + params.colorFloats + params.spanFloats + params.binAovFloats);
+    DeepBinsGlobals globals {
+        { rays, count * kKernelRayArrays },
+        { spans, records * 2 },
+        { counts, count },
+        { colors, records },
+        { nullptr, 0 },
+        { nullptr, 0 },
+        { nullptr, 0 },
+        { weights, count },
+        { cameraRows, kKernelCameraRows },
+        { bins, pixels * pixelFloats },
+        { aovOut, aovOut ? aovOutFloats : 0 },
+        { nullptr, 0 },
+        &params,
+    };
+
+    utilityDeepVolumeSegments(&varying, nullptr, &globals);
 }
 
 NATRON_NAMESPACE_EXIT

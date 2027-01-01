@@ -304,7 +304,8 @@ wavefrontWindowDepth(const KernelShadeParams& params,
  * @brief Marches the tile's camera rays through the volumes in front of their hits, a row at a time, leaving in
  * volumeColor the premultiplied light and opacity they add and in volumeTransmittance what they let through from
  * behind, and in crossings, when given, the sample past which each ray's volumes are more opaque than not. Shadow
- * rays go through the same occlusion path as the surfaces'. Returns false when stop ended it.
+ * rays go through the same occlusion path as the surfaces'. segments, when given, takes the stretches the light and
+ * opacity came from. Returns false when stop ended it.
  **/
 bool
 marchTileVolumes(const WavefrontFrame& frame,
@@ -319,7 +320,8 @@ marchTileVolumes(const WavefrontFrame& frame,
                  std::uint64_t& shadowRaysTraced,
                  std::vector<float>* volumeColor,
                  std::vector<float>* volumeTransmittance,
-                 const UtilityVolumeCrossings* crossings)
+                 const UtilityVolumeCrossings* crossings,
+                 const UtilityVolumeSegments* segments)
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const KernelShadeBuffers tableBuffers = tables.buffers();
@@ -402,7 +404,7 @@ marchTileVolumes(const WavefrontFrame& frame,
         }
         marched.first = static_cast<std::size_t>(row) * static_cast<std::size_t>(rect.width);
         if (!utilityVolumeMarch(*volumes.sources, volumes.lights, params, marched, traceShadows, stop, volumeColor->data(), volumeTransmittance->data(),
-                                nullptr, crossings)) {
+                                nullptr, crossings, segments)) {
             return false;
         }
     }
@@ -486,10 +488,11 @@ renderTile(const WavefrontFrame& frame,
 
     std::vector<float> additiveColor;
     // Volumes sit over the surfaces behind them, which the film composites only through its additive colour.
-    const bool marchesVolumes = volumes.sources && !volumes.sources->empty() && frame.mapping != WavefrontMapping::UvUnwrap && wanted.has(UtilityAov::Color) && !deep;
+    // A deep frame lays the volumes into its bins as fragments of their own instead.
+    const bool marchesVolumes = volumes.sources && !volumes.sources->empty() && frame.mapping != WavefrontMapping::UvUnwrap && (wanted.has(UtilityAov::Color) || deep);
     std::vector<float> volumeColor;
     std::vector<float> volumeTransmittance;
-    const bool recordsCrossings = marchesVolumes
+    const bool recordsCrossings = marchesVolumes && !deep
         && (wanted.has(UtilityAov::Depth) || wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId) || wanted.has(UtilityAov::CryptoObject)
             || wanted.has(UtilityAov::CryptoMaterial) || wanted.has(UtilityAov::CryptoAsset));
     std::vector<std::int32_t> crossingSource;
@@ -502,9 +505,23 @@ renderTile(const WavefrontFrame& frame,
         crossings.source = crossingSource.data();
         crossings.t = crossingT.data();
     }
+
+    std::vector<UtilityVolumeSegment> segmentRecords;
+    std::vector<std::uint32_t> segmentCounts;
+    UtilityVolumeSegments segments;
+
+    if (marchesVolumes && deep) {
+        // Half the Working Samples per volume leaves the rest for the surfaces behind it and for other volumes.
+        segments.perSource = std::max<std::uint32_t>(1u, deepBins->slotCount / 2u);
+        segments.capacity = static_cast<std::size_t>(segments.perSource) * volumes.sources->size();
+        segmentRecords.resize(count * segments.capacity);
+        segmentCounts.assign(count, 0u);
+        segments.records = segmentRecords.data();
+        segments.counts = segmentCounts.data();
+    }
     if (marchesVolumes
         && !marchTileVolumes(frame, rect, tracer, tables, volumes, rays.data(), hits.t, params.pixels[3], stop, shadowRaysTraced, &volumeColor, &volumeTransmittance,
-                             recordsCrossings ? &crossings : nullptr)) {
+                             recordsCrossings ? &crossings : nullptr, (marchesVolumes && deep) ? &segments : nullptr)) {
         return 0;
     }
 
@@ -592,8 +609,57 @@ renderTile(const WavefrontFrame& frame,
         deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
         deepParams.binAovFloats = deepBins->aovFloats;
         deepParams.colorFloats = deepBins->colorFloats;
+        deepParams.spanFloats = deepBins->spanFloats;
         runDeepBinsKernel(deepParams, rayArrays, surface, ids, colorOut, reinterpret_cast<const std::uint32_t*>(paths), nextRays.data(),
                           reinterpret_cast<std::uint32_t*>(nextPaths.data()), weights.data(), cameraRows.data(), deepBins->data, aovOut.data(), aovOut.size());
+    };
+
+    // Records the tile's stretches of volume in the bins, in front of the surfaces bounce 0 records behind them.
+    const auto recordVolumeSegments = [&](const UtilityVolumeSegments& marched) {
+        const std::size_t records = count * marched.capacity;
+        const std::size_t perRecordFloats = wavefrontAovFloats(wanted);
+        std::vector<float> spans(records * 2);
+        std::vector<float> colors(records * 4);
+        std::vector<float> recordAovs(records * (perRecordFloats + (deepIds ? 2 : 0)), 0.f);
+
+        for (std::size_t r = 0; r < records; ++r) {
+            const UtilityVolumeSegment& record = marched.records[r];
+
+            spans[2 * r] = record.front;
+            spans[2 * r + 1] = record.back;
+            std::copy(record.color, record.color + 3, colors.begin() + 4 * r);
+            colors[4 * r + 3] = record.alpha;
+            if (deepIds && record.source >= 0) {
+                const UtilityVolumeSource& source = (*volumes.sources)[static_cast<std::size_t>(record.source)];
+
+                std::memcpy(&recordAovs[perRecordFloats * records + r], &source.primId, sizeof(float));
+                std::memcpy(&recordAovs[(perRecordFloats + 1) * records + r], &source.instanceId, sizeof(float));
+            }
+        }
+
+        KernelDeepBinsParams deepParams {};
+
+        deepParams.count = static_cast<std::uint32_t>(count);
+        deepParams.tileX = static_cast<std::uint32_t>(rect.x);
+        deepParams.tileY = static_cast<std::uint32_t>(rect.y);
+        deepParams.tileWidth = static_cast<std::uint32_t>(rect.width);
+        deepParams.filmWidth = deepBins->width;
+        deepParams.filmHeight = deepBins->height;
+        deepParams.slotCount = deepBins->slotCount;
+        deepParams.sampleTag = static_cast<std::uint32_t>(std::max(0, frame.sampling.sampleIndex)) + 1u;
+        deepParams.mergeDistance = deepBins->mergeDistance;
+        deepParams.aovs = dataAovs;
+        deepParams.lightGroups = lightGroups;
+        deepParams.ids = deepIds ? 1u : 0u;
+        deepParams.aovRays = static_cast<std::uint32_t>(records);
+        deepParams.binAovs = wavefrontDeepAovs(wanted);
+        deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
+        deepParams.binAovFloats = deepBins->aovFloats;
+        deepParams.colorFloats = deepBins->colorFloats;
+        deepParams.spanFloats = deepBins->spanFloats;
+        deepParams.segments = static_cast<std::uint32_t>(marched.capacity);
+        runDeepVolumeSegmentsKernel(deepParams, rays.data(), spans.data(), marched.counts, colors.data(), weights.data(), cameraRows.data(), deepBins->data,
+                                    recordAovs.empty() ? nullptr : recordAovs.data(), recordAovs.size());
     };
 
     // Shades n hits into colorOut, every light batch, and on the first queues each path's next ray.
@@ -659,6 +725,9 @@ renderTile(const WavefrontFrame& frame,
     buffers.nextPaths = nextPaths.data();
     if (!shade(params, count, color.data())) {
         return 0;
+    }
+    if (deep && !segmentRecords.empty()) {
+        recordVolumeSegments(segments);
     }
     if (deep) {
         recordDeep(0, count, rays.data(), hitSurface.data(), hitIds.data(), color.data(), nullptr);
@@ -738,7 +807,7 @@ renderTile(const WavefrontFrame& frame,
         }
     }
 
-    if (marchesVolumes) {
+    if (marchesVolumes && !deep) {
         if (additiveColor.empty()) {
             additiveColor.assign(count * 4, 0.f);
         }
@@ -786,6 +855,10 @@ renderTile(const WavefrontFrame& frame,
         hitGeometry = crossedGeometry.data();
     }
 
+    if (wanted.has(UtilityAov::Volume) && (!marchesVolumes || deep)) {
+        volumeColor.assign(count * 4, 0.f);
+    }
+
     WavefrontTile tile;
 
     tile.rect = rect;
@@ -796,6 +869,7 @@ renderTile(const WavefrontFrame& frame,
         { UtilityAov::Depth, depth.data() },
         { UtilityAov::PrimId, primId.data() },
         { UtilityAov::InstanceId, instanceId.data() },
+        { UtilityAov::Volume, volumeColor.data() },
     };
 
     for (const std::pair<UtilityAov, const void*>& plane : planes) {

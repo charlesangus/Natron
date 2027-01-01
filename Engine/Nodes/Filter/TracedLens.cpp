@@ -700,23 +700,28 @@ tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
         return std::string();
     }
     const std::string offset = shortNumber(clamp.filmbackOffsetMm) + " mm";
-    if (clamp.sensorInside) {
-        return "The Filmback Offset puts the sensor inside the lens; rendering at an offset of " + offset + ".";
-    }
     const double unit = (millimetresPerUnit > 0.) ? millimetresPerUnit : 1.;
     const std::string distance = shortNumber(clamp.focusDistanceMm / unit) + (unitName.empty() ? std::string() : " " + unitName);
-    if (!clamp.nearFocus) {
+    if (!clamp.sensorInside && !clamp.nearFocus) {
         if (!std::isnan(clamp.filmbackOffsetMm)) {
             return "The front anamorphic group cannot travel far enough to focus at an offset of " + offset + "; rendering with the group at the end of its travel.";
         }
 
         return "The front anamorphic group cannot travel far enough to focus at " + distance + "; rendering at " + distance + " with the group at the end of its travel.";
     }
-    if (!std::isnan(clamp.filmbackOffsetMm)) {
-        return "The lens cannot focus closer than " + distance + "; rendering at an offset of " + offset + ".";
+    std::string warning;
+    if (clamp.sensorInside) {
+        warning = "The Filmback Offset puts the sensor inside the lens; rendering at an offset of " + offset + ".";
+    } else if (!std::isnan(clamp.filmbackOffsetMm)) {
+        warning = "The lens cannot focus closer than " + distance + "; rendering at an offset of " + offset + ".";
+    } else {
+        warning = "The lens cannot focus closer than " + distance + "; rendering at " + distance + ".";
+    }
+    if (clamp.frontGroupLimit) {
+        warning += " The front anamorphic group cannot travel far enough to focus there either, so it renders at the end of its travel.";
     }
 
-    return "The lens cannot focus closer than " + distance + "; rendering at " + distance + ".";
+    return warning;
 }
 
 double

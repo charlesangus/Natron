@@ -328,7 +328,7 @@ TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
                         }
                         const float* out = &k.mesh[2 * ((size_t)j * n + i)];
                         const float* in = &k.mesh[2 * ((size_t)b * n + a)];
-                        // The closest true pair in this row is 0.0008 mm apart, at a fold of the spot.
+                        // The closest true pair in this row is 0.0009 mm apart, at a fold of the spot.
                         EXPECT_GT(std::hypot(out[0] - in[0], out[1] - in[1]), 3e-4)
                             << "vertex (" << i << ", " << j << ") on (" << a << ", " << b << ") at field " << x << ", " << y;
                         ++pairs;
@@ -1821,6 +1821,57 @@ TEST(LensTable, AnamorphicFilmbackOffsetMeetsXAndY)
     }
 }
 
+// Near the smallest Filmback Offset that moves the front group off its focus for infinity, the split
+// at the infinity spacing crosses the one focusFrontGroup() keeps the spacing under. Solving the gap
+// and the held object in turn could alternate there between the kept spacing and the moved one and
+// never settle; every offset around that edge must solve with x and y together.
+TEST(LensTable, AnamorphicFilmbackOffsetSolvesWhereTheGroupFirstMoves)
+{
+    AnamorphicCase c = anamorphicFixture();
+    c.p.fNumber = 32.;
+    c.p.sensorLimitMm = -std::numeric_limits<double>::infinity();
+    LensFocusReach reach;
+    std::string error;
+    ASSERT_TRUE(LensTable::focusReach(c.lens, catalogue(), c.p, &reach, &error)) << error;
+    const double f = c.p.focalLengthMm;
+    const auto focusAt = [&](double offset, LensTable::LensFocus* out) {
+        LensTableParams p = c.p;
+        p.filmbackOffsetMm = offset;
+        std::string why;
+        const bool ok = LensTable::focus(c.lens, catalogue(), p, out, &why);
+        EXPECT_TRUE(ok) << offset << ": " << why;
+
+        return ok;
+    };
+    LensTable::LensFocus focus;
+    double kept = 1e-9 * f;
+    ASSERT_TRUE(focusAt(kept, &focus));
+    const double infinitySpacing = focus.lens.surfaces[kFixtureFrontGap].spacing;
+    double moved = f * f / (12000. - reach.pupilToFrontFocusMm);
+    ASSERT_TRUE(focusAt(moved, &focus));
+    ASSERT_NE(infinitySpacing, focus.lens.surfaces[kFixtureFrontGap].spacing);
+    for (int it = 0; it < 64; ++it) {
+        const double mid = std::sqrt(kept * moved);
+        if ((mid <= kept) || (mid >= moved) || !focusAt(mid, &focus)) {
+            break;
+        }
+        (focus.lens.surfaces[kFixtureFrontGap].spacing == infinitySpacing ? kept : moved) = mid;
+    }
+    int failures = 0;
+    for (int k = -40; k <= 40; ++k) {
+        const double offset = moved * (1. + 2.5e-4 * k);
+        if (!focusAt(offset, &focus)) {
+            ++failures;
+            continue;
+        }
+        const double S = focus.clamp.focusDistanceMm;
+        double xZ = 0., yZ = 0.;
+        meridianFoci(focus.lens, c.p, S, &xZ, &yZ);
+        EXPECT_LT(std::fabs(xZ - yZ), 0.02) << offset;
+    }
+    EXPECT_EQ(failures, 0);
+}
+
 // The sensor's limit holds an anamorphic lens's Filmback Offset as it does any lens's: every offset
 // past it builds at the limit, its front group where the limit puts it.
 TEST(LensTable, AnamorphicHeldFocusIsMonotoneInTheFilmbackOffset)
@@ -1858,6 +1909,24 @@ TEST(LensTable, AnamorphicHeldFocusIsMonotoneInTheFilmbackOffset)
         previousOffset = focus.clamp.filmbackOffsetMm;
         previousFocus = focus.clamp.focusDistanceMm;
     }
+}
+
+// A Focus Distance nearer than the closest focus of a lens whose front group already stops short of
+// 2 m clamps twice: the focus moves out to the closest focus and the group still cannot reach it,
+// and the build reports both.
+TEST(LensTable, AnamorphicFrontGroupLimitIsReportedBesideTheClosestFocus)
+{
+    const AnamorphicCase c = wideFilmBack();
+    LensTableParams p = c.p;
+    p.focusDistanceMm = 1.;
+    LensTable::LensFocus focus;
+    std::string error;
+    ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), p, &focus, &error)) << error;
+    EXPECT_TRUE(focus.clamp.nearFocus);
+    EXPECT_TRUE(focus.clamp.frontGroupLimit);
+    bool limited = false;
+    ASSERT_TRUE(LensTable::frontGroupLimited(c.lens, catalogue(), p, &limited, &error)) << error;
+    EXPECT_TRUE(limited);
 }
 
 TEST(LensTable, AnamorphicChiefRaysAreFoundAcrossTheFixturesField)

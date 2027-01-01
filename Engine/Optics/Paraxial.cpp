@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace Natron {
@@ -366,19 +367,45 @@ namespace Optics {
 
             return false;
         }
+        ParaxialFacts y;
+        if (!paraxialFacts(lens, &y, error, mediumIndex, Meridian::YZ)) {
+            return false;
+        }
+        double lo = 0., hi = 0.;
+        frontGroupTravel(lens, gap, std::fabs(y.effectiveFocalLength), mediumIndex, &lo, &hi);
+
+        return focusFrontGroup(lens, [distanceMm](const Prescription&) { return distanceMm; }, gap, mediumIndex, lo, hi, spacing, limited, error);
+    }
+
+    bool
+    focusFrontGroup(const Prescription& lens,
+                    const std::function<double(const Prescription&)>& distanceOf,
+                    int gap,
+                    const std::vector<double>& mediumIndex,
+                    double minSpacing,
+                    double maxSpacing,
+                    double* spacing,
+                    bool* limited,
+                    std::string* error)
+    {
+        if (gap < 0 || (size_t)gap + 1 >= lens.surfaces.size()) {
+            *error = "the focus gap has no surface behind it";
+
+            return false;
+        }
         ParaxialFacts y, x;
         if (!paraxialFacts(lens, &y, error, mediumIndex, Meridian::YZ) || !paraxialFacts(lens, &x, error, mediumIndex, Meridian::XZ)) {
             return false;
         }
         const double f = std::fabs(y.effectiveFocalLength);
-        double lo = 0., hi = 0.;
-        frontGroupTravel(lens, gap, f, mediumIndex, &lo, &hi);
+        const double lo = minSpacing, hi = maxSpacing;
 
         Prescription trial = lens;
         const auto splitAt = [&](double d) {
             trial.surfaces[gap].spacing = d;
+            const double distanceMm = distanceOf(trial);
 
-            return meridianSplit(trial, distanceMm, mediumIndex);
+            return std::isnan(distanceMm) ? distanceMm : meridianSplit(trial, distanceMm, mediumIndex);
         };
         const double design = lens.surfaces[gap].spacing;
         const double tolerance = 1e-6 * f;

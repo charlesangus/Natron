@@ -1705,6 +1705,30 @@ TEST_F(NativeDefocusTest, TracedFilmbackOffsetInsideTheLensRendersAndWarns)
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
 }
 
+// A front group at the end of its travel is named whichever other clamp the warning leads with.
+TEST(TracedFocusWarning, NamesTheFrontGroupBesideAnotherClamp)
+{
+    const std::string group = "front anamorphic group cannot travel far enough";
+    LensTrace::LensFocusClamp closest;
+    closest.nearFocus = true;
+    closest.frontGroupLimit = true;
+    closest.focusDistanceMm = 70.;
+    const std::string closestWarning = tracedFocusWarning(closest, 1000., "m");
+    EXPECT_NE(closestWarning.find("cannot focus closer than 0.07 m"), std::string::npos) << closestWarning;
+    EXPECT_NE(closestWarning.find(group), std::string::npos) << closestWarning;
+
+    LensTrace::LensFocusClamp inside;
+    inside.sensorInside = true;
+    inside.frontGroupLimit = true;
+    inside.filmbackOffsetMm = -12.5;
+    const std::string insideWarning = tracedFocusWarning(inside, 1000., "m");
+    EXPECT_NE(insideWarning.find("sensor inside the lens"), std::string::npos) << insideWarning;
+    EXPECT_NE(insideWarning.find(group), std::string::npos) << insideWarning;
+
+    inside.frontGroupLimit = false;
+    EXPECT_EQ(tracedFocusWarning(inside, 1000., "m").find(group), std::string::npos);
+}
+
 TEST(BokehHighlightShape, DefaultsMatchTheLinearBoostBitForBit)
 {
     BokehHighlight h;

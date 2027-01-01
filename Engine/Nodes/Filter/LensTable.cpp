@@ -37,7 +37,10 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Engine/Nodes/Filter/LensStageLog.h"
@@ -2711,6 +2714,18 @@ namespace LensTrace {
             };
         }
 
+        // The air gap a front anamorphic group focuses by, -1 for a lens the sensor alone focuses,
+        // the gap's travel from the lens's design state, which every focus shares, and its spacing for
+        // infinity when that solves.
+        struct FrontGroup {
+            int gap = -1;
+            double minSpacing = 0.;
+            double maxSpacing = 0.;
+            bool infinitySolved = false;
+            double infinitySpacing = 0.;
+            std::string infinityError;
+        };
+
         // A build up to its sensor plane, which LensTable::focus() shares so that a lens diagram's
         // sensor is exactly the render's.
         struct FocusedBuild {
@@ -2738,13 +2753,14 @@ namespace LensTrace {
             // Entries a trace of the sensor's limit traced.
             int limitTraces = 0;
             // The air gap a front anamorphic group focuses by, or -1 for a lens the sensor alone
-            // focuses. By a Filmback Offset, the lens with that gap focused for infinity, at its full
-            // aperture, and its last vertex, which the sensor stays the same distance behind as the
-            // gap moves.
+            // focuses, with its travel. By a Filmback Offset, the lens with that gap focused for
+            // infinity, at its full aperture, and its last vertex, which the sensor stays the same
+            // distance behind as the gap moves.
+            FrontGroup front;
             int frontGap = -1;
             int stop = -1;
             Optics::Prescription infinityWork;
-            double infinityLastZ = 0.;
+            double infinityLastZ = std::numeric_limits<double>::quiet_NaN();
             std::vector<double> greenIor;
             const Optics::GlassCatalogue* catalogue = nullptr;
         };
@@ -2856,11 +2872,78 @@ namespace LensTrace {
             return system;
         }
 
-        // work with its front group's air gap, after surface gap, focused at distanceMm, and its
-        // paraxial facts.
+        template <typename T>
+        void
+        appendBytes(std::string* key,
+                    const T& v)
+        {
+            key->append(reinterpret_cast<const char*>(&v), sizeof(v));
+        }
+
+        // work's front group, as the lens at a build's focal length and green indices gives it. The
+        // gap search takes dozens of solves and the render's focus warning asks for it every frame,
+        // so the last few lenses' answers are kept.
+        FrontGroup
+        frontGroupOf(const Optics::Prescription& work,
+                     const std::vector<double>& ior)
+        {
+            std::string key;
+            appendBytes(&key, work.surfaces.size());
+            for (const Optics::Surface& s : work.surfaces) {
+                appendBytes(&key, (int)s.type);
+                appendBytes(&key, s.curvature);
+                appendBytes(&key, s.spacing);
+                appendBytes(&key, s.semiDiameter);
+                appendBytes(&key, s.conic);
+                appendBytes(&key, s.nd);
+                appendBytes(&key, s.vd);
+                appendBytes(&key, s.curvatureX);
+                appendBytes(&key, s.conicX);
+                appendBytes(&key, s.rotationRadius);
+                appendBytes(&key, s.coefficients.size());
+                for (const double c : s.coefficients) {
+                    appendBytes(&key, c);
+                }
+            }
+            appendBytes(&key, ior.size());
+            for (const double n : ior) {
+                appendBytes(&key, n);
+            }
+
+            static std::mutex mutex;
+            static std::vector<std::pair<std::string, FrontGroup>> kept;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                for (const std::pair<std::string, FrontGroup>& entry : kept) {
+                    if (entry.first == key) {
+                        return entry.second;
+                    }
+                }
+            }
+
+            FrontGroup g;
+            g.gap = Optics::frontFocusGap(work, ior);
+            Optics::ParaxialFacts y;
+            if ((g.gap >= 0) && Optics::paraxialFacts(work, &y, &g.infinityError, ior)) {
+                Optics::frontGroupTravel(work, g.gap, std::fabs(y.effectiveFocalLength), ior, &g.minSpacing, &g.maxSpacing);
+                bool limited = false;
+                g.infinitySolved = Optics::focusFrontGroup(work, std::numeric_limits<double>::infinity(), g.gap, ior, &g.infinitySpacing, &limited, &g.infinityError);
+            }
+
+            std::lock_guard<std::mutex> lock(mutex);
+            if (kept.size() >= 16) {
+                kept.erase(kept.begin());
+            }
+            kept.emplace_back(key, g);
+
+            return g;
+        }
+
+        // work with its front group's air gap focused at distanceMm, within the group's travel, and
+        // its paraxial facts.
         bool
         moveFrontGroup(Optics::Prescription* work,
-                       int gap,
+                       const FrontGroup& front,
                        double distanceMm,
                        const std::vector<double>& ior,
                        Optics::ParaxialFacts* facts,
@@ -2868,10 +2951,11 @@ namespace LensTrace {
                        std::string* error)
         {
             double spacing = 0.;
-            if (!Optics::focusFrontGroup(*work, distanceMm, gap, ior, &spacing, limited, error)) {
+            const auto at = [distanceMm](const Optics::Prescription&) { return distanceMm; };
+            if (!Optics::focusFrontGroup(*work, at, front.gap, ior, front.minSpacing, front.maxSpacing, &spacing, limited, error)) {
                 return false;
             }
-            work->surfaces[gap].spacing = spacing;
+            work->surfaces[front.gap].spacing = spacing;
 
             return Optics::paraxialFacts(*work, facts, error, ior);
         }
@@ -2881,14 +2965,19 @@ namespace LensTrace {
         // carries with it. The closest focus stays the design's.
         bool
         infinityFocused(Optics::Prescription* work,
-                        int gap,
+                        const FrontGroup& front,
                         const std::vector<double>& ior,
                         Optics::ParaxialFacts* facts,
                         LensFocusReach* reach,
                         std::string* error)
         {
-            bool limited = false;
-            if (!moveFrontGroup(work, gap, std::numeric_limits<double>::infinity(), ior, facts, &limited, error)) {
+            if (!front.infinitySolved) {
+                *error = front.infinityError;
+
+                return false;
+            }
+            work->surfaces[front.gap].spacing = front.infinitySpacing;
+            if (!Optics::paraxialFacts(*work, facts, error, ior)) {
                 return false;
             }
             reach->backFocusZ = facts->backFocusZ;
@@ -2913,11 +3002,11 @@ namespace LensTrace {
         // A front group focused by a Filmback Offset. The sensor sits offsetMm past infinityWork's
         // paraxial focus for infinity and stays that far behind the last vertex as the gap moves;
         // the gap brings together the x-z and y-z images of the object whose y-z image is on the
-        // sensor, *distanceMm from the entrance pupil. The gap and that object are solved in turn,
-        // which settles in a few rounds since a move of the gap barely moves the object.
+        // sensor, *distanceMm from the entrance pupil. That object moves with the gap, so it is found
+        // afresh for every spacing the one bracketed solve tries.
         bool
         frontGroupForOffset(const Optics::Prescription& infinityWork,
-                            int gap,
+                            const FrontGroup& front,
                             const std::vector<double>& ior,
                             double offsetMm,
                             Optics::Prescription* work,
@@ -2931,27 +3020,47 @@ namespace LensTrace {
                 return false;
             }
             const double behind = atInfinity.backFocusZ - infinityWork.layout().back().vertexZ + offsetMm;
-            // Well under the split focusFrontGroup() keeps, yet over the gap its root leaves.
-            const double tolerance = 1e-7 * std::fabs(atInfinity.effectiveFocalLength);
-            double S = heldFocusDistance(infinityWork, atInfinity, behind);
-            double spacing = infinityWork.surfaces[gap].spacing;
-            for (int it = 0; it < 32; ++it) {
-                *work = infinityWork;
-                if (!moveFrontGroup(work, gap, S, ior, facts, limited, error)) {
-                    return false;
-                }
-                S = heldFocusDistance(*work, *facts, behind);
-                const double moved = work->surfaces[gap].spacing;
-                if (std::fabs(moved - spacing) <= tolerance) {
-                    *distanceMm = S;
+            const auto held = [&ior, behind](const Optics::Prescription& trial) {
+                Optics::ParaxialFacts trialFacts;
+                std::string ignored;
 
-                    return true;
-                }
-                spacing = moved;
+                return Optics::paraxialFacts(trial, &trialFacts, &ignored, ior) ? heldFocusDistance(trial, trialFacts, behind) : std::numeric_limits<double>::quiet_NaN();
+            };
+            double spacing = 0.;
+            if (!Optics::focusFrontGroup(infinityWork, held, front.gap, ior, front.minSpacing, front.maxSpacing, &spacing, limited, error)) {
+                return false;
             }
-            *error = "the front group's focus does not settle";
+            *work = infinityWork;
+            work->surfaces[front.gap].spacing = spacing;
+            if (!Optics::paraxialFacts(*work, facts, error, ior)) {
+                return false;
+            }
+            *distanceMm = heldFocusDistance(*work, *facts, behind);
 
-            return false;
+            return true;
+        }
+
+        // The focus p asks for, within the lens's reach: a focus distance nearer than the closest
+        // focus moves out to it, and a Filmback Offset past the largest comes back to it, with
+        // nearFocus set. The sensor's own limit is the build's to apply.
+        void
+        reachableFocus(const LensTableParams& p,
+                       const LensFocusReach& reach,
+                       double* distanceMm,
+                       double* offsetMm,
+                       LensFocusClamp* clamp)
+        {
+            *distanceMm = p.focusDistanceMm;
+            *offsetMm = p.filmbackOffsetMm;
+            if (!std::isnan(p.filmbackOffsetMm)) {
+                if (*offsetMm > reach.largestOffsetMm) {
+                    *offsetMm = reach.largestOffsetMm;
+                    clamp->nearFocus = true;
+                }
+            } else if ((*distanceMm > 0.) && (*distanceMm < reach.closestFocusMm)) {
+                *distanceMm = reach.closestFocusMm;
+                clamp->nearFocus = true;
+            }
         }
 
         // A table's defocus rows, taking every stride-th.
@@ -3019,7 +3128,7 @@ namespace LensTrace {
                 return true;
             }
             Optics::ParaxialFacts facts;
-            if (!frontGroupForOffset(f.infinityWork, f.frontGap, f.greenIor, offsetMm, &out->work, &facts, &out->S, &out->limited, error)) {
+            if (!frontGroupForOffset(f.infinityWork, f.front, f.greenIor, offsetMm, &out->work, &facts, &out->S, &out->limited, error)) {
                 return false;
             }
             out->work.surfaces[f.stop].semiDiameter = f.stopR;
@@ -3263,17 +3372,8 @@ namespace LensTrace {
             // nearest it reaches, the kernels' shape untouched.
             const bool byOffset = !std::isnan(p.filmbackOffsetMm);
             LensFocusClamp clamp;
-            double offset = p.filmbackOffsetMm;
-            double S = p.focusDistanceMm;
-            if (byOffset) {
-                if (offset > reach.largestOffsetMm) {
-                    offset = reach.largestOffsetMm;
-                    clamp.nearFocus = true;
-                }
-            } else if ((S > 0.) && (S < reach.closestFocusMm)) {
-                S = reach.closestFocusMm;
-                clamp.nearFocus = true;
-            }
+            double offset = 0., S = 0.;
+            reachableFocus(p, reach, &S, &offset, &clamp);
             if (!byOffset && (!std::isfinite(S) || (S == 0.))) {
                 return fail("cannot focus at that distance");
             }
@@ -3282,25 +3382,31 @@ namespace LensTrace {
             // every distance, and the sensor then focuses the back group as for any lens. The gap's
             // travel is a mechanical bound, so it is solved at the full aperture. By a Filmback
             // Offset the lens starts from its focus for infinity, which the offset is measured from.
-            const int frontGap = aniso ? Optics::frontFocusGap(work, greenIor) : -1;
+            const FrontGroup front = aniso ? frontGroupOf(work, greenIor) : FrontGroup();
+            const int frontGap = front.gap;
             Optics::Prescription infinityWork;
             if (frontGap >= 0) {
                 Optics::Prescription atInfinity = work;
                 Optics::ParaxialFacts infinityFacts;
-                if (!infinityFocused(&atInfinity, frontGap, greenIor, &infinityFacts, &reach, &why)) {
-                    return fail(why);
-                }
+                // A focus distance never reads the infinity focus, only the reach measured there, so
+                // its failure fails only a Filmback Offset's build.
+                const bool infinity = infinityFocused(&atInfinity, front, greenIor, &infinityFacts, &reach, &why);
                 if (byOffset) {
+                    if (!infinity) {
+                        return fail(why);
+                    }
                     work = atInfinity;
                     facts = infinityFacts;
                 } else {
                     bool limited = false;
-                    if (!moveFrontGroup(&work, frontGap, S, greenIor, &facts, &limited, &why)) {
+                    if (!moveFrontGroup(&work, front, S, greenIor, &facts, &limited, &why)) {
                         return fail(why);
                     }
                     clamp.frontGroupLimit = limited;
                 }
-                infinityWork = atInfinity;
+                if (infinity) {
+                    infinityWork = atInfinity;
+                }
             }
             work.surfaces[stop].semiDiameter = stopR;
 
@@ -3324,10 +3430,13 @@ namespace LensTrace {
             out->shared = shared;
             out->zEP = zEP;
             out->reach = reach;
+            out->front = front;
             out->frontGap = frontGap;
             out->stop = stop;
             out->infinityWork = infinityWork;
-            out->infinityLastZ = lastZ;
+            if (!infinityWork.surfaces.empty()) {
+                out->infinityLastZ = infinityWork.layout().back().vertexZ;
+            }
             out->greenIor = greenIor;
             out->catalogue = &catalogue;
 
@@ -3516,8 +3625,8 @@ namespace LensTrace {
             Optics::ParaxialFacts facts;
             std::vector<double> greenIor;
             if (paraxialWork(lens, catalogue, p, &work, &facts, &greenIor, &why) && reachOf(work, facts, p.focalLengthMm, out, &why)) {
-                const int gap = anamorphic(lens) ? Optics::frontFocusGap(work, greenIor) : -1;
-                if ((gap < 0) || infinityFocused(&work, gap, greenIor, &facts, out, &why)) {
+                const FrontGroup front = anamorphic(lens) ? frontGroupOf(work, greenIor) : FrontGroup();
+                if ((front.gap < 0) || infinityFocused(&work, front, greenIor, &facts, out, &why)) {
                     return true;
                 }
             }
@@ -3546,19 +3655,20 @@ namespace LensTrace {
         if ((lens.stopIndex() < 0) || !(p.focalLengthMm > 0.)) {
             why = "the lens has no focus";
         } else if (paraxialWork(lens, catalogue, p, &work, &facts, &greenIor, &why) && reachOf(work, facts, p.focalLengthMm, &reach, &why)) {
-            const int gap = anamorphic(lens) ? Optics::frontFocusGap(work, greenIor) : -1;
-            if (gap < 0) {
+            const FrontGroup front = anamorphic(lens) ? frontGroupOf(work, greenIor) : FrontGroup();
+            if (front.gap < 0) {
                 return true;
             }
+            LensFocusClamp clamp;
+            double S = 0., offset = 0.;
+            reachableFocus(p, reach, &S, &offset, &clamp);
             if (std::isnan(p.filmbackOffsetMm)) {
-                const double S = ((p.focusDistanceMm > 0.) && (p.focusDistanceMm < reach.closestFocusMm)) ? reach.closestFocusMm : p.focusDistanceMm;
-                if (moveFrontGroup(&work, gap, S, greenIor, &facts, limited, &why)) {
+                if (moveFrontGroup(&work, front, S, greenIor, &facts, limited, &why)) {
                     return true;
                 }
-            } else if (infinityFocused(&work, gap, greenIor, &facts, &reach, &why)) {
+            } else if (infinityFocused(&work, front, greenIor, &facts, &reach, &why)) {
                 Optics::Prescription moved;
-                double S = 0.;
-                if (frontGroupForOffset(work, gap, greenIor, std::min(p.filmbackOffsetMm, reach.largestOffsetMm), &moved, &facts, &S, limited, &why)) {
+                if (frontGroupForOffset(work, front, greenIor, offset, &moved, &facts, &S, limited, &why)) {
                     return true;
                 }
             }

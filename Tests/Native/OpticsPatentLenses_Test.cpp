@@ -516,14 +516,16 @@ recordedClosestFocusMm(const LensInfo& info)
 
 } // namespace
 
-// Every bundled front anamorphic focuses by its front group's air gap from 12 m in to 2 m, bringing
-// the x and y images together. A lens the gap's travel cannot reach stops at its limit, still far
+// Every bundled front anamorphic focuses by its front group's air gap at 12 m, 2 m and the close
+// focus its notes record, bringing the x and y images together, and only the known rear anamorphics
+// focus by the sensor alone. A lens the gap's travel cannot reach stops at its limit, still far
 // closer than the sensor alone gets it, but fails here by id: each one goes to the user rather than
 // to a tweak of that lens. The known clamped lenses must still clamp, with the split still well below
 // the sensor-only one; one that stops clamping is listed as well, as its entry would hide a change.
 TEST(OpticsPatentLenses, FrontGroupFocusBringsXAndYTogether)
 {
     const std::vector<std::string> knownClamped = { "Venus Laowa/nanomorph-35mm-t2.4" };
+    const std::vector<std::string> knownRear = { "Servicevision/scorpiolens-130mm-t2.8" };
     std::vector<std::string> clamped, sensorOnly, unclampedKnown;
     int knownSeen = 0;
     int audited = 0;
@@ -565,9 +567,6 @@ TEST(OpticsPatentLenses, FrontGroupFocusBringsXAndYTogether)
             moved.surfaces[gap].spacing = spacing;
             const double split = std::fabs(meridianSplit(moved, distances[k], ior));
             splits[k] = split / f;
-            if (k == 2) {
-                continue;
-            }
             if (limited) {
                 limitedAnywhere = true;
                 EXPECT_LT(split, 0.25 * std::fabs(meridianSplit(lens, distances[k], ior))) << info.id << " at " << distances[k] << " mm";
@@ -601,7 +600,8 @@ TEST(OpticsPatentLenses, FrontGroupFocusBringsXAndYTogether)
     for (const std::string& id : sensorOnly) {
         sensorOnlyIds += " " + id;
     }
-    EXPECT_TRUE(clamped.empty()) << "front group at its travel limit between 2 m and 12 m:" << clampedIds << "\nfocused by the sensor alone:" << sensorOnlyIds;
+    EXPECT_TRUE(clamped.empty()) << "front group at its travel limit at 2 m, 12 m or the recorded close focus:" << clampedIds;
+    EXPECT_TRUE(sensorOnly == knownRear) << "focused by the sensor alone:" << sensorOnlyIds;
 }
 
 INSTANTIATE_TEST_CASE_P(Bundled, OpticsPatentLens, ::testing::ValuesIn(checkedPatentLensIds()));

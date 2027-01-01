@@ -278,7 +278,7 @@ public:
     void useClock(std::function<std::chrono::steady_clock::time_point()> now);
 
     /**
-     * @brief Lowers the memory budget an update compares the scene's acceleration structures with, so that
+     * @brief Lowers the memory budget an update compares the scene's acceleration structures and points with, so that
      * tests can exceed it. Without this the budget is the device-local heap's that VK_EXT_memory_budget
      * reports, and nothing is compared without the extension. An update over it fails with OutOfMemory.
      **/
@@ -286,6 +286,9 @@ public:
 
     // The top-level structures the last update split the scene's instances over.
     std::size_t instanceStructureCount() const;
+
+    // The structures, points and build scratch the last update compared with the memory budget; 0 when it compared none.
+    std::uint64_t budgetedBytes() const;
 
     // The structures of boxes the last update swept the moving and deforming instances into, one per shutter
     // segment: none when nothing moves.

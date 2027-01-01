@@ -1409,6 +1409,84 @@ TEST_P(NatronUtilityTracer, AScenePastTheMemoryBudgetRunsOutOfMemory)
     EXPECT_TRUE(tracer->update(scene.snapshot(), 2)) << tracer->status().message;
     EXPECT_EQ(0u, shootAt(*tracer, 0.75f, 0.25f).instance[0]);
 }
+
+TEST_P(NatronUtilityTracer, APointsSceneAtTheMemoryBudgetIsAcceptedAndOneByteUnderItRefused)
+{
+    constexpr std::size_t kPoints = 1000;
+    constexpr std::size_t kUndrawn = 8;
+
+    VtVec3fArray centres;
+    VtFloatArray widths;
+
+    for (std::size_t i = 0; i < kPoints; ++i) {
+        centres.push_back(GfVec3f(float(i), 0.f, 0.f));
+        widths.push_back(i % 140 == 3 ? 0.f : 1.f);
+    }
+
+    std::size_t drawn = 0;
+
+    for (const float width : widths) {
+        drawn += width > 0.f ? 1 : 0;
+    }
+    ASSERT_EQ(kPoints - kUndrawn, drawn);
+
+    UtilityScene scene;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/Dots"), 1);
+
+    scene.setPointTopology(id, centres, UtilityScene::eColorBindingVertex, widths);
+    scene.setInstances(id, { GfMatrix4d(1.) });
+
+    const std::shared_ptr<GpuTracer> tracer = makeUncheckedGpuTracer();
+
+    if (!tracer) {
+        return;
+    }
+
+    const std::uint64_t pointsBytes = (drawn + (drawn + 3) / 4) * 4 * sizeof(float);
+
+    tracer->setPointMode(Tracer::PointShape::Sphere, false);
+    tracer->limitMemoryBudget(std::uint64_t(1) << 40);
+    ASSERT_TRUE(tracer->update(scene.snapshot(), 1)) << tracer->status().message;
+
+    const std::uint64_t budgeted = tracer->budgetedBytes();
+
+    EXPECT_GT(budgeted, pointsBytes);
+
+    // Sizing a points geometry's boxes depends on its point count, not its drawn count, so a twin with no
+    // drawn points differs by exactly the points buffer.
+    UtilityScene twin;
+    const UtilityScene::GeometryId twinId = twin.addGeometry(SdfPath("/Dots"), 1);
+
+    twin.setPointTopology(twinId, centres, UtilityScene::eColorBindingVertex, VtFloatArray(kPoints, 0.f));
+    twin.setInstances(twinId, { GfMatrix4d(1.) });
+
+    const std::shared_ptr<GpuTracer> twinTracer = makeUncheckedGpuTracer();
+
+    ASSERT_TRUE(bool(twinTracer));
+    twinTracer->setPointMode(Tracer::PointShape::Sphere, false);
+    twinTracer->limitMemoryBudget(std::uint64_t(1) << 40);
+    ASSERT_TRUE(twinTracer->update(twin.snapshot(), 1)) << twinTracer->status().message;
+    EXPECT_EQ(pointsBytes, budgeted - twinTracer->budgetedBytes());
+
+    const std::shared_ptr<GpuTracer> exact = makeUncheckedGpuTracer();
+    const std::shared_ptr<GpuTracer> under = makeUncheckedGpuTracer();
+
+    ASSERT_TRUE(exact && under);
+    exact->setPointMode(Tracer::PointShape::Sphere, false);
+    exact->limitMemoryBudget(budgeted);
+    EXPECT_TRUE(exact->update(scene.snapshot(), 1)) << exact->status().message;
+
+    under->setPointMode(Tracer::PointShape::Sphere, false);
+    under->limitMemoryBudget(budgeted - 1);
+    EXPECT_FALSE(under->update(scene.snapshot(), 1));
+    EXPECT_TRUE(under->status().status == Tracer::Status::OutOfMemory) << under->status().message;
+
+    scene.setInstances(id, { GfMatrix4d(1.), translation(10., 0., 0.) });
+    twin.setInstances(twinId, { GfMatrix4d(1.), translation(10., 0., 0.) });
+    ASSERT_TRUE(tracer->update(scene.snapshot(), 1)) << tracer->status().message;
+    ASSERT_TRUE(twinTracer->update(twin.snapshot(), 1)) << twinTracer->status().message;
+    EXPECT_GE(tracer->budgetedBytes() - twinTracer->budgetedBytes(), pointsBytes);
+}
 #endif
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityTracer, ::testing::Values(Backend::Embree, Backend::Gpu));

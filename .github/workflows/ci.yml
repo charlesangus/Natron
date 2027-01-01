@@ -457,11 +457,16 @@ jobs:
           if (( rc > 1 )); then
             exit "${rc}"
           fi
-          if [[ -s "${over_file}" ]]; then
+          if (( rc == 1 )); then
+            # rc 1 also comes from an uncaught exception, which writes no list.
+            if [[ ! -s "${over_file}" ]]; then
+              echo "::error::The budget check exited 1 without listing any over-budget test"
+              exit 2
+            fi
             echo "over=true" >>"${GITHUB_OUTPUT}"
           fi
 
-      # The same launcher and environment as the ctest step, one suite at a time with nothing
+      # The same launcher and GPU variables as the ctest step, one suite at a time with nothing
       # else running. Its exit status is ignored: the verdict counts a suite that failed or
       # did not run here as still over.
       - name: Re-run over-budget tests alone (debug)

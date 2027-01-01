@@ -258,6 +258,9 @@ def cmd_costdata(args):
     return 0
 
 
+SLOWDOWN_WARN = 2.0
+
+
 def runner_slowdown(results, costs_path, baseline):
     """(slowdown, description, detail or None) of this run against the cost table."""
     try:
@@ -356,6 +359,12 @@ def cmd_budget(args):
           "%d tests checked)"
           % (scaling, limit, args.label, args.seconds, detail + "; " if detail else "",
              len(judged)))
+    if slowdown > SLOWDOWN_WARN:
+        note = ("runner %.1fx slower than expected; a suite-wide slowdown from this PR "
+                "would be hidden by the scaled budget" % slowdown)
+        print()
+        print("Warning: %s." % note)
+        print("::warning::Test time budget: %s" % note, file=sys.stderr)
     if final:
         print()
         print("%d test(s) over the budget, slowest first:" % len(final))

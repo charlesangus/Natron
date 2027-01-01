@@ -130,11 +130,13 @@
 #   rerun-tests <file>     -> runs each ctest name listed in <file> (one per
 #                              line, as ctest-costs.py budget --over-file writes
 #                              them) by itself, one after another, with the
-#                              launcher, environment and --timeout of the
-#                              `ctest` subcommand. Each name is matched as an
+#                              launcher and --timeout of the `ctest`
+#                              subcommand. Each name is matched as an
 #                              anchored, escaped `ctest -R`. The result lines go
 #                              to <build dir>/Testing/Temporary/ctest-recheck-stdout.log
-#                              for ctest-costs.py budget --recheck-log. Exits
+#                              for ctest-costs.py budget --recheck-log. The main
+#                              run's LastTest.log and LastTestsFailed.log are put
+#                              back afterwards. Exits
 #                              non-zero if any of them failed or matched nothing.
 #   startup                -> starts the built GUI binary under a GLX-capable
 #                              Xvfb on software GL and requires its main window
@@ -602,6 +604,24 @@ case "${SUBCOMMAND}" in
         export NATRON_TEST_STALL_LOG_DIR
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
+        # ctest rewrites these on every run; the job summary reads the main run's copies.
+        SAVED_DIR="$(mktemp -d)"
+        for saved in LastTest.log LastTestsFailed.log; do
+            if [[ -f "Testing/Temporary/${saved}" ]]; then
+                cp -p "Testing/Temporary/${saved}" "${SAVED_DIR}/${saved}"
+            fi
+        done
+        restore_main_logs() {
+            for saved in LastTest.log LastTestsFailed.log; do
+                if [[ -f "${SAVED_DIR}/${saved}" ]]; then
+                    cp -p "${SAVED_DIR}/${saved}" "${BUILD_DIR}/Testing/Temporary/${saved}"
+                else
+                    rm -f "${BUILD_DIR}/Testing/Temporary/${saved}"
+                fi
+            done
+            rm -rf "${SAVED_DIR:?}"
+        }
+        trap restore_main_logs EXIT
         rc=0
         for name in ${rerun_names[@]+"${rerun_names[@]}"}; do
             # ctest -R is a CMake regex, where a backslash makes any character literal.

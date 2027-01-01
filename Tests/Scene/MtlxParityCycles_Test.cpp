@@ -181,7 +181,8 @@ struct ParityVariant {
 };
 
 // Atomic nodes the backend maps itself, whose every input and output a card can carry. A node
-// with several outputs is run once per output.
+// with several outputs is run once per output. A node restricted to readers is left out: the card
+// reads it from a terminal, which never translates, so its pairing is checked by the render tests.
 std::vector<ParityVariant>
 translatedAtomics(const MtlxBackend& backend)
 {
@@ -190,6 +191,10 @@ translatedAtomics(const MtlxBackend& backend)
         const std::string name = nodeDef->getQualifiedName(nodeDef->getName());
         const std::string category = nodeDef->getNodeString();
         if (isContextNode(category) || !(backend.isAtomic(name) || backend.mapsDirectly(name))) {
+            continue;
+        }
+        const MtlxNodeMapping* mapping = backend.mapping(name);
+        if (mapping && !mapping->readers.empty()) {
             continue;
         }
         ParityVariant variant;

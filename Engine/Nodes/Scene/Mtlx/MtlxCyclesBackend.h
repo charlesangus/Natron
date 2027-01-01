@@ -126,6 +126,12 @@ MtlxCyclesValue mtlxCyclesConnected(MtlxCyclesKind kind, const MtlxConnection& c
 MtlxCyclesValue mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCyclesKind kind);
 
 /**
+ * @brief mtlxCyclesInput() read from node instead of the expanded node, for an expansion that takes
+ * the inputs of a node it reads, such as a carrier upstream (see MtlxNode::foldedOnly).
+ **/
+MtlxCyclesValue mtlxCyclesInput(const MtlxNode& node, const std::string& input, MtlxCyclesKind kind);
+
+/**
  * @brief value, or the constant it reads as when it is connected to a constant node. A nodegraph
  * that routes a control through a constant node then folds like a literal. 4-wide values are
  * returned as given.

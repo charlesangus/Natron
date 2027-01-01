@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -76,6 +77,16 @@ const char* const kTestLibrary = R"(<?xml version="1.0"?>
     <input name="in" type="float" value="0.0" />
     <output name="out" type="float" />
   </nodedef>
+  <nodedef name="ND_natron_test_unknown_mix_bsdf" node="natron_test_unknown_mix" nodegroup="pbr">
+    <input name="in" type="BSDF" />
+    <output name="out" type="BSDF" />
+  </nodedef>
+  <nodegraph name="NG_natron_test_unknown_mix_bsdf" nodedef="ND_natron_test_unknown_mix_bsdf">
+    <mix name="blend" type="BSDF" nodedef="ND_natron_missing_mix_bsdf">
+      <input name="fg" type="BSDF" interfacename="in" />
+    </mix>
+    <output name="out" type="BSDF" nodename="blend" />
+  </nodegraph>
 </materialx>
 )";
 
@@ -803,6 +814,270 @@ TEST(MtlxTranslator, PrimvarNamesSurviveInlining)
     }
     EXPECT_TRUE(index);
     EXPECT_TRUE(primvar);
+}
+
+namespace {
+
+HdMaterialNode2&
+closureNode(HdMaterialNetwork2& network,
+            const std::string& name,
+            const std::string& nodeDef,
+            const std::map<std::string, VtValue>& values = std::map<std::string, VtValue>())
+{
+    HdMaterialNode2& node = network.nodes[SdfPath("/Mat/" + name)];
+    node.nodeTypeId = TfToken(nodeDef);
+    for (const auto& value : values) {
+        node.parameters[TfToken(value.first)] = value.second;
+    }
+    return node;
+}
+
+void
+connectInput(HdMaterialNetwork2& network, const std::string& reader, const std::string& input, const std::string& upstream)
+{
+    network.nodes[SdfPath("/Mat/" + reader)].inputConnections[TfToken(input)]
+        = { HdMaterialConnection2 { SdfPath("/Mat/" + upstream), TfToken("out") } };
+}
+
+// An ND_surface named Surface on the surface terminal, its bsdf read from the node bsdf.
+HdMaterialNetwork2
+closureSurface(const std::string& bsdf)
+{
+    HdMaterialNetwork2 network;
+    closureNode(network, "Surface", "ND_surface");
+    connectInput(network, "Surface", "bsdf", bsdf);
+    network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/Surface"), TfToken("out") };
+    return network;
+}
+
+std::set<std::string>
+nodeNamesOf(const MtlxTranslation& translation)
+{
+    std::set<std::string> names;
+    for (const auto& node : translation.network.nodes) {
+        names.insert(node.first);
+    }
+    return names;
+}
+
+// The node a translated node's input reads, empty when the input is not connected.
+std::string
+upstreamOf(const MtlxTranslation& translation, const std::string& node, const std::string& input)
+{
+    const auto found = translation.network.nodes.find(node);
+    if (found == translation.network.nodes.end()) {
+        return std::string();
+    }
+    const auto connection = found->second.connections.find(input);
+    return connection == found->second.connections.end() ? std::string() : connection->second.node;
+}
+
+const VtValue kOff = VtValue(0.f);
+
+} // namespace
+
+TEST(MtlxTranslatorDeadClosures, BlenderShapedStackReducesToOneDielectricOverOneDiffuse)
+{
+    HdMaterialNetwork2 network = closureSurface("CoatLayer");
+    closureNode(network, "Emission", "ND_uniform_edf", { { "color", VtValue(GfVec3f(0.f, 0.f, 0.f)) } });
+    connectInput(network, "Surface", "edf", "Emission");
+    closureNode(network, "CoatLayer", "ND_layer_bsdf");
+    closureNode(network, "Coat", "ND_dielectric_bsdf", { { "weight", kOff } });
+    connectInput(network, "CoatLayer", "top", "Coat");
+    connectInput(network, "CoatLayer", "base", "SheenLayer");
+    closureNode(network, "SheenLayer", "ND_layer_bsdf");
+    closureNode(network, "Sheen", "ND_sheen_bsdf", { { "weight", kOff } });
+    connectInput(network, "SheenLayer", "top", "Sheen");
+    connectInput(network, "SheenLayer", "base", "SpecularLayer");
+    closureNode(network, "SpecularLayer", "ND_layer_bsdf");
+    closureNode(network, "Specular", "ND_dielectric_bsdf", { { "weight", VtValue(1.f) } });
+    connectInput(network, "SpecularLayer", "top", "Specular");
+    connectInput(network, "SpecularLayer", "base", "MetalMix");
+    closureNode(network, "MetalMix", "ND_mix_bsdf");
+    closureNode(network, "Metallic", "ND_constant_float", { { "value", kOff } });
+    closureNode(network, "Metal", "ND_conductor_bsdf");
+    connectInput(network, "MetalMix", "mix", "Metallic");
+    connectInput(network, "MetalMix", "fg", "Metal");
+    connectInput(network, "MetalMix", "bg", "TransmissionMix");
+    closureNode(network, "TransmissionMix", "ND_mix_bsdf", { { "mix", kOff } });
+    closureNode(network, "Transmission", "ND_dielectric_bsdf", { { "scatter_mode", VtValue(std::string("T")) } });
+    connectInput(network, "TransmissionMix", "fg", "Transmission");
+    connectInput(network, "TransmissionMix", "bg", "SubsurfaceMix");
+    closureNode(network, "SubsurfaceMix", "ND_mix_bsdf", { { "mix", kOff } });
+    closureNode(network, "Subsurface", "ND_subsurface_bsdf");
+    connectInput(network, "SubsurfaceMix", "fg", "Subsurface");
+    connectInput(network, "SubsurfaceMix", "bg", "DiffuseScale");
+    closureNode(network, "DiffuseScale", "ND_multiply_bsdfF", { { "in2", VtValue(1.f) } });
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf", { { "color", VtValue(GfVec3f(0.8f, 0.8f, 0.8f)) } });
+    connectInput(network, "DiffuseScale", "in1", "Diffuse");
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ((std::set<std::string> { "Diffuse", "Specular", "SpecularLayer", "Surface", "geomprop_Nworld", "geomprop_Tworld" }), nodeNamesOf(translation));
+    EXPECT_EQ("SpecularLayer", upstreamOf(translation, "Surface", "bsdf"));
+    EXPECT_EQ("", upstreamOf(translation, "Surface", "edf"));
+    EXPECT_EQ("Specular", upstreamOf(translation, "SpecularLayer", "top"));
+    EXPECT_EQ("Diffuse", upstreamOf(translation, "SpecularLayer", "base"));
+}
+
+TEST(MtlxTranslatorDeadClosures, TexturedMixAndWeightAreNeverFolded)
+{
+    HdMaterialNetwork2 network = closureSurface("Mix");
+    closureNode(network, "Mask", "ND_geompropvalue_float", { { "geomprop", VtValue(std::string("mask")) } });
+    closureNode(network, "Mix", "ND_mix_bsdf");
+    connectInput(network, "Mix", "mix", "Mask");
+    closureNode(network, "Specular", "ND_dielectric_bsdf");
+    connectInput(network, "Specular", "weight", "Mask");
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    connectInput(network, "Mix", "fg", "Specular");
+    connectInput(network, "Mix", "bg", "Diffuse");
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ("Mix", upstreamOf(translation, "Surface", "bsdf"));
+    EXPECT_EQ("Specular", upstreamOf(translation, "Mix", "fg"));
+    EXPECT_EQ("Diffuse", upstreamOf(translation, "Mix", "bg"));
+    EXPECT_EQ("Mask", upstreamOf(translation, "Mix", "mix"));
+    EXPECT_EQ("Mask", upstreamOf(translation, "Specular", "weight"));
+}
+
+TEST(MtlxTranslatorDeadClosures, DeadSideOfATexturedMixIsDisconnected)
+{
+    HdMaterialNetwork2 network = closureSurface("Mix");
+    closureNode(network, "Mask", "ND_geompropvalue_float", { { "geomprop", VtValue(std::string("mask")) } });
+    closureNode(network, "Mix", "ND_mix_bsdf");
+    connectInput(network, "Mix", "mix", "Mask");
+    closureNode(network, "Coat", "ND_dielectric_bsdf", { { "weight", kOff } });
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    connectInput(network, "Mix", "fg", "Coat");
+    connectInput(network, "Mix", "bg", "Diffuse");
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ((std::set<std::string> { "Diffuse", "Mask", "Mix", "Surface", "geomprop_Nworld" }), nodeNamesOf(translation));
+    EXPECT_EQ("", upstreamOf(translation, "Mix", "fg"));
+    EXPECT_EQ("Diffuse", upstreamOf(translation, "Mix", "bg"));
+}
+
+TEST(MtlxTranslatorDeadClosures, UnsupportedNodesBehindAZeroWeightNoLongerBlockTheMaterial)
+{
+    const MtlxBackend backend = nativeBackend(std::set<std::string> { "ND_sheen_bsdf", "ND_subsurface_bsdf" });
+    const auto network = [](float sheen) {
+        HdMaterialNetwork2 built = closureSurface("Layer");
+        closureNode(built, "Layer", "ND_layer_bsdf");
+        closureNode(built, "Sheen", "ND_sheen_bsdf", { { "weight", VtValue(sheen) } });
+        connectInput(built, "Layer", "top", "Sheen");
+        connectInput(built, "Layer", "base", "Mix");
+        closureNode(built, "Mix", "ND_mix_bsdf", { { "mix", kOff } });
+        closureNode(built, "Subsurface", "ND_subsurface_bsdf");
+        connectInput(built, "Mix", "fg", "Subsurface");
+        connectInput(built, "Mix", "bg", "CoatLayer");
+        closureNode(built, "CoatLayer", "ND_layer_bsdf");
+        closureNode(built, "Coat", "ND_dielectric_bsdf", { { "weight", kOff } });
+        closureNode(built, "Opaque", "ND_natron_test_opaque_float");
+        connectInput(built, "Coat", "roughness", "Opaque");
+        connectInput(built, "CoatLayer", "top", "Coat");
+        connectInput(built, "CoatLayer", "base", "Diffuse");
+        closureNode(built, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+        return built;
+    };
+
+    HdMaterialNetwork2 dead = network(0.f);
+    const MtlxTranslation translation = translate(dead, backend);
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ((std::set<std::string> { "Diffuse", "Surface", "geomprop_Nworld" }), nodeNamesOf(translation));
+    EXPECT_EQ("Diffuse", upstreamOf(translation, "Surface", "bsdf"));
+
+    HdMaterialNetwork2 live = network(0.5f);
+    const MtlxTranslation blocked = translate(live, backend);
+    EXPECT_FALSE(blocked.translated());
+    EXPECT_TRUE(blocked.network.nodes.empty());
+    EXPECT_TRUE(hasUntranslatable(blocked, MtlxUntranslatable::Reason::NotSupported, "/Mat/Sheen", "ND_sheen_bsdf"))
+        << describe(blocked);
+    EXPECT_FALSE(hasUntranslatable(blocked, MtlxUntranslatable::Reason::NotSupported, "/Mat/Subsurface", "ND_subsurface_bsdf"))
+        << describe(blocked);
+    EXPECT_FALSE(hasUntranslatable(blocked, MtlxUntranslatable::Reason::NoImplementation, "/Mat/Opaque", "ND_natron_test_opaque_float"))
+        << describe(blocked);
+}
+
+TEST(MtlxTranslatorDeadClosures, CombinerTheBackendLacksStillFolds)
+{
+    const MtlxBackend backend = nativeBackend(std::set<std::string> { "ND_mix_bsdf", "ND_add_bsdf" });
+    HdMaterialNetwork2 network = closureSurface("Mix");
+    closureNode(network, "Mix", "ND_mix_bsdf", { { "mix", VtValue(1.f) } });
+    closureNode(network, "Specular", "ND_dielectric_bsdf");
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    connectInput(network, "Mix", "fg", "Add");
+    connectInput(network, "Mix", "bg", "Diffuse");
+    closureNode(network, "Add", "ND_add_bsdf");
+    closureNode(network, "Coat", "ND_dielectric_bsdf", { { "weight", kOff } });
+    connectInput(network, "Add", "in1", "Coat");
+    connectInput(network, "Add", "in2", "Specular");
+
+    const MtlxTranslation translation = translate(network, backend);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ((std::set<std::string> { "Specular", "Surface", "geomprop_Nworld", "geomprop_Tworld" }), nodeNamesOf(translation));
+    EXPECT_EQ("Specular", upstreamOf(translation, "Surface", "bsdf"));
+}
+
+TEST(MtlxTranslatorDeadClosures, CombinerWithoutANodeDefIsReportedRatherThanFolded)
+{
+    HdMaterialNetwork2 network = closureSurface("Graph");
+    closureNode(network, "Graph", "ND_natron_test_unknown_mix_bsdf");
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    connectInput(network, "Graph", "in", "Diffuse");
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::UnknownNodeDef, "/Mat/Graph",
+                                  "ND_natron_missing_mix_bsdf"))
+        << describe(translation);
+}
+
+TEST(MtlxTranslatorDeadClosures, EverythingFoldedAwayLeavesASurfaceWithoutABsdf)
+{
+    HdMaterialNetwork2 network = closureSurface("Mix");
+    closureNode(network, "Mix", "ND_mix_bsdf", { { "mix", VtValue(0.5f) } });
+    closureNode(network, "Coat", "ND_dielectric_bsdf", { { "weight", kOff } });
+    closureNode(network, "Black", "ND_multiply_bsdfC", { { "in2", VtValue(GfVec3f(0.f, 0.f, 0.f)) } });
+    closureNode(network, "Diffuse", "ND_oren_nayar_diffuse_bsdf");
+    connectInput(network, "Black", "in1", "Diffuse");
+    connectInput(network, "Mix", "fg", "Coat");
+    connectInput(network, "Mix", "bg", "Black");
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ((std::set<std::string> { "Surface" }), nodeNamesOf(translation));
+    EXPECT_EQ("", upstreamOf(translation, "Surface", "bsdf"));
+}
+
+TEST(MtlxTranslatorDeadClosures, ClosureOnATerminalStaysWhenItAddsNothing)
+{
+    HdMaterialNetwork2 network;
+    closureNode(network, "Mix", "ND_mix_bsdf", { { "mix", VtValue(0.5f) } });
+    closureNode(network, "Coat", "ND_dielectric_bsdf", { { "weight", kOff } });
+    connectInput(network, "Mix", "fg", "Coat");
+    network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/Mix"), TfToken("out") };
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ((std::set<std::string> { "Mix" }), nodeNamesOf(translation));
+    ASSERT_EQ(1u, translation.network.terminals.count("surface"));
+    EXPECT_EQ("Mix", translation.network.terminals.at("surface").node);
 }
 
 TEST(MtlxLibrary, LoadsLibrariesFromPluginSearchPathsEnvironment)

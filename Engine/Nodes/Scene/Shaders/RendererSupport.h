@@ -64,7 +64,13 @@ std::vector<std::string> checkRendererChoices();
 /**
  * @brief The nodes a terminal of builder reaches, at any depth of Groups, that renderer cannot
  * translate: a MaterialX node whose nodedef the backend does not support, or a placeholder, which
- * has no node to ask. Empty for None or a renderer that is not registered. Any thread.
+ * has no node to ask. A node whose mapping names the only nodes that may read it (see
+ * MtlxNodeMapping::readers) is also unsupported when another MaterialX node or the result reads
+ * it; readers past a Group's boundary are not seen. Nodes are judged by type and connections,
+ * not values, so what the translator decides from values is not followed: a closure behind a
+ * constant weight or mix that switches it off is still judged, and MoonRay's heighttonormal is
+ * not checked for a height that reads something other than its UVs. Empty for None or a
+ * renderer that is not registered. Any thread.
  **/
 std::vector<UnsupportedNode> findUnsupportedNodes(const NetworkBuilder& builder,
                                                   const std::string& renderer);

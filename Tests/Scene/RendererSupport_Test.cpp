@@ -78,18 +78,31 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
-const char* const kMoonRayBsdfMix = "ND_mix_bsdf";
-const char* const kHeightToNormal = "ND_heighttonormal_vector3";
+// Weighs both sides of the mix, where the test is about the nodes on both.
+const float kMixWeight = 0.5f;
 
-// What the installed MoonRay shaders would contribute, without needing MoonRay.
+// What the installed MoonRay shaders would contribute, without needing MoonRay. The check cannot see
+// the helper classes an expansion builds from, so those a heighttonormal with no height needs are
+// here: its default texcoord flips v with a vector2 multiply, and its flat normal is a constant.
 const std::set<std::string>&
 moonRayClasses()
 {
     static const std::set<std::string> classes = {
         "ND_extract_vector3", "ND_constant_float", "ND_normalmap_float", "ND_position_vector3", "ND_normal_vector3",
         "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
-        "ND_multiply_float", "ND_image_color3", "ND_tiledimage_color3", "ND_constant_color3"
+        "ND_multiply_float", "ND_image_color3", "ND_tiledimage_color3", "ND_constant_color3",
+        "ND_multiply_vector2", "ND_constant_vector3"
     };
+
+    return classes;
+}
+
+// The installed classes once MoonRay's closure shaders are among them.
+std::set<std::string>
+moonRayClassesWithClosures()
+{
+    std::set<std::string> classes = moonRayClasses();
+    classes.insert({ "ND_surface", "ND_mix_bsdf", "ND_oren_nayar_diffuse_bsdf", "ND_dielectric_bsdf" });
 
     return classes;
 }
@@ -137,17 +150,22 @@ protected:
         return NodePtr();
     }
 
+    // Connects and records the connection, for network() to repeat.
     bool connect(const NodePtr& upstream,
                  const NodePtr& downstream,
                  const std::string& port)
     {
         NetworkNode* effect = shaderEffect(downstream);
+        if (!effect || !effect->showPort(port) || !connectShaderPort(upstream, downstream, port)) {
+            return false;
+        }
+        _wires.push_back(Wire { upstream, downstream, port });
 
-        return effect && effect->showPort(port) && connectShaderPort(upstream, downstream, port);
+        return true;
     }
 
     // surface <- mix(glossy, diffuse), diffuse's normal <- heighttonormal, as a Blender export has it.
-    void buildBlenderShape()
+    void buildBlenderShape(float weight)
     {
         _surface = createMtlx("surface");
         _mix = createMtlx("mix", "bsdf");
@@ -160,29 +178,68 @@ protected:
         ASSERT_TRUE(connect(_glossy, _mix, "fg"));
         ASSERT_TRUE(connect(_diffuse, _mix, "bg"));
         ASSERT_TRUE(connect(_height, _diffuse, "normal"));
+        const KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(_mix->getKnobByName("mix"));
+        ASSERT_TRUE(bool(knob));
+        knob->setValue(weight);
+        _weight = weight;
     }
 
-    // The same network as translate() reads it.
-    HdMaterialNetwork2 blenderShapeNetwork() const
+    // A blur feeding reader's port: MoonRay rejects its category whatever shaders it has.
+    void addBlur(const NodePtr& reader,
+                 const std::string& port)
+    {
+        _blur = createMtlx("blur", "color3");
+        ASSERT_TRUE(bool(_blur));
+        ASSERT_TRUE(connect(_blur, reader, port));
+    }
+
+    static SdfPath pathOf(const NodePtr& node)
+    {
+        return SdfPath("/Mat/" + node->getScriptName_mt_safe());
+    }
+
+    // The recorded network as translate() reads it.
+    HdMaterialNetwork2 network() const
     {
         HdMaterialNetwork2 network;
-        const std::vector<NodePtr> nodes = { _surface, _mix, _diffuse, _glossy, _height };
-        for (const NodePtr& node : nodes) {
-            HdMaterialNode2 hd;
-            hd.nodeTypeId = TfToken(shaderEffect(node)->getShaderId());
-            network.nodes[SdfPath("/Mat/" + node->getScriptName_mt_safe())] = hd;
+        for (const Wire& wire : _wires) {
+            for (const NodePtr& node : { wire.from, wire.to }) {
+                network.nodes[pathOf(node)].nodeTypeId = TfToken(shaderEffect(node)->getShaderId());
+            }
+            network.nodes[pathOf(wire.to)].inputConnections[TfToken(wire.port)] = { HdMaterialConnection2 { pathOf(wire.from), TfToken("out") } };
         }
-        const auto link = [&network](const NodePtr& from, const NodePtr& to, const char* input) {
-            network.nodes[SdfPath("/Mat/" + to->getScriptName_mt_safe())].inputConnections[TfToken(input)]
-                = { HdMaterialConnection2 { SdfPath("/Mat/" + from->getScriptName_mt_safe()), TfToken("out") } };
-        };
-        link(_mix, _surface, "bsdf");
-        link(_glossy, _mix, "fg");
-        link(_diffuse, _mix, "bg");
-        link(_height, _diffuse, "normal");
-        network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/" + _surface->getScriptName_mt_safe()), TfToken("out") };
+        network.nodes[pathOf(_mix)].parameters[TfToken("mix")] = VtValue(_weight);
+        network.terminals[TfToken("surface")] = HdMaterialConnection2 { pathOf(_surface), TfToken("out") };
 
         return network;
+    }
+
+    MtlxTranslation translate(const MtlxBackend& backend) const
+    {
+        HdMaterialNetwork2 hd = network();
+        HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &hd);
+
+        return MtlxTranslator(backend).translate(&networkInterface);
+    }
+
+    static std::set<std::string> failedPaths(const MtlxTranslation& translation)
+    {
+        std::set<std::string> failed;
+        for (const MtlxUntranslatable& entry : translation.untranslatable) {
+            failed.insert(entry.node);
+        }
+
+        return failed;
+    }
+
+    static std::string describeFailures(const MtlxTranslation& translation)
+    {
+        std::string text;
+        for (const MtlxUntranslatable& entry : translation.untranslatable) {
+            text += entry.node + ": " + entry.detail + "\n";
+        }
+
+        return text;
     }
 
     const NetworkBuilder& builder() const
@@ -208,6 +265,15 @@ protected:
     NodePtr _diffuse;
     NodePtr _glossy;
     NodePtr _height;
+    NodePtr _blur;
+
+    struct Wire {
+        NodePtr from;
+        NodePtr to;
+        std::string port;
+    };
+    std::vector<Wire> _wires;
+    float _weight = 0.f;
 };
 
 } // namespace
@@ -223,47 +289,111 @@ TEST_F(RendererSupportTest, ChoicesAreNoneThenTheRegisteredBackends)
     EXPECT_FALSE(registered.empty());
 }
 
-TEST_F(RendererSupportTest, MoonRayMarksTheBsdfMixAndHeightToNormal)
+TEST_F(RendererSupportTest, MoonRayWithoutClosureShadersMarksTheBsdfMixButNotHeightToNormal)
 {
-    buildBlenderShape();
+    buildBlenderShape(kMixWeight);
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(moonRayClasses());
 
     const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *backend));
 
     EXPECT_EQ(1u, marked.count(_mix));
-    EXPECT_EQ(1u, marked.count(_height));
+    EXPECT_EQ(0u, marked.count(_height));
+    EXPECT_EQ(0u, marked.count(_surface));
+}
+
+TEST_F(RendererSupportTest, MoonRayWithClosureShadersMarksOnlyWhatItRejects)
+{
+    buildBlenderShape(kMixWeight);
+    addBlur(_diffuse, "color");
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(moonRayClassesWithClosures());
+
+    const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *backend));
+
+    EXPECT_EQ(std::set<NodePtr>({ _blur }), marked);
+}
+
+// The check judges nodes without their values, so it does not drop what a constant mix switches off.
+TEST_F(RendererSupportTest, ANodeBehindAMixAtZeroIsStillMarkedThoughTranslateDropsIt)
+{
+    buildBlenderShape(0.f);
+    addBlur(_glossy, "tint");
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(moonRayClassesWithClosures());
+
+    const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *backend));
+    const MtlxTranslation translation = translate(*backend);
+
+    EXPECT_EQ(std::set<NodePtr>({ _blur }), marked);
+    EXPECT_TRUE(translation.translated()) << describeFailures(translation);
+}
+
+TEST_F(RendererSupportTest, CyclesMarksAHeightToNormalThatNoNormalMapReads)
+{
+    buildBlenderShape(kMixWeight);
+    const std::shared_ptr<const MtlxBackend> backend = mtlxCyclesBackend();
+
+    const std::vector<RendererSupport::UnsupportedNode> found = RendererSupport::findUnsupportedNodes(builder(), *backend);
+
+    ASSERT_EQ(1u, found.size());
+    EXPECT_TRUE(_height == found.front().node);
+    EXPECT_NE(std::string::npos, found.front().reason.find("normalmap"));
+}
+
+TEST_F(RendererSupportTest, CyclesAcceptsAHeightToNormalReadByANormalMap)
+{
+    _surface = createMtlx("surface");
+    _diffuse = createMtlx("oren_nayar_diffuse_bsdf");
+    _height = createMtlx("heighttonormal", "vector3");
+    const NodePtr normalMap = createMtlx("normalmap", "float");
+    ASSERT_TRUE(_surface && _diffuse && _height && normalMap);
+    ASSERT_TRUE(connectShaderPort(_surface, _output, "mtlx_surface"));
+    ASSERT_TRUE(connect(_diffuse, _surface, "bsdf"));
+    ASSERT_TRUE(connect(normalMap, _diffuse, "normal"));
+    ASSERT_TRUE(connect(_height, normalMap, "in"));
+
+    EXPECT_TRUE(RendererSupport::findUnsupportedNodes(builder(), *mtlxCyclesBackend()).empty());
 }
 
 TEST_F(RendererSupportTest, TheResultAgreesWithTranslate)
 {
-    buildBlenderShape();
-    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(moonRayClasses());
-    const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *backend));
-    HdMaterialNetwork2 network = blenderShapeNetwork();
-    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
-
-    const MtlxTranslation translation = MtlxTranslator(*backend).translate(&networkInterface);
-
-    std::set<std::string> failed;
-    for (const MtlxUntranslatable& entry : translation.untranslatable) {
-        failed.insert(entry.node);
-    }
-    ASSERT_FALSE(failed.empty());
-    // translate() names nodes by path and stops at the first failure along a path, so a marked
-    // node is reported only when nothing downstream of it is marked too.
-    const std::map<NodePtr, NodePtr> downstreamOf = {
-        { _mix, _surface }, { _glossy, _mix }, { _diffuse, _mix }, { _height, _diffuse }
+    buildBlenderShape(kMixWeight);
+    const struct {
+        const char* name;
+        std::shared_ptr<const MtlxBackend> backend;
+        NodePtr failing;
+    } renderers[] = {
+        { "Cycles", mtlxCyclesBackend(), _height },
+        { "MoonRay", mtlxMoonRayBackend(moonRayClasses()), _mix },
+        { "MoonRay with closures", mtlxMoonRayBackend(moonRayClassesWithClosures()), NodePtr() },
     };
-    for (const NodePtr& node : { _surface, _mix, _diffuse, _glossy, _height }) {
-        bool hidden = false;
-        for (std::map<NodePtr, NodePtr>::const_iterator it = downstreamOf.find(node); it != downstreamOf.end(); it = downstreamOf.find(it->second)) {
-            hidden = hidden || (marked.count(it->second) != 0);
-        }
-        const std::string path = "/Mat/" + node->getScriptName_mt_safe();
-        const bool isMarked = marked.count(node) != 0;
-        EXPECT_EQ(isMarked && !hidden, failed.count(path) != 0) << path;
+    // Every node here has one reader.
+    std::map<NodePtr, NodePtr> downstreamOf;
+    for (const Wire& wire : _wires) {
+        downstreamOf[wire.from] = wire.to;
     }
-    EXPECT_EQ(1u, failed.count("/Mat/" + _mix->getScriptName_mt_safe()));
+
+    for (const auto& renderer : renderers) {
+        SCOPED_TRACE(renderer.name);
+        const std::set<NodePtr> marked = nodesOf(RendererSupport::findUnsupportedNodes(builder(), *renderer.backend));
+        const MtlxTranslation translation = translate(*renderer.backend);
+        const std::set<std::string> failed = failedPaths(translation);
+
+        // translate() names nodes by path and stops at the first failure along a path, so a marked
+        // node is reported only when nothing downstream of it is marked too.
+        for (const NodePtr& node : { _surface, _mix, _diffuse, _glossy, _height }) {
+            bool hidden = false;
+            for (std::map<NodePtr, NodePtr>::const_iterator it = downstreamOf.find(node); it != downstreamOf.end(); it = downstreamOf.find(it->second)) {
+                hidden = hidden || (marked.count(it->second) != 0);
+            }
+            const std::string path = pathOf(node).GetString();
+            const bool isMarked = marked.count(node) != 0;
+            EXPECT_EQ(isMarked && !hidden, failed.count(path) != 0) << path;
+        }
+        if (renderer.failing) {
+            EXPECT_EQ(1u, failed.count(pathOf(renderer.failing).GetString())) << describeFailures(translation);
+        } else {
+            EXPECT_TRUE(failed.empty()) << describeFailures(translation);
+        }
+    }
 }
 
 TEST_F(RendererSupportTest, OpenPbrMarksNothing)
@@ -305,7 +435,8 @@ TEST_F(RendererSupportTest, APlaceholderIsUnsupportedAndNamesItsShader)
 
 TEST_F(RendererSupportTest, ChangingTheCheckKnobChangesNeitherTheHashNorTheLayer)
 {
-    buildBlenderShape();
+    buildBlenderShape(kMixWeight);
+    addBlur(_diffuse, "color");
     const KnobChoicePtr check = std::dynamic_pointer_cast<KnobChoice>(_builder->getKnobByName(kRendererSupportParamCheckRenderer));
     ASSERT_TRUE(bool(check));
     USDMaterialBuilder* builderEffect = dynamic_cast<USDMaterialBuilder*>(_builder->getEffectInstance().get());

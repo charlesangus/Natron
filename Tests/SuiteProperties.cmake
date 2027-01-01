@@ -199,6 +199,10 @@ set(_natron_long_suite_timeouts
     USDRenderCyclesMtlxSurfacesTest 900
     # About 42 s alone for its 48 sphere renders, about four times that beside other suites.
     USDRenderMoonRayMtlxSurfacesTest 900
+    # Eight 64 px renders and six timed 512 px ones; the timeout is headroom for a loaded runner.
+    USDRenderMoonRayMtlxBumpTest 900
+    # About 55 sphere renders at 48 px, every network once in scalar and once in vectorized execution.
+    USDRenderMoonRayClosuresTest 600
     # Six 64 px renders per delegate at low sample counts; the timeout is headroom for a loaded runner.
     USDOpenPBRRenderMoonRayTest 600
     USDOpenPBRRenderCyclesTest 600
@@ -470,7 +474,8 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
             USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
-            USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
+            USDRenderMoonRayMtlxTerminalsTest USDRenderMoonRayMtlxBumpTest USDRenderMoonRayMtlxBlenderTest MtlxCoverage
+            USDOpenPBRRenderMoonRayTest USDRenderMoonRayClosuresTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
             USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
@@ -488,15 +493,15 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest
             USDRenderCyclesMtlxTest USDRenderCyclesMtlxSurfacesTest USDRenderCyclesMtlxClosuresTest
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
-            USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
+            USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDRenderCyclesMtlxBumpTest USDOpenPBRRenderCyclesTest
             USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest ShaderViewValuesCyclesTest
-            DelegateLightLevels CyclesLightLevels)
+            DelegateLightLevels CyclesLightLevels USDRenderMoonRayMtlxBlenderTest)
         _natron_registered_suites(_natron_found ${_suite})
         if(NOT _natron_found)
             continue()
         endif()
         # set_tests_properties replaces ENVIRONMENT, so the suites that need both requirements get them in one call.
-        if(NATRON_MOONRAY_BUNDLED AND _suite MATCHES "^(DelegateLightLevels|CyclesLightLevels)$")
+        if(NATRON_MOONRAY_BUNDLED AND _suite MATCHES "^(DelegateLightLevels|CyclesLightLevels|USDRenderMoonRayMtlxBlenderTest)$")
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1;NATRON_TEST_REQUIRE_CYCLES=1")
         else()
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")

@@ -28,11 +28,13 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -41,6 +43,8 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <OpenImageIO/imageio.h>
 
 #include <QDir>
 #include <QString>
@@ -53,6 +57,7 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/plug/registry.h>
+#include <pxr/base/tf/diagnosticMgr.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
@@ -62,12 +67,14 @@
 #endif
 
 #include "BaseTest.h"
+#include "CyclesTestUtils.h"
 
 #include "Engine/AppManager.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
@@ -128,7 +135,7 @@ const char* const kNoiseSurface = "<?xml version=\"1.0\"?>\n<materialx version=\
                                   "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
                                   "  </surfacematerial>\n</materialx>\n";
 
-// A pbrlib closure wired by hand into a surface constructor: MoonRay has no closure shaders.
+// A pbrlib closure wired by hand into a surface constructor.
 const char* const kClosureSurface = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
                                     "  <dielectric_bsdf name=\"Glass\" type=\"BSDF\">\n"
                                     "    <input name=\"tint\" type=\"color3\" value=\"0.2, 0.6, 0.9\" />\n"
@@ -283,6 +290,19 @@ protected:
             return false;
         }
 
+        return renderStageFile(stage, kSize, rgba, render);
+    }
+
+    // Renders the stage file through kCamera at size x size pixels with the renderer, MoonRay
+    // unless given; *seconds, when given, gets the wall time of the render call alone. False after
+    // a gtest failure.
+    bool renderStageFile(const QString& stage,
+                         int size,
+                         RenderedPlane* rgba,
+                         NodePtr* render,
+                         double* seconds = nullptr,
+                         const char* rendererId = kMoonRayRendererId)
+    {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
         *render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
@@ -299,29 +319,33 @@ protected:
             return false;
         }
         file->setValue(stage.toStdString());
-        if (!selectRenderer(renderer, kMoonRayRendererId)) {
-            ADD_FAILURE() << "the Renderer menu has no " << kMoonRayRendererId;
+        if (!selectRenderer(renderer, rendererId)) {
+            ADD_FAILURE() << "the Renderer menu has no " << rendererId;
 
             return false;
         }
         connectNodes(read, settings, 0, true);
         connectNodes(settings, *render, 0, true);
-        if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
+        if (!RenderSettingsTestUtils::configure(settings, kCamera, size, size)) {
             return false;
         }
 
         std::vector<RenderedPlane> planes;
         std::string error;
         TestWatchdog::setPhase("render");
-        const bool ok = renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize),
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        const bool ok = renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, size, size),
                                                std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error);
+        if (seconds) {
+            *seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        }
         TestWatchdog::setPhase("test body");
         if (!ok) {
             ADD_FAILURE() << error;
 
             return false;
         }
-        if ((planes.size() != 1u) || (planes[0].pixels.size() != (std::size_t)kSize * kSize * 4)) {
+        if ((planes.size() != 1u) || (planes[0].pixels.size() != (std::size_t)size * size * 4)) {
             ADD_FAILURE() << "no RGBA plane of the format's size";
 
             return false;
@@ -351,25 +375,47 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     // The shaders whose inputs, values or outputs differ from MaterialX's go through an expansion that
     // keeps the shader and adapts around it: whole categories, single classes, and every class with a
     // matrix44 input. inside and outside each run the other's shader.
-    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4" };
+    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4", "normalmap" };
     const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2", "ND_adobergb_to_lin_rec709_color3",
-                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3" };
+                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3",
+                                                   "ND_artistic_ior" };
+    // The closure shaders that bind their normal maps and note the inputs MoonRay approximates. They
+    // keep their own shader, so their inputs are flagged approximate, never dropped or bound as files.
+    const std::set<std::string> closureClasses = { "ND_oren_nayar_diffuse_bsdf", "ND_burley_diffuse_bsdf", "ND_translucent_bsdf", "ND_dielectric_bsdf", "ND_conductor_bsdf",
+                                                   "ND_generalized_schlick_bsdf", "ND_sheen_bsdf", "ND_subsurface_bsdf", "ND_layer_bsdf" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
-        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
         const MtlxNodeMapping* mapping = backend->mapping(shaderClass);
         ASSERT_TRUE(mapping != nullptr) << shaderClass;
+        if (shaderClass == "ND_surface") {
+            // The root is built from the surface constructor's table, not passed through.
+            EXPECT_TRUE(backend->mapsDirectly(shaderClass));
+            EXPECT_TRUE(bool(mapping->expand));
+            continue;
+        }
+        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
+        const bool closure = closureClasses.count(shaderClass) != 0;
         const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(shaderClass);
         const std::string category = nodeDef ? nodeDef->getNodeString() : std::string();
-        bool adapted = adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
+        bool adapted = closure || adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
         for (const MaterialX::InputPtr& input : nodeDef ? nodeDef->getActiveInputs() : std::vector<MaterialX::InputPtr>()) {
             adapted = adapted || input->getType() == "matrix44";
         }
         std::string target = shaderClass;
-        if (category == "inside" || category == "outside") {
+        if (shaderClass == "ND_heighttonormal_vector3") {
+            // No MoonRay shader exists for it: the expansion builds it from shifted UV copies of the height.
+            adapted = true;
+            target.clear();
+        } else if (category == "normalmap") {
+            target = "ND_normalmap_vector2";
+        } else if (category == "inside" || category == "outside") {
             target = "ND_" + std::string(category == "inside" ? "outside" : "inside") + shaderClass.substr(3 + category.size());
         }
         EXPECT_EQ(target, mapping->target);
         for (const auto& input : mapping->inputs) {
+            if (closure) {
+                EXPECT_TRUE(input.second.approximate && !input.second.assetAsString && !input.second.drop) << shaderClass << " input " << input.first;
+                continue;
+            }
             const MaterialX::InputPtr declared = nodeDef ? nodeDef->getActiveInput(input.first) : MaterialX::InputPtr();
             EXPECT_TRUE(declared != nullptr && declared->getType() == "filename" && input.second.assetAsString) << shaderClass << " input " << input.first;
         }
@@ -390,7 +436,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     QTemporaryDir first;
     QTemporaryDir second;
     ASSERT_TRUE(first.isValid() && second.isValid());
-    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "ND_remap_color4.so", "readme.txt" }) {
+    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "ND_remap_color4.so", "ND_mix_bsdf.so", "ND_surface.so", "ND_mix_surfaceshader.so", "ND_artistic_ior.so", "readme.txt" }) {
         ASSERT_TRUE(touch(QDir(first.path()).filePath(QString::fromUtf8(name))));
     }
     ASSERT_TRUE(touch(QDir(second.path()).filePath(QString::fromUtf8("ND_noise3d_color3.so"))));
@@ -398,7 +444,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     const std::string path = first.path().toStdString() + ":" + first.path().toStdString() + "/missing::" + second.path().toStdString();
 
     const std::set<std::string> classes = mtlxMoonRayShaderClasses(path);
-    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_noise3d_color3" }), classes);
+    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_artistic_ior", "ND_mix_bsdf", "ND_mix_surfaceshader", "ND_noise3d_color3", "ND_surface" }), classes);
     EXPECT_TRUE(mtlxMoonRayShaderClasses(std::string()).empty());
 
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(classes);
@@ -407,6 +453,8 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     EXPECT_FALSE(backend->isAtomic("ND_multiply_color3"));
     EXPECT_FALSE(backend->isAtomic("ND_blur_float"));
     EXPECT_FALSE(backend->isAtomic("ND_remap_color4"));
+    EXPECT_TRUE(backend->isAtomic("ND_mix_bsdf"));
+    EXPECT_TRUE(backend->isAtomic("ND_artistic_ior"));
 }
 
 TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)
@@ -494,9 +542,10 @@ TEST_F(USDRenderMoonRayMtlxTest, GoldenNoiseIntoMultiplyIntoStandardSurface)
     ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), kGoldenNoiseSurface);
 }
 
-// The closure network cannot be translated, so the sphere gets the flat magenta fallback and the
-// render names the closure that stopped it.
-TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
+// The closure translates onto MoonRay's closure shaders: the sphere is not the flat magenta
+// fallback and the render raises no warning. Its dielectric tint reaches transmitted light alone,
+// which is only noted.
+TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersWithoutTheMagentaFallback)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -509,14 +558,12 @@ TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
     const float red = rgba.pixels[centre];
     const float green = rgba.pixels[centre + 1];
     const float blue = rgba.pixels[centre + 2];
-    EXPECT_GT(red, 0.5f);
-    EXPECT_NEAR(red, blue, 0.1f * red);
-    EXPECT_LT(green, 0.1f * red);
+    const bool magenta = red > 0.5f && std::abs(red - blue) < 0.1f * red && green < 0.1f * red;
+    EXPECT_FALSE(magenta);
 
-    ASSERT_TRUE(hasWarning(render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
     const std::string message = messageOf(render);
-    EXPECT_NE(std::string::npos, message.find("cannot translate MaterialX node ND_dielectric_bsdf")) << message;
-    EXPECT_EQ(std::string::npos, message.find("ND_surface ")) << message;
+    EXPECT_EQ(std::string::npos, message.find("cannot translate")) << message;
 }
 
 namespace {
@@ -1326,4 +1373,513 @@ TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeEdfEmitsIntoTheVolume)
     EXPECT_FALSE(hasWarning(render)) << messageOf(render);
     EXPECT_GT(channelMean(emitting, 0), channelMean(clear, 0) + kChangedMean);
     ProjectionTestUtils::matchGoldenCrop(emitting, RectI(0, 0, kSize, kSize), kGoldenVolumeEmission);
+}
+
+namespace {
+const char* const kHeightFixture = NATRON_TESTS_FIXTURES_DIR "/mtlx/height-to-normal.usda";
+const double kPi = 3.14159265358979323846;
+// Texels along the bump of the fixture image and of the one written for v: the translator's step.
+const int kHeightTexels = 256;
+// The sun's angle off the plane's normal, toward +u in the fixture and toward +v when turned.
+const double kSunTiltDegrees = 45.;
+// MaterialX's SOBEL_SCALE_FACTOR, by which heighttonormal divides the slope.
+const double kSlopeDivisor = 16.;
+// Big enough for the shading of the timed renders to outweigh the engine's start-up.
+const int kTimingSize = 512;
+
+// The fixture's World with body added to it.
+std::string
+heightStage(const std::string& body)
+{
+    return "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+           "def Xform \"World\" (\n    references = @"
+        + std::string(kHeightFixture) + "@</World>\n)\n{\n" + body + "}\n";
+}
+
+// The fixture's Bumped material with its Bump's scale and its Tiling of the UVs set, reading file
+// for its height when file is not empty.
+std::string
+bumpedOverrides(double scale,
+                double tiling,
+                const std::string& file = std::string())
+{
+    std::string body = "    over \"Looks\"\n    {\n        over \"Bumped\"\n        {\n"
+                       "            over \"Bump\"\n            {\n                float inputs:scale = "
+        + std::to_string(scale) + "\n            }\n"
+                                  "            over \"Tiling\"\n            {\n                float2 inputs:in2 = ("
+        + std::to_string(tiling) + ", " + std::to_string(tiling) + ")\n            }\n";
+    if (!file.empty()) {
+        body += "            over \"Height\"\n            {\n                asset inputs:file = @" + file + "@\n            }\n";
+    }
+    return body + "        }\n    }\n";
+}
+
+// Turns the sun from +u to +v, so that it lights the bump of a height that varies along v.
+const char* const kSunTowardV = "    over \"Sun\"\n    {\n        float3 xformOp:rotateXYZ = (-45, 0, 0)\n    }\n";
+
+// A float image of height(u, v), with v up as MaterialX reads it: row 0 of the file is v = 1.
+bool
+writeHeightImage(const std::string& path,
+                 int width,
+                 int height,
+                 const std::function<double(double, double)>& value)
+{
+    std::vector<float> pixels((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            pixels[(std::size_t)y * width + x] = (float)value((x + 0.5) / width, 1. - (y + 0.5) / height);
+        }
+    }
+    std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
+    if (!out) {
+        ADD_FAILURE() << OIIO::geterror();
+        return false;
+    }
+    OIIO::ImageSpec spec(width, height, 1, OIIO::TypeDesc::FLOAT);
+    spec.attribute("compression", "zip");
+    if (!out->open(path, spec) || !out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) || !out->close()) {
+        ADD_FAILURE() << out->geterror();
+        return false;
+    }
+    return true;
+}
+
+// The green channel's mean over each line across the bump: per column when axis is 0, per row from
+// the bottom when it is 1. The frame spans the UVs [0, 1], so line i covers [i, i + 1] / size.
+std::vector<double>
+lineMeans(const RenderedPlane& plane,
+          int size,
+          int axis)
+{
+    std::vector<double> means((std::size_t)size, 0.);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            means[(std::size_t)(axis == 0 ? x : y)] += plane.pixels[((std::size_t)y * size + x) * 4 + 1];
+        }
+    }
+    for (double& mean : means) {
+        mean /= size;
+    }
+    return means;
+}
+
+std::vector<double>
+ratios(const std::vector<double>& bumped,
+       const std::vector<double>& flat)
+{
+    std::vector<double> out(bumped.size(), 0.);
+    for (std::size_t i = 0; i < bumped.size(); ++i) {
+        out[i] = flat[i] > 0. ? bumped[i] / flat[i] : 0.;
+    }
+    return out;
+}
+
+// The bumped plane's diffuse shading over the flat plane's, line by line, from MaterialX's
+// heighttonormal: the forward difference D of h = 0.5 + 0.5 sin(2 pi tiling u) over one texel of the
+// image, the tangent-space normal normalize(-k D, 0, 1) with k = scale / 16, and Lambert's cosine to
+// the tilted sun over its cosine to the flat normal, averaged over the UVs of each line.
+std::vector<double>
+expectedRatios(double scale,
+               double tiling,
+               int size)
+{
+    const double step = 1. / kHeightTexels;
+    const double tilt = kSunTiltDegrees * kPi / 180.;
+    const int perLine = 32;
+    std::vector<double> out((std::size_t)size, 0.);
+    for (int i = 0; i < size; ++i) {
+        double sum = 0.;
+        for (int j = 0; j < perLine; ++j) {
+            const double u = (i + (j + 0.5) / perLine) / size;
+            const double slope = 0.5 * (std::sin(2. * kPi * tiling * (u + step)) - std::sin(2. * kPi * tiling * u)) / step;
+            const double lean = -scale / kSlopeDivisor * slope;
+            sum += (lean * std::sin(tilt) + std::cos(tilt)) / (std::sqrt(1. + lean * lean) * std::cos(tilt));
+        }
+        out[(std::size_t)i] = sum / perLine;
+    }
+    return out;
+}
+
+double
+meanOf(const std::vector<double>& values)
+{
+    double sum = 0.;
+    for (double v : values) {
+        sum += v;
+    }
+    return values.empty() ? 0. : sum / (double)values.size();
+}
+
+std::size_t
+peakLine(const std::vector<double>& values)
+{
+    return (std::size_t)(std::max_element(values.begin(), values.end()) - values.begin());
+}
+
+// How far shading along the lines follows cos(2 pi tiling u): negative where it is darkest as the
+// height rises toward the sun.
+double
+risingFactor(const std::vector<double>& values,
+             double tiling)
+{
+    const double mean = meanOf(values);
+    double sum = 0.;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        sum += (values[i] - mean) * std::cos(2. * kPi * tiling * (i + 0.5) / (double)values.size());
+    }
+    return 2. * sum / (double)values.size();
+}
+
+// The ratios are deterministic up to the pixel filter's blur, which lowers a peak at tiling 4 by
+// about 0.002, and the texture filter's mip level, which can take the slope from a coarser level
+// whose chords lose under 1% of it; the tolerances leave room for both several times over, and
+// stay well under the bump's own effect (a mean of 0.88 and a peak of 1.40 at tiling 4).
+const double kMeanTolerance = 0.02;
+const double kPeakTolerance = 0.04;
+// A render and its mirror differ by the same filters, applied at different phases.
+const double kMirrorTolerance = 0.04;
+} // anon namespace
+
+class USDRenderMoonRayMtlxBumpTest
+    : public USDRenderMoonRayMtlxTest {
+protected:
+    bool renderHeight(const std::string& body,
+                      int size,
+                      RenderedPlane* rgba,
+                      NodePtr* render,
+                      double* seconds = nullptr)
+    {
+        HydraRender::releaseAllCpuEngines();
+        if (!_dir.isValid()) {
+            ADD_FAILURE() << "no temporary directory";
+
+            return false;
+        }
+        const QString stage = QDir(_dir.path()).filePath(QString::fromUtf8("height") + QString::number(_files) + QString::fromUtf8(".usda"));
+        ++_files;
+        if (!write(stage, heightStage(body))) {
+            ADD_FAILURE() << "cannot write the stage under " << _dir.path().toStdString();
+
+            return false;
+        }
+        return renderStageFile(stage, size, rgba, render, seconds);
+    }
+
+    // The shading of the plane bumped by scale at tiling, line by line along axis, over the flat
+    // plane's; empty after a gtest failure.
+    std::vector<double> bumpRatios(double scale,
+                                   double tiling,
+                                   int axis,
+                                   const std::string& extra,
+                                   const std::string& file,
+                                   const std::vector<double>& flat)
+    {
+        RenderedPlane rgba;
+        NodePtr render;
+        if (!renderHeight(bumpedOverrides(scale, tiling, file) + extra, kSize, &rgba, &render)) {
+            return std::vector<double>();
+        }
+        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+        return ratios(lineMeans(rgba, kSize, axis), flat);
+    }
+
+    // The flat plane's shading along axis: the same network at a scale of zero.
+    std::vector<double> flatLines(int axis,
+                                  const std::string& extra,
+                                  const std::string& file)
+    {
+        RenderedPlane rgba;
+        NodePtr render;
+        if (!renderHeight(bumpedOverrides(0., 1., file) + extra, kSize, &rgba, &render)) {
+            return std::vector<double>();
+        }
+        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+        const std::vector<double> lines = lineMeans(rgba, kSize, axis);
+        const double mean = meanOf(lines);
+        EXPECT_GT(mean, 0.02) << "the flat plane renders black";
+        for (double line : lines) {
+            EXPECT_NEAR(mean, line, 0.02 * mean) << "the flat plane is not evenly lit";
+        }
+        return lines;
+    }
+
+    // The mean and the peak against MaterialX's, and the sign of the lean: the normal tilts toward
+    // -grad h, as Cycles' bump does, so with the sun toward +u a positive scale darkens where the
+    // height rises toward +u, and the brightest line is where it falls fastest.
+    static void expectAnalytic(const std::vector<double>& measured,
+                               double scale,
+                               double tiling,
+                               const std::string& label)
+    {
+        ASSERT_EQ((std::size_t)kSize, measured.size()) << label;
+        const std::vector<double> expected = expectedRatios(scale, tiling, kSize);
+        EXPECT_NEAR(meanOf(expected), meanOf(measured), kMeanTolerance) << label;
+        EXPECT_NEAR(*std::max_element(expected.begin(), expected.end()), *std::max_element(measured.begin(), measured.end()), kPeakTolerance) << label;
+
+        const double rising = risingFactor(measured, tiling);
+        if (scale > 0.) {
+            EXPECT_LT(rising, 0.) << label << ": the bump leans toward +grad h";
+        } else {
+            EXPECT_GT(rising, 0.) << label << ": a negative scale does not lean toward +grad h";
+        }
+        EXPECT_NEAR(risingFactor(expected, tiling), rising, 0.25 * std::fabs(risingFactor(expected, tiling))) << label;
+
+        // Every period holds an equal peak, so noise alone picks which one is the brightest.
+        const int period = (int)(kSize / tiling);
+        const int distance = std::abs((int)peakLine(expected) - (int)peakLine(measured)) % period;
+        const int wrapped = std::min(distance, period - distance);
+        EXPECT_LE(wrapped, (int)(kSize / (8. * tiling))) << label << ": the brightest line is " << peakLine(measured) << ", expected " << peakLine(expected);
+    }
+
+    // A negative scale is the positive one's bump half a period along.
+    static void expectMirrored(const std::vector<double>& positive,
+                               const std::vector<double>& negative,
+                               double tiling,
+                               const std::string& label)
+    {
+        ASSERT_EQ(positive.size(), negative.size()) << label;
+        const std::size_t half = (std::size_t)(positive.size() / (2. * tiling));
+        double worst = 0.;
+        for (std::size_t i = 0; i < positive.size(); ++i) {
+            worst = std::max(worst, std::fabs(negative[i] - positive[(i + half) % positive.size()]));
+        }
+        EXPECT_LT(worst, kMirrorTolerance) << label;
+    }
+};
+
+TEST_F(USDRenderMoonRayMtlxBumpTest, HeightAlongUShadesAsMaterialXAtUvScales1And4AndMirrorsWhenNegative)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::vector<double> flat = flatLines(0, std::string(), std::string());
+    ASSERT_EQ((std::size_t)kSize, flat.size());
+    for (double tiling : { 1., 4. }) {
+        const std::string label = "tiling " + std::to_string(tiling);
+        const std::vector<double> positive = bumpRatios(1., tiling, 0, std::string(), std::string(), flat);
+        expectAnalytic(positive, 1., tiling, label + ", scale 1");
+        const std::vector<double> negative = bumpRatios(-1., tiling, 0, std::string(), std::string(), flat);
+        expectAnalytic(negative, -1., tiling, label + ", scale -1");
+        expectMirrored(positive, negative, tiling, label);
+    }
+}
+
+// MoonRay's texcoord is (u, -v), which the translation corrects, so v gets its own check.
+TEST_F(USDRenderMoonRayMtlxBumpTest, HeightAlongVShadesAsMaterialXAndMirrorsWhenNegative)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::string file = QDir(_dir.path()).filePath(QString::fromUtf8("height-along-v.exr")).toStdString();
+    ASSERT_TRUE(writeHeightImage(file, 4, kHeightTexels, [](double, double v) {
+        return 0.5 + 0.5 * std::sin(2. * kPi * v);
+    }));
+    const std::vector<double> flat = flatLines(1, kSunTowardV, file);
+    ASSERT_EQ((std::size_t)kSize, flat.size());
+    const double tiling = 4.;
+    const std::vector<double> positive = bumpRatios(1., tiling, 1, kSunTowardV, file, flat);
+    expectAnalytic(positive, 1., tiling, "along v, scale 1");
+    const std::vector<double> negative = bumpRatios(-1., tiling, 1, kSunTowardV, file, flat);
+    expectAnalytic(negative, -1., tiling, "along v, scale -1");
+    expectMirrored(positive, negative, tiling, "along v");
+}
+
+// Prints the render time of the bump on a 2K height against the same surface with no normal input,
+// and against one that reads the image once into its base weight. Not a bound: the times depend on
+// the host and on what else runs.
+TEST_F(USDRenderMoonRayMtlxBumpTest, HeightOnA2KImageCostIsPrinted)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::string file = QDir(_dir.path()).filePath(QString::fromUtf8("height-2k.exr")).toStdString();
+    ASSERT_TRUE(writeHeightImage(file, 2048, 2048, [](double u, double v) {
+        return 0.5 + 0.25 * (std::sin(2. * kPi * 4. * u) + std::sin(2. * kPi * 4. * v));
+    }));
+    const std::string surface = "                uniform token info:id = \"ND_standard_surface_surfaceshader\"\n"
+                                "                color3f inputs:base_color = (0.8, 0.8, 0.8)\n"
+                                "                float inputs:specular = 0\n";
+    const std::string plain = "    over \"Plane\"\n    {\n        rel material:binding = </World/Looks/Plain>\n    }\n"
+                              "    over \"Looks\"\n    {\n        def Material \"Plain\"\n        {\n"
+                              "            token outputs:mtlx:surface.connect = </World/Looks/Plain/Surface.outputs:out>\n"
+                              "            def Shader \"Surface\"\n            {\n"
+        + surface + "                float inputs:base = 1\n                token outputs:out\n            }\n        }\n    }\n";
+    const std::string oneRead = "    over \"Plane\"\n    {\n        rel material:binding = </World/Looks/OneRead>\n    }\n"
+                                "    over \"Looks\"\n    {\n        def Material \"OneRead\"\n        {\n"
+                                "            token outputs:mtlx:surface.connect = </World/Looks/OneRead/Surface.outputs:out>\n"
+                                "            def Shader \"Surface\"\n            {\n"
+        + surface + "                float inputs:base.connect = </World/Looks/OneRead/Height.outputs:out>\n                token outputs:out\n            }\n"
+                    "            def Shader \"Height\"\n            {\n"
+                    "                uniform token info:id = \"ND_image_float\"\n"
+                    "                asset inputs:file = @"
+        + file + "@\n                float2 inputs:texcoord.connect = </World/Looks/OneRead/UV.outputs:out>\n"
+                 "                float outputs:out\n            }\n"
+                 "            def Shader \"UV\"\n            {\n"
+                 "                uniform token info:id = \"ND_texcoord_vector2\"\n                float2 outputs:out\n            }\n"
+                 "        }\n    }\n";
+    const std::string bumped = bumpedOverrides(1., 1., file);
+
+    // The best of two, so that the first render's read of the file into the texture cache counts
+    // for none of them.
+    const std::string* const cases[] = { &bumped, &oneRead, &plain };
+    double best[3] = { 1e30, 1e30, 1e30 };
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int c = 0; c < 3; ++c) {
+            RenderedPlane rgba;
+            NodePtr render;
+            double seconds = 0.;
+            ASSERT_TRUE(renderHeight(*cases[c], kTimingSize, &rgba, &render, &seconds));
+            EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+            best[c] = std::min(best[c], seconds);
+        }
+    }
+    ASSERT_GT(best[2], 0.);
+    ASSERT_GT(best[1], 0.);
+    std::printf("[ timing ] heighttonormal on a 2048 x 2048 height, %d x %d px: bumped %.3f s, no normal input %.3f s "
+                "(ratio %.2f), the image read once %.3f s (ratio %.2f)\n",
+                kTimingSize, kTimingSize, best[0], best[2], best[0] / best[2], best[1], best[0] / best[1]);
+}
+
+namespace {
+const char* const kBlenderFixture = NATRON_TESTS_FIXTURES_DIR "/mtlx/blender-shaped.usda";
+// The camera frames four units across, so each material's quadrant, its crop, is 64 pixels.
+const int kBlenderSize = 128;
+const int kQuadrant = kBlenderSize / 2;
+
+struct BlenderMaterial {
+    const char* name;
+    const char* golden;
+    // The quadrant's lower left corner, rows counted from the bottom.
+    int x;
+    int y;
+    // Half the side of the square measured for the mean, inside the object's silhouette.
+    int halfWidth;
+};
+
+const BlenderMaterial kBlenderMaterials[] = {
+    { "Mixed", "MoonRayMtlxBlenderMixedStacks", 0, kQuadrant, 20 },
+    { "Metal", "MoonRayMtlxBlenderMetal", kQuadrant, kQuadrant, 14 },
+    { "Plastic", "MoonRayMtlxBlenderFlatBump", 0, 0, 14 },
+    { "Glow", "MoonRayMtlxBlenderEmission", kQuadrant, 0, 14 },
+};
+
+// The emission-only material's EDF colour in the fixture: with no BSDF, the dome adds nothing.
+const double kGlowColour[3] = { 1., 0.45, 0.15 };
+const double kGlowTolerance = 0.03;
+
+// The delegates differ in their diffuse and microfacet models, in the energy compensation of rough
+// lobes and in the inputs MoonRay only approximates, which moves a material's mean by a few percent;
+// a lost or doubled lobe moves it by a quarter or more. Colour is each channel's share of the sum.
+const double kCyclesLuminanceTolerance = 0.15;
+const double kCyclesShareTolerance = 0.05;
+
+RectI
+quadrant(const BlenderMaterial& material)
+{
+    return RectI(material.x, material.y, material.x + kQuadrant, material.y + kQuadrant);
+}
+
+std::vector<double>
+materialMean(const RenderedPlane& plane,
+             const BlenderMaterial& material)
+{
+    const int cx = material.x + kQuadrant / 2;
+    const int cy = material.y + kQuadrant / 2;
+    return ProjectionTestUtils::meanIn(plane, RectI(cx - material.halfWidth, cy - material.halfWidth, cx + material.halfWidth, cy + material.halfWidth));
+}
+
+double
+luminance(const std::vector<double>& rgba)
+{
+    return 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+}
+
+std::string
+describeMean(const std::vector<double>& rgba)
+{
+    return "(" + std::to_string(rgba[0]) + ", " + std::to_string(rgba[1]) + ", " + std::to_string(rgba[2]) + ")";
+}
+
+bool
+isFallbackMagenta(const std::vector<double>& rgba)
+{
+    return rgba[0] > 0.5 && std::fabs(rgba[0] - rgba[2]) < 0.1 * rgba[0] && rgba[1] < 0.1 * rgba[0];
+}
+} // anon namespace
+
+class USDRenderMoonRayMtlxBlenderTest
+    : public USDRenderMoonRayMtlxTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderMoonRayMtlxTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        USDRenderMoonRayMtlxTest::TearDown();
+    }
+
+    bool renderFixture(const char* rendererId,
+                       RenderedPlane* rgba)
+    {
+        HydraRender::releaseAllCpuEngines();
+        NodePtr render;
+        if (!renderStageFile(QString::fromUtf8(kBlenderFixture), kBlenderSize, rgba, &render, nullptr, rendererId)) {
+            return false;
+        }
+        EXPECT_FALSE(hasWarning(render)) << rendererId << ": " << messageOf(render);
+        for (const BlenderMaterial& material : kBlenderMaterials) {
+            const std::vector<double> mean = materialMean(*rgba, material);
+            EXPECT_FALSE(isFallbackMagenta(mean)) << rendererId << ", " << material.name << " " << describeMean(mean);
+            EXPECT_GT(luminance(mean), 0.05) << rendererId << ", " << material.name << " renders black: " << describeMean(mean);
+        }
+        return true;
+    }
+};
+
+// Principled stacks of about nine closures each, most of them switched off by constant weights,
+// two of them mixed by a texture, a metal fed by artistic_ior, a flat bump and an emission-only
+// surface all translate, and each renders as its recorded crop.
+TEST_F(USDRenderMoonRayMtlxBlenderTest, GoldenBlenderShapedMaterialsRenderWithoutFallback)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    RenderedPlane rgba;
+    ASSERT_TRUE(renderFixture(kMoonRayRendererId, &rgba));
+
+    const std::vector<double> glow = materialMean(rgba, kBlenderMaterials[3]);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kGlowColour[c], glow[c], kGlowTolerance) << "Glow, channel " << c << ": " << describeMean(glow);
+    }
+    for (const BlenderMaterial& material : kBlenderMaterials) {
+        ProjectionTestUtils::matchGoldenCrop(rgba, quadrant(material), material.golden);
+    }
+}
+
+TEST_F(USDRenderMoonRayMtlxBlenderTest, BlenderShapedMaterialsMatchCyclesInMeanBrightnessAndColour)
+{
+    if (!moonRayOrSkip() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    RenderedPlane moonRay;
+    RenderedPlane cycles;
+    ASSERT_TRUE(renderFixture(kMoonRayRendererId, &moonRay));
+    ASSERT_TRUE(renderFixture(kRenderDelegateCyclesId, &cycles));
+    for (const BlenderMaterial& material : kBlenderMaterials) {
+        const std::vector<double> ours = materialMean(moonRay, material);
+        const std::vector<double> theirs = materialMean(cycles, material);
+        const std::string where = std::string(material.name) + ": MoonRay " + describeMean(ours) + ", Cycles " + describeMean(theirs);
+        EXPECT_NEAR(luminance(theirs), luminance(ours), kCyclesLuminanceTolerance * luminance(theirs)) << where;
+        const double ourSum = ours[0] + ours[1] + ours[2];
+        const double theirSum = theirs[0] + theirs[1] + theirs[2];
+        ASSERT_GT(ourSum, 0.) << where;
+        ASSERT_GT(theirSum, 0.) << where;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(theirs[c] / theirSum, ours[c] / ourSum, kCyclesShareTolerance) << where << ", channel " << c;
+        }
+    }
 }

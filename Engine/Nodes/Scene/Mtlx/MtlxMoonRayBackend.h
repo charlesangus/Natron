@@ -55,7 +55,7 @@ extern const char kMtlxMoonRayMaterial[];
 /**
  * @brief The MaterialX shader classes (ND_*) whose DSOs (ND_<nodedef>.so) sit directly in the
  * directories of searchPath, a colon-separated list as RDL2_DSO_PATH holds. Classes of a category
- * the backend rejects, and shipped classes that cannot run as their nodedef, are left out. Missing
+ * the backend rejects and shipped classes that cannot run as their nodedef are left out. Missing
  * directories are skipped.
  **/
 std::set<std::string> mtlxMoonRayShaderClasses(const std::string& searchPath);
@@ -79,8 +79,9 @@ const std::set<std::string>& mtlxMoonRayInstalledShaderClasses();
  * reaches MoonRay as a string holding the resolved path (see MtlxInputMapping::assetAsString), since
  * hdMoonray sets a String attribute only from a string. Surface shaders and the lama lobes map
  * directly onto kMtlxMoonRayMaterial (see mapMtlxMoonRaySurfaces()); displacement and volume go to MoonRay's displacement and
- * volume shaders (see mapMtlxMoonRayTerminals()). MoonRay has no closure
- * shaders, so a pbrlib closure network is untranslatable and the warning names its first closure.
+ * volume shaders (see mapMtlxMoonRayTerminals()). A pbrlib closure network passes through onto
+ * MoonRay's closure shaders when shaderClasses has them; without them it is untranslatable and the
+ * warning names its first closure.
  **/
 std::shared_ptr<const MtlxBackend> mtlxMoonRayBackend(const std::set<std::string>& shaderClasses);
 

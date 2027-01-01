@@ -106,6 +106,8 @@ const int kMoonRaySamples = 2;
 // The texture's sRGB red, far from both the edited green and the fallback's magenta.
 const QColor kTextureColour(204, 26, 26);
 const double kEditedGreen[] = { 0.05, 0.6, 0.05 };
+// Neither the texture's red nor the edited green, so the replaced surface shows apart from both.
+const double kReplacedBlue[] = { 0.05, 0.05, 0.6 };
 
 /*
  * The Image sits outside the nodegraph, feeding it through a nodegraph input, because an Image
@@ -266,6 +268,14 @@ expectGreenDominant(const PXR_NS::GfVec3f& colour)
 }
 
 void
+expectBlueDominant(const PXR_NS::GfVec3f& colour)
+{
+    EXPECT_GT(colour[2], 0.02f) << describe(colour);
+    EXPECT_GT(colour[2], 3.f * colour[0]) << describe(colour);
+    EXPECT_GT(colour[2], 3.f * colour[1]) << describe(colour);
+}
+
+void
 expectNoFallbackWarning(const ShaderRenderTestUtils::ShaderRender& render)
 {
     EXPECT_EQ(std::string::npos, render.warning.find(kFallbackWarning)) << render.warning;
@@ -307,6 +317,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         _loaded.clear();
+        _openPbr.reset();
         _edit.reset();
         Base::TearDown();
     }
@@ -379,14 +390,23 @@ protected:
         return (found == _loaded.end()) ? NodePtr() : found->second;
     }
 
-    // An open_pbr_surface on the mtlx terminal, its base colour read from the loaded Image.
-    bool replaceSurfaceWithOpenPbr()
+    // An open_pbr_surface on the mtlx terminal, its base colour read from the loaded Image, or
+    // the replaced blue without readsImage.
+    bool replaceSurfaceWithOpenPbr(bool readsImage = true)
     {
-        const NodePtr surface = createShaderNode(this->getApp(), mtlxPluginId(std::string(), "open_pbr_surface"), builderGraph(_edit));
-        EXPECT_TRUE(surface != nullptr);
+        _openPbr = createShaderNode(this->getApp(), mtlxPluginId(std::string(), "open_pbr_surface"), builderGraph(_edit));
+        EXPECT_TRUE(_openPbr != nullptr);
+        if (!_openPbr) {
+            return false;
+        }
+        const bool coloured = readsImage ? readImageOnOpenPbr() : this->set(_openPbr, "base_color", { kReplacedBlue[0], kReplacedBlue[1], kReplacedBlue[2] });
 
-        return surface && this->connect(loadedNode(kImage), "out", surface, "base_color")
-            && this->connect(surface, std::string(), builderOutput(_edit), "mtlx_surface");
+        return coloured && this->connect(_openPbr, std::string(), builderOutput(_edit), "mtlx_surface");
+    }
+
+    bool readImageOnOpenPbr()
+    {
+        return this->connect(loadedNode(kImage), "out", _openPbr, "base_color");
     }
 
     // A Constant of the edited green, through an Input of the builder, in place of the Image's file.
@@ -433,6 +453,7 @@ protected:
     const std::string _stage;
     QTemporaryDir _dir;
     NodePtr _edit;
+    NodePtr _openPbr;
     std::map<std::string, NodePtr> _loaded;
 };
 } // anon namespace
@@ -534,9 +555,7 @@ TEST_F(USDEditMaterialRenderCyclesTest, AnImageInputInPlaceOfTheTextureShowsItsC
     expectGreenDominant(centreColour(swapped, _size));
 }
 
-// MoonRay cannot translate the BSDF mix, so the loaded material renders as its magenta fallback
-// until an open_pbr_surface replaces the network.
-TEST_F(USDEditMaterialRenderMoonRayTest, AnOpenPbrSurfaceReplacesTheFallbackThenTakesAnImageInput)
+TEST_F(USDEditMaterialRenderMoonRayTest, AnOpenPbrSurfaceReplacesTheBsdfMixThenTakesAnImageInput)
 {
     if (!MoonRayShaderTestUtils::moonRayOrSkip()) {
         return;
@@ -544,18 +563,16 @@ TEST_F(USDEditMaterialRenderMoonRayTest, AnOpenPbrSurfaceReplacesTheFallbackThen
     ASSERT_TRUE(buildAndLoad());
     ShaderRenderTestUtils::ShaderRender loaded;
     ASSERT_TRUE(render(&loaded));
-    EXPECT_NE(std::string::npos, loaded.warning.find(kFallbackWarning)) << loaded.warning;
-    const PXR_NS::GfVec3f fallback = centreColour(loaded, _size);
-    EXPECT_GT(fallback[0], 0.5f) << describe(fallback);
-    EXPECT_NEAR(fallback[0], fallback[2], 0.1f * fallback[0]) << describe(fallback);
-    EXPECT_LT(fallback[1], 0.1f * fallback[0]) << describe(fallback);
+    expectNoFallbackWarning(loaded);
+    expectRedDominant(centreColour(loaded, _size));
 
-    ASSERT_TRUE(replaceSurfaceWithOpenPbr());
+    ASSERT_TRUE(replaceSurfaceWithOpenPbr(false));
     ShaderRenderTestUtils::ShaderRender replaced;
     ASSERT_TRUE(render(&replaced));
     expectNoFallbackWarning(replaced);
-    expectRedDominant(centreColour(replaced, _size));
+    expectBlueDominant(centreColour(replaced, _size));
 
+    ASSERT_TRUE(readImageOnOpenPbr());
     ASSERT_TRUE(swapTextureForImageInput());
     ShaderRenderTestUtils::ShaderRender swapped;
     ASSERT_TRUE(render(&swapped));

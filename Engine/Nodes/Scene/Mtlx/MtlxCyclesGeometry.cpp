@@ -56,6 +56,12 @@ using namespace MtlxCyclesOps;
 namespace {
 
 const char kLiveTexturePrefix[] = "natron://";
+const char kHeightCarrier[] = "cycles_natron_height_to_normal";
+// MaterialX's heighttonormal divides its slope by a fixed Sobel scale factor of 16.
+const float kSobelScale = 1.f / 16.f;
+// Below this product of the two UV gradients, a UV unit longer than 1e5 world units, the UVs are
+// taken to be missing or constant.
+const float kUvGradientFloor = 1e-10f;
 
 MtlxParameter
 stringParameter(const std::string& value)
@@ -444,15 +450,147 @@ expandImage(MtlxExpansion& e)
     return m.finish(v);
 }
 
+// A heighttonormal has no native form of its own, since Cycles cannot sample a height's neighbours.
+// Its inputs stay on a carrier that only a normalmap reading it looks at, and which is dropped from
+// the result; the normalmap then builds a Bump node from them.
+bool
+expandHeightToNormal(MtlxExpansion& e)
+{
+    MtlxNode carrier = e.source();
+    carrier.nodeDef = kHeightCarrier;
+    carrier.foldedOnly = true;
+    e.setOutput("out", mtlxCyclesEmit(e, "", std::move(carrier), "out"));
+    return true;
+}
+
+// The world length of one UV unit on the surface. A Bump node of distance 1 whose height is one UV
+// component tilts normal by that component's gradient, so the gradient's length is the tilt's length
+// over the bent normal's height above the surface. The two axes combine as a geometric mean, so
+// stretched or skewed UVs get one length. With no gradient to measure (no UVs, or constant ones) one
+// world unit stands in. Expansions of the material that measure the same uv against the same normal
+// share one set of nodes, and every uvmap node of the standard set counts as the same texcoord.
+Value
+uvUnitLength(Math& m,
+             const Value& uv,
+             const Value& normal)
+{
+    MtlxExpansion& e = m.e;
+    if (!uv.valid || !uv.connected) {
+        return constant(1.f);
+    }
+    const MtlxNode* uvSource = e.nativeNode(uv.connection.node);
+    const bool standardUv = uvSource && uvSource->nodeDef == "cycles_uvmap" && uvSource->parameters.empty();
+    const std::string key = std::string("uv_unit_length\n") + (standardUv ? std::string("standard_uv") : uv.connection.node + '.' + uv.connection.output) + '\n'
+        + (normal.connected ? normal.connection.node + '.' + normal.connection.output : std::string());
+    if (const MtlxConnection* known = e.shared(key)) {
+        return mtlxCyclesConnected(Kind::Float, *known);
+    }
+    Value parts[4];
+    if (!mtlxCyclesComponents(e, "uv_unit", uv, parts)) {
+        return Value();
+    }
+    const Value n = normal.connected ? normal : mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "uv_unit_normal", mtlxCyclesNode("geometry"), "normal"));
+    Value product;
+    for (int axis = 0; axis < 2; ++axis) {
+        MtlxNode probe = mtlxCyclesNode("bump");
+        mtlxCyclesSet(probe, "height", parts[axis]);
+        mtlxCyclesSetFloat(probe, "distance", 1.f);
+        mtlxCyclesSetFloat(probe, "strength", 1.f);
+        if (normal.connected) {
+            mtlxCyclesSet(probe, "normal", normal);
+        }
+        const Value bent = mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, axis == 0 ? "uv_unit_u" : "uv_unit_v", std::move(probe), "normal"));
+        const Value rise = m.vmath("dot_product", "uv_unit_rise", Kind::Vector3, bent, n, Value(), true);
+        const Value tilt = m.vmath("subtract", "uv_unit_tilt", Kind::Vector3, bent, m.scale(Kind::Vector3, n, rise));
+        const Value run = m.vmath("length", "uv_unit_run", Kind::Vector3, tilt, Value(), Value(), true);
+        const Value gradient = m.fmath("divide", "uv_unit_gradient", run, rise);
+        product = axis == 0 ? gradient : m.fmath("multiply", "uv_unit_product", product, gradient);
+    }
+    const Value measured = m.fmath("greater_than", "uv_unit_measured", product, constant(kUvGradientFloor));
+    const Value length = m.fmath("inversesqrt", "uv_unit_length", m.fmath("maximum", "uv_unit_floor", product, constant(kUvGradientFloor)));
+    const Value unit = m.select(Kind::Float, constant(1.f), length, measured);
+    e.share(key, unit.connection);
+    return unit;
+}
+
+// MaterialX tilts the normal by scale * normalmap scale / 16 times the height's slope per UV unit,
+// and a Bump node of strength 1 by its distance times the slope per world unit, so the distance is
+// that factor times the world length of a UV unit. The Bump builds its frame from the surface, so an
+// authored tangent or bitangent is not followed. A negative factor bends the other way.
+bool
+expandHeightNormalMap(Math& m,
+                      const MtlxNode& carrier)
+{
+    MtlxExpansion& e = m.e;
+    const Value height = mtlxCyclesFolded(e, mtlxCyclesInput(carrier, "in", Kind::Float));
+    const Value scale = mtlxCyclesFolded(e, mtlxCyclesInput(carrier, "scale", Kind::Float));
+    const Value uv = mtlxCyclesInput(carrier, "texcoord", Kind::Vector2);
+    Value strength;
+    if (e.source().nodeDef != "ND_normalmap_vector2") {
+        strength = mtlxCyclesFolded(e, m.in("scale", Kind::Float));
+    } else {
+        const Value pair = m.in("scale", Kind::Vector2);
+        if (pair.valid && (pair.connected || pair.constant[0] != pair.constant[1])) {
+            return e.fail("a heighttonormal bends the normal alike along u and v, so the normalmap's two scales must be equal constants");
+        }
+        strength = pair.valid ? constant(pair.constant[0]) : Value();
+    }
+    const Value normal = m.in("normal", Kind::Vector3);
+    if (!height.valid || !scale.valid || !uv.valid || !strength.valid) {
+        return m.finish(Value());
+    }
+    const Value bumped = normal.valid && normal.connected ? normal : Value();
+    const auto flat = [&]() {
+        return m.finish(bumped.valid ? bumped : mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "basis", mtlxCyclesNode("geometry"), "normal")));
+    };
+    if (isConstant(height) || (isConstant(scale) && scale.constant[0] == 0.f) || (isConstant(strength) && strength.constant[0] == 0.f)) {
+        return flat();
+    }
+    for (const char* input : { "tangent", "bitangent" }) {
+        if (e.source().connections.count(input) && e.source().defaulted.count(input) == 0) {
+            e.approximate(input);
+        }
+    }
+    e.approximate("in");
+
+    Value factor;
+    if (isConstant(scale) && isConstant(strength)) {
+        factor = constant(scale.constant[0] * strength.constant[0] * kSobelScale);
+    } else {
+        factor = m.fmath("multiply", "factor", m.fmath("multiply", "scales", scale, strength), constant(kSobelScale));
+    }
+    const Value unit = uvUnitLength(m, uv, bumped);
+    if (!unit.valid) {
+        return m.finish(Value());
+    }
+    const Value distance = isConstant(factor) && isConstant(unit) ? constant(factor.constant[0] * unit.constant[0]) : m.fmath("multiply", "distance", factor, unit);
+    MtlxNode node = mtlxCyclesNode("bump");
+    mtlxCyclesSet(node, "height", height);
+    mtlxCyclesSet(node, "distance", distance);
+    mtlxCyclesSetFloat(node, "strength", 1.f);
+    if (bumped.valid) {
+        mtlxCyclesSet(node, "normal", bumped);
+    }
+    return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
+}
+
 // Cycles' normal map node takes the geometry's own normal and tangent, and its strength blends
 // toward the geometric normal rather than scaling the decoded X and Y, so it serves only a map of
 // unit scale whose basis inputs are unconnected. Any other map is built from its basis: the decoded
 // vector's components scaled and laid along tangent, bitangent and normal. An all-zero input yields
-// the base normal.
+// the base normal. A heighttonormal input becomes a Bump node instead, with no tangent-space normal
+// in between, since Cycles' tangent and MaterialX's can differ.
 bool
 expandNormalMap(MtlxExpansion& e)
 {
     Math m(e);
+    const auto in = e.source().connections.find("in");
+    if (in != e.source().connections.end()) {
+        const MtlxNode* carrier = e.nativeNode(in->second.node);
+        if (carrier && carrier->foldedOnly && carrier->nodeDef == kHeightCarrier) {
+            return expandHeightNormalMap(m, *carrier);
+        }
+    }
     Value colour = m.in("in", Kind::Colour3);
     Value scales[2];
     if (!colour.valid) {
@@ -527,8 +665,10 @@ expandNormalMap(MtlxExpansion& e)
     return m.finish(guarded(m.vmath("normalize", "unit", Kind::Vector3, sum)));
 }
 
-// MaterialX scales the height by scale; Cycles scales it by distance. The normal input, the shaded
-// normal by default, is passed on only when something drives it.
+// MaterialX's bump is a heighttonormal of the first texture coordinate set read by a normalmap of
+// the same scale, so it bends the normal by the same distance as that pairing and shares its UV-unit
+// probe. A connected tangent or bitangent is not followed. The normal input, the shaded normal by
+// default, is passed on only when something drives it.
 bool
 expandBump(MtlxExpansion& e)
 {
@@ -539,11 +679,37 @@ expandBump(MtlxExpansion& e)
     if (!height.valid || !scale.valid) {
         return m.finish(Value());
     }
+    for (const char* input : { "tangent", "bitangent" }) {
+        if (e.source().connections.count(input) && e.source().defaulted.count(input) == 0) {
+            e.approximate(input);
+        }
+    }
+    // The Bump node differences the height its own way rather than by MaterialX's Sobel filter,
+    // the same slope the heighttonormal pairing notes on its normalmap's in.
+    if (!isConstant(height) && !(isConstant(scale) && scale.constant[0] == 0.f)) {
+        e.approximate("height");
+    }
+    const Value bumped = normal.valid && normal.connected ? normal : Value();
+    static const char kStandardUv[] = "standard_uv_map";
+    MtlxConnection uvConnection;
+    if (const MtlxConnection* known = e.shared(kStandardUv)) {
+        uvConnection = *known;
+    } else {
+        uvConnection = mtlxCyclesEmit(e, "uv_unit_map", mtlxCyclesNode("uvmap"), "uv");
+        e.share(kStandardUv, uvConnection);
+    }
+    const Value unit = uvUnitLength(m, mtlxCyclesConnected(Kind::Vector2, uvConnection), bumped);
+    if (!unit.valid) {
+        return m.finish(Value());
+    }
+    const Value factor = isConstant(scale) ? constant(scale.constant[0] * kSobelScale) : m.fmath("multiply", "factor", scale, constant(kSobelScale));
+    const Value distance = isConstant(factor) && isConstant(unit) ? constant(factor.constant[0] * unit.constant[0]) : m.fmath("multiply", "distance", factor, unit);
     MtlxNode node = mtlxCyclesNode("bump");
     mtlxCyclesSet(node, "height", height);
-    mtlxCyclesSet(node, "distance", scale);
-    if (normal.valid && normal.connected) {
-        mtlxCyclesSet(node, "normal", normal);
+    mtlxCyclesSet(node, "distance", distance);
+    mtlxCyclesSetFloat(node, "strength", 1.f);
+    if (bumped.valid) {
+        mtlxCyclesSet(node, "normal", bumped);
     }
     return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
 }
@@ -602,6 +768,12 @@ mapMtlxCyclesGeometry(MtlxBackend& backend)
     for (const char* type : { "float", "color3", "color4", "vector2", "vector3", "vector4" }) {
         mapExpand(backend, (std::string("ND_image_") + type).c_str(), expandImage, false, { "layer", "framerange", "frameoffset", "frameendaction" });
     }
+    MtlxNodeMapping heightToNormal;
+    heightToNormal.expand = expandHeightToNormal;
+    heightToNormal.readers = { "ND_normalmap_float", "ND_normalmap_vector2" };
+    heightToNormal.readerInput = "in";
+    heightToNormal.readerError = "only a heighttonormal read by a normalmap translates, as a Bump node";
+    backend.map("ND_heighttonormal_vector3", std::move(heightToNormal));
     mapExpand(backend, "ND_normalmap_float", expandNormalMap);
     mapExpand(backend, "ND_normalmap_vector2", expandNormalMap);
     mapExpand(backend, "ND_bump_vector3", expandBump, true);

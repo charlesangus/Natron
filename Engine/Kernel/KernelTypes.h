@@ -50,6 +50,7 @@ enum class KernelBaseType : std::uint8_t {
     eMatrix3,
     eMatrix,
     eString,
+    eDict,
 };
 
 struct KernelType {
@@ -132,6 +133,8 @@ kernelBaseTypeName(KernelBaseType t)
         return "matrix";
     case KernelBaseType::eString:
         return "string";
+    case KernelBaseType::eDict:
+        return "dict";
     }
     return "?";
 }
@@ -149,13 +152,14 @@ kernelTypeName(KernelType t)
 /**
  * @brief Register banks. Every register holds one value per lane of a batch. Ints, masks and
  * booleans (0 or 1) live in the int bank; float tuples take one float register per component;
- * strings and arrays are per-lane handles whose storage the runner owns.
+ * strings, arrays and dicts are per-lane handles whose storage the runner owns.
  **/
 enum class KernelBank : std::uint8_t {
     eFloat,
     eInt,
     eString,
     eArray,
+    eDict,
 };
 
 constexpr KernelBank
@@ -170,6 +174,9 @@ kernelBankOf(KernelType t)
     if (t.base == KernelBaseType::eString) {
         return KernelBank::eString;
     }
+    if (t.base == KernelBaseType::eDict) {
+        return KernelBank::eDict;
+    }
     return KernelBank::eFloat;
 }
 
@@ -180,20 +187,23 @@ kernelBankOf(KernelType t)
  * writes (selects), array updates and calls honour the mask. A comparison or logical op yields 0 or 1.
  **/
 enum class KernelOp : std::uint8_t {
-    // F[d] = fimm, I[d] = imm, S[d] = program.strings[imm]
+    // F[d] = fimm, I[d] = imm, S[d] = program.strings[imm], D[d] = the empty dict
     eFConst,
     eIConst,
     eSConst,
+    eDNew,
     // d = a. eACopy copies the array value, arrays being values in the language.
     eFMov,
     eIMov,
     eSMov,
     eACopy,
+    eDMov,
     // d = I[a] ? b : c
     eFSel,
     eISel,
     eSSel,
     eASel,
+    eDSel,
 
     eFAdd,
     eFSub,
@@ -329,6 +339,19 @@ enum class KernelCoreFunction : std::int32_t {
     // float warpamount, float warpfrequency): the whole NoiseCore parameter set.
     eFullNoise4, // fullnoise(...) -> float
     eFullNoise4ToVector, // fullnoise(...) -> vector
+    // Dicts. A typed getter returns its default when the key is missing or holds another type.
+    eDictKeys, // keys(dict) -> string[], sorted
+    eDictHasKey, // haskey(dict, string) -> int
+    eDictGetInt, // getint(dict, string, int) -> int
+    eDictGetFloat, // getfloat(dict, string, float) -> float
+    eDictGetString, // getstring(dict, string, string) -> string
+    eDictGetVector, // getvector(dict, string, vector) -> vector
+    eDictGetDict, // getdict(dict, string, dict) -> dict
+    eDictSetInt, // setkey(dict, string, int) -> dict
+    eDictSetFloat, // setkey(dict, string, float) -> dict
+    eDictSetString, // setkey(dict, string, string) -> dict
+    eDictSetVector, // setkey(dict, string, vector) -> dict
+    eDictSetDict, // setkey(dict, string, dict) -> dict
 };
 
 struct KernelOperand {
@@ -428,6 +451,7 @@ struct KernelProgram {
     std::int32_t intRegisters = 1;
     std::int32_t stringRegisters = 0;
     std::int32_t arrayRegisters = 0;
+    std::int32_t dictRegisters = 0;
     std::vector<std::string> strings;
     std::vector<KernelProgramBinding> bindings;
     std::vector<KernelProgramFunction> functions;

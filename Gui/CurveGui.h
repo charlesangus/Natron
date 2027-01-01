@@ -32,18 +32,43 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <vector>
 
-#include <QObject> // QObject
 #include <QColor> // QColor
+#include <QObject> // QObject
+#include <QPointF>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/Curve.h" // Curve
+
+#include "Engine/RectD.h"
 
 #include "Gui/CurveGui.h" // Curves
 #include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
 
+/**
+ * @brief A curve drawn in a CurveWidget. It is normally backed by a Curve, whose keyframes the
+ * widget edits.
+ *
+ * A subclass can also be a read-only plot of sampled data with no Curve behind it. It passes a
+ * null CurvePtr to the constructor, and must implement:
+ *  - isEditable(), returning false. The widget then never selects, moves, adds, pastes or
+ *    deletes keys on it, and undo commands skip it. It can still be shown, hidden and selected
+ *    as a whole, framed, and exported to ASCII.
+ *  - evaluate(), finite and defined for every finite x, including outside the sampled range. It
+ *    is called for one x at a time: on a click, to place the name, and per exported line.
+ *    useExpr has no meaning for it.
+ *  - getPlotBounds(), the extent of the samples, used to frame the plot and to prefill the
+ *    export range.
+ *  - drawCurve(), since the base class only draws the segments between keyframes. It is called
+ *    on every paint for every visible curve, so it should read the samples directly rather than
+ *    through evaluate(), and draw no more than a few vertices per pixel column. The current
+ *    context is the widget's and its projection is in curve coordinates. It must do nothing
+ *    when the curve is not visible, and leave the GL state as it found it.
+ *
+ * The other virtual functions have defaults that suit a curve with no keyframes.
+ **/
 class CurveGui
     : public QObject
 {
@@ -104,6 +129,20 @@ public:
      **/
     void setVisible(bool visible);
 
+    /**
+     * @brief Whether the curve is drawn whatever rows of the editor are selected, the way a viewer
+     * shows its input: CurveWidget::showCurvesAndHideOthers() leaves it shown.
+     **/
+    bool isShownUnselected() const
+    {
+        return _shownUnselected;
+    }
+
+    void setShownUnselected(bool shown)
+    {
+        _shownUnselected = shown;
+    }
+
     bool isSelected() const
     {
         return _selected;
@@ -119,9 +158,50 @@ public:
      * The coordinates are those of the curve, not of the widget.
      **/
     virtual double evaluate(bool useExpr, double x) const = 0;
+
+    /**
+     * @brief What the curve's own keyframes or expression give at x. It differs from evaluate()
+     * only while something else gives the value; drawCurve() joins the keyframes with it.
+     **/
+    virtual double evaluateOwn(bool useExpr,
+                               double x) const
+    {
+        return evaluate(useExpr, x);
+    }
+
+    /**
+     * @brief The curve holding the keyframes, or null for a read-only plot.
+     **/
     virtual CurvePtr  getInternalCurve() const;
 
-    void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio);
+    /**
+     * @brief False for a read-only plot, which has no keyframes to select or change.
+     **/
+    virtual bool isEditable() const
+    {
+        return true;
+    }
+
+    /**
+     * @brief The extent of what is plotted, in curve coordinates, for a curve that has no
+     * keyframes to compute it from. A flat plot may give a rectangle of zero height.
+     * @returns False if there is nothing to frame, leaving bounds untouched.
+     **/
+    virtual bool getPlotBounds(RectD* bounds) const;
+
+    /**
+     * @param curveIndex The position of this curve among the curvesCount visible ones.
+     **/
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio);
+
+    /**
+     * @brief True while the keyframes have no effect, drawCurve() then drawing them and their
+     * curve mixed toward the background.
+     **/
+    virtual bool isKeysDimmed() const
+    {
+        return false;
+    }
 
     virtual Curve::YRange getCurveYRange() const;
     virtual bool areKeyFramesTimeClampedToIntegers() const;
@@ -129,8 +209,29 @@ public:
     virtual bool areKeyFramesValuesClampedToIntegers() const;
     virtual bool isYComponentMovable() const;
     virtual KeyFrameSet getKeyFrames() const;
-    virtual int getKeyFrameIndex(double time) const = 0;
-    virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index) = 0;
+    virtual int getKeyFrameIndex(double time) const;
+    virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index);
+
+protected:
+    // For drawCurve() in subclasses, which have no access to the widget's own versions.
+
+    QPointF toCurveCoordinates(double widgetX, double widgetY) const;
+    QPointF toWidgetCoordinates(double x, double y) const;
+
+    /**
+     * @brief The part of the curve coordinates shown by the widget.
+     **/
+    RectD getVisibleRect() const;
+
+    /**
+     * @brief The curve's colour, or the selection colour while it is selected.
+     **/
+    QColor getDrawColor() const;
+
+    /**
+     * @brief Draws the curve's name along it, spread out from the names of the other curves.
+     **/
+    void drawName(int curveIndex, int curvesCount) const;
 
 private:
 
@@ -155,6 +256,7 @@ private:
     QColor _color; /// the color that must be used to draw the curve
     int _thickness; /// its thickness
     bool _visible; /// should we draw this curve ?
+    bool _shownUnselected;
     bool _selected; /// is this curve selected
 };
 
@@ -196,7 +298,9 @@ public:
         return _knob.lock();
     }
 
+    /// For a driven dimension, the value its override gives.
     virtual double evaluate(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual double evaluateOwn(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     RotoCurveContextPtr getRotoContext() const { return _roto; }
 
     KnobIPtr getInternalKnob() const;
@@ -208,6 +312,28 @@ public:
 
     virtual int getKeyFrameIndex(double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index) OVERRIDE FINAL;
+
+    /// True while a value override gives the dimension (KnobHelper::setValueOverride()).
+    bool isDriven() const WARN_UNUSED_RETURN;
+
+    /// True while a replacing override gives the dimension; an additive one adds to the keys.
+    bool isLockedByDriver() const WARN_UNUSED_RETURN;
+
+    /// The keyframes of a dimension a replacing override gives have no effect and cannot be edited.
+    virtual bool isEditable() const OVERRIDE FINAL
+    {
+        return !isLockedByDriver();
+    }
+
+    virtual bool isKeysDimmed() const OVERRIDE FINAL
+    {
+        return isLockedByDriver();
+    }
+
+    /// Over the knob's own curve, the curve that drives the dimension, in the driven colour.
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio) OVERRIDE FINAL;
+
+    virtual bool getPlotBounds(RectD* bounds) const OVERRIDE FINAL;
 
 public Q_SLOTS:
 
@@ -331,7 +457,18 @@ public:
     int getDimension() const { return _dimension; }
 
     virtual CurvePtr getInternalCurve() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Where the point is, any curve-network override included.
     virtual double evaluate(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Where the point's own keys put it, so that its curve passes through them.
+    virtual double evaluateOwn(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /// Draws the overridden motion over the point's own curve, in the driven colour.
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio) OVERRIDE FINAL;
+
+    /// While an override replaces this axis outright, the keys give nothing.
+    virtual bool isKeysDimmed() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool areKeyFramesTimeClampedToIntegers() const OVERRIDE FINAL WARN_UNUSED_RETURN { return true; }
 
     virtual bool areKeyFramesValuesClampedToBooleans() const OVERRIDE FINAL WARN_UNUSED_RETURN { return false; }

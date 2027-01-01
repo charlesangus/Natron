@@ -258,10 +258,10 @@ SetKeysCommand::SetKeysCommand(CurveWidget *editor,
     , _guiCurve(curve)
     , _oldCurve()
 {
-    CurvePtr internalCurve = curve->getInternalCurve();
-
-    assert(internalCurve);
-    _oldCurve.reset( new Curve(*internalCurve) );
+    // Null for a read-only plot, which redo() and undo() leave alone.
+    if (CurvePtr internalCurve = curve->getInternalCurve()) {
+        _oldCurve.reset(new Curve(*internalCurve));
+    }
 }
 
 void
@@ -824,6 +824,13 @@ MoveTangentCommand::MoveTangentCommand(CurveWidget* widget,
     , _firstRedoCalled(false)
 {
     CurvePtr internalCurve = key->curve->getInternalCurve();
+    if (!internalCurve) {
+        _newInterp = _oldInterp;
+        _newLeft = _oldLeft;
+        _newRight = _oldRight;
+
+        return;
+    }
     KeyFrameSet keys = internalCurve->getKeyFrames_mt_safe();
     KeyFrameSet::const_iterator cur = keys.find(key->key);
 

@@ -858,6 +858,18 @@ Generator::emitCoreCall(const KernelProgramFunction& fn, std::span<const KernelO
     case KernelCoreFunction::eAtof:
     case KernelCoreFunction::eStartsWith:
     case KernelCoreFunction::eEndsWith:
+    case KernelCoreFunction::eDictKeys:
+    case KernelCoreFunction::eDictHasKey:
+    case KernelCoreFunction::eDictGetInt:
+    case KernelCoreFunction::eDictGetFloat:
+    case KernelCoreFunction::eDictGetString:
+    case KernelCoreFunction::eDictGetVector:
+    case KernelCoreFunction::eDictGetDict:
+    case KernelCoreFunction::eDictSetInt:
+    case KernelCoreFunction::eDictSetFloat:
+    case KernelCoreFunction::eDictSetString:
+    case KernelCoreFunction::eDictSetVector:
+    case KernelCoreFunction::eDictSetDict:
         break;
     }
     return fail(name + "() has no GPU form", name);
@@ -1293,6 +1305,10 @@ Generator::emitInstruction(std::uint32_t index, std::string& out)
     case KernelOp::eAPush:
     case KernelOp::eAResize:
         return fail("array values have no GPU form", "array");
+    case KernelOp::eDNew:
+    case KernelOp::eDMov:
+    case KernelOp::eDSel:
+        return fail("dict values have no GPU form", "dict");
     case KernelOp::eCall:
         return emitCall(index, in, out);
     case KernelOp::eJump:
@@ -1442,6 +1458,18 @@ Generator::run()
 {
     if (_program.prologueSize > _program.instructions.size() || _program.intRegisters < 1) {
         malformed();
+        return;
+    }
+    // Checked before the bindings so a dict program names dicts as the reason, not whatever
+    // unsupported binding or op the walk would meet first.
+    if (_program.dictRegisters > 0) {
+        for (const KernelProgramBinding& b : _program.bindings) {
+            if (kernelBankOf(b.type) == KernelBank::eDict) {
+                fail(bindingName(b) + ": dict values have no GPU form", bindingName(b));
+                return;
+            }
+        }
+        fail("dict values have no GPU form", "dict");
         return;
     }
     if (!addBindings()) {

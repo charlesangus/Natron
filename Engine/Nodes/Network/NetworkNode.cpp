@@ -329,7 +329,7 @@ NetworkNode::registerPlugin(const NetworkNodeLayout& layout)
     const QString label = QString::fromUtf8(layout.label.c_str());
     const QStringList grouping = QString::fromUtf8(layout.grouping.c_str()).split(QLatin1Char('/'), Qt::SkipEmptyParts);
     Plugin* plugin = appPTR->registerPlugin(QString(), grouping, QString::fromUtf8(layout.pluginId.c_str()), label,
-                                            QString(), QStringList(), false, false, binary, false, 1, 0, false);
+                                            QString::fromUtf8(layout.icon.c_str()), QStringList(), false, false, binary, false, 1, 0, false);
 
     if (!plugin) {
         return nullptr;
@@ -1386,9 +1386,10 @@ NetworkNode::refusesInputNode(int inputNb,
     if (getInputDataKind(inputNb) != eDataKindNetwork) {
         return false;
     }
-    // An Input of a builder is the one non-network node that stands in for a network node's
-    // output; checkGroupInputConnection() judges which ports it feeds. A Group of network nodes
-    // shows its Group Outputs as ports, so it is one of them.
+    // A node with network ports, a network node, a builder such as a kernel graph or a Group of
+    // network nodes showing its Group Outputs as ports, is of a network's own kind:
+    // checkInputConnection() judges its ports. An Input of a builder stands in for a network
+    // node's output; checkGroupInputConnection() judges which ports it feeds.
     if ((upstream.getPluginID() == PLUGINID_NATRON_INPUT) || dynamic_cast<const NetworkPorts*>(upstream.getEffectInstance().get())) {
         return false;
     }

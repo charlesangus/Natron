@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,7 +54,7 @@ struct KernelContextAttribute {
 };
 
 /**
- * @brief What a kind of kernel graph (geometry, particles, and later images and channels) tells
+ * @brief What a kind of kernel graph (geometry, particles, curves, and later images) tells
  * the nodes inside it: how a program compiles against the context, which names it reads for free
  * and which attributes the Context and Output nodes list. Immutable and thread-safe.
  **/
@@ -96,6 +97,26 @@ public:
     {
         return "@" + name;
     }
+
+    // Whether an Input node for input inputNb offers the builtin name; false where the language cannot read it for that input.
+    virtual bool hasInputBuiltin(int /*inputNb*/,
+                                 const std::string& /*name*/) const
+    {
+        return true;
+    }
+
+    // The description of the context's Output node.
+    virtual std::string getOutputDescription() const
+    {
+        return "The result of the kernel: each standard attribute connected here is written back to the "
+               "element the kernel runs on. An attribute with nothing connected is left as it is.";
+    }
+
+    // The hint of the Output node's input for attribute.
+    virtual std::string getOutputPortHint(const KernelContextAttribute& attribute) const
+    {
+        return "Written to the " + attribute.name + " attribute when connected.";
+    }
 };
 
 /**
@@ -107,6 +128,27 @@ public:
     virtual ~KernelContextProvider() = default;
 
     virtual const KernelContext& getKernelContext() const = 0;
+};
+
+/**
+ * @brief Implemented by a kernel graph that shows the code its network generates, through its
+ * View Code button.
+ **/
+class KernelCodeSource {
+public:
+    /** @brief The generated source and where it came from, for showing it. */
+    struct CodeSnapshot {
+        std::string source;
+        // The lines, from 1, of each emitted node.
+        std::map<NodePtr, std::vector<int>> nodeLines;
+        // The line of source the last cook failed to compile, from 1; zero when it did not fail on this source.
+        int errorLine = 0;
+    };
+
+    virtual ~KernelCodeSource() = default;
+
+    /** @brief The source of the network as the graph would run it now. Main thread. */
+    virtual CodeSnapshot getCodeSnapshot() const = 0;
 };
 
 /**

@@ -92,6 +92,14 @@ public:
     virtual bool hasVaryingOutputs() const = 0;
 
     /**
+     * @brief The default of the node's Hide Inputs knob.
+     **/
+    virtual bool hidesInputsByDefault() const
+    {
+        return false;
+    }
+
+    /**
      * @brief Whether the port inputLabel, one of getPorts(), may read output of a node built for
      * outputTargets, which shares a target with this node. *reason, if given, receives why not
      * for eConnectionTypeMismatch.
@@ -150,6 +158,12 @@ public:
         = 0;
 
     /**
+     * @brief Whether the port inputLabel, one of getPorts(), reads a whole node
+     * (PortDescriptor::wholeNode).
+     **/
+    bool isWholeNodeInput(const std::string& inputLabel) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The output named name, the first output for an empty name; null when there is none.
      **/
     const OutputPortDescriptor* findOutput(const std::string& name) const;
@@ -177,7 +191,8 @@ public:
      * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
      * nodes must share a target, the output must exist, the input must be a shown port and
      * downstream's checkPortInput() must accept the output, or one of upstream's retyped outputs
-     * for it. *reason, if given, receives why a refused connection is refused.
+     * for it. A whole-node input takes any node of a shared target under the empty output name,
+     * and no other name. *reason, if given, receives why a refused connection is refused.
      **/
     static ConnectionCheckEnum checkConnection(const NetworkPorts& upstream,
                                                const std::string& outputName,

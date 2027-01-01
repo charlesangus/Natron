@@ -39,6 +39,19 @@
         { "name": "Time", "type": "float", "description": "The current time in seconds." },
         { "name": "TimeInc", "type": "float", "description": "The time between one frame and the next, in seconds." }
       ]
+    },
+    {
+      "id": "curve",
+      "label": "Curve",
+      "aliases": [],
+      "variables": [
+        { "name": "I", "type": "int", "description": "Index of the sample being processed along its curve." },
+        { "name": "C", "type": "int", "description": "Index in input 0 of the curve being processed." },
+        { "name": "NumSamples", "type": "int", "description": "Number of samples of the curve being processed." },
+        { "name": "NumCurves", "type": "int", "description": "Number of curves in input 0." },
+        { "name": "Frame", "type": "float", "description": "The frame of the sample being processed." },
+        { "name": "Time", "type": "float", "description": "The frame of the sample being processed, in seconds at the curve's frame rate." }
+      ]
     }
   ],
   "types": [
@@ -50,7 +63,8 @@
     { "name": "vector4", "description": "Four floats, used for quaternions, 4D positions and colours with alpha." },
     { "name": "matrix3", "description": "A 3x3 matrix of floats, stored row by row." },
     { "name": "matrix", "description": "A 4x4 matrix of floats, stored row by row." },
-    { "name": "string", "description": "A text value." }
+    { "name": "string", "description": "A text value." },
+    { "name": "dict", "description": "Named values of mixed types, read and written with the dict functions. dict() is an empty dict." }
   ],
   "keywords": [
     { "name": "if", "description": "Runs a block only where a condition holds." },
@@ -66,7 +80,6 @@
     { "name": "const", "description": "Marks a function parameter as read-only." },
     { "name": "export", "description": "Accepted before a declaration or parameter and has no effect." },
     { "name": "matrix2", "description": "Reserved for a 2x2 matrix type, which is not supported." },
-    { "name": "dict", "description": "Reserved for a dictionary type, which is not supported." },
     { "name": "bsdf", "description": "Reserved for a shading type, which is not supported." }
   ],
   "attributes": [
@@ -1132,7 +1145,7 @@
     },
     {
       "name": "ch",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a float. ch and chf are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1151,13 +1164,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "float",
+          "contexts": ["curve"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "float amount = ch(\"amount\");"
     },
     {
       "name": "chf",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a float. chf and ch are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1176,12 +1197,20 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "float",
+          "contexts": ["curve"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ]
     },
     {
       "name": "chi",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as an integer, rounding to the nearest. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1200,13 +1229,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "int",
+          "contexts": ["curve"],
+          "description": "Rounds the first component of the parameter to the nearest integer.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "int count = chi(\"count\");"
     },
     {
       "name": "chv",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a vector. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1225,13 +1262,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["curve"],
+          "description": "Components the parameter does not have read as zero.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "vector offset = chv(\"offset\");"
     },
     {
       "name": "chs",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Reads a text parameter of the node running the kernel. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1248,13 +1293,20 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "string",
+          "contexts": ["curve"],
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "string label = chs(\"label\");"
     },
     {
       "name": "chramp",
-      "contexts": ["geometry", "volume"],
+      "contexts": ["geometry", "volume", "curve"],
       "category": "Parameter",
       "summary": "Evaluates a ramp parameter of the node running the kernel at a position along the ramp. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1270,6 +1322,15 @@
         {
           "result": "float",
           "contexts": ["volume"],
+          "description": "Returns the ramp's value at the position.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
+            { "name": "position", "type": "float", "description": "Position along the ramp to evaluate." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["curve"],
           "description": "Returns the ramp's value at the position.",
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
@@ -4036,6 +4097,163 @@
       ]
     },
     {
+      "name": "keys",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the keys of a dict in sorted order.",
+      "overloads": [
+        {
+          "result": "string[]",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "haskey",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns 1 when a dict holds a key and 0 otherwise.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getint",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the int a dict holds under a key, or the default when the key is missing or holds no number. A float is truncated.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "int", "description": "The value to return when the key holds no number." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getfloat",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the float a dict holds under a key, or the default when the key is missing or holds no number.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "float", "description": "The value to return when the key holds no number." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getstring",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the string a dict holds under a key, or the default when the key is missing or holds no string.",
+      "overloads": [
+        {
+          "result": "string",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "string", "description": "The value to return when the key holds no string." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getvector",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the vector a dict holds under a key as three numbers, or the default when the key is missing or holds anything else.",
+      "overloads": [
+        {
+          "result": "vector",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "vector", "description": "The value to return when the key holds no vector." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "getdict",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns the dict a dict holds under a key, or the default when the key is missing or holds no dict.",
+      "overloads": [
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to read." },
+            { "name": "key", "type": "string", "description": "The key to look up." },
+            { "name": "default", "type": "dict", "description": "The value to return when the key holds no dict." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "setkey",
+      "contexts": ["*"],
+      "category": "Dict",
+      "summary": "Returns a copy of a dict with a key set to a value, replacing any value the key held. A float must be finite.",
+      "overloads": [
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "int", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "float", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "string", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "vector", "description": "The value to store." }
+          ]
+        },
+        {
+          "result": "dict",
+          "params": [
+            { "name": "d", "type": "dict", "description": "The dict to copy." },
+            { "name": "key", "type": "string", "description": "The key to set." },
+            { "name": "value", "type": "dict", "description": "The value to store." }
+          ]
+        }
+      ]
+    },
+    {
       "name": "len",
       "contexts": ["*"],
       "category": "Array",
@@ -4671,6 +4889,56 @@
         }
       ],
       "example": "vector pos = volumeindextopos(0, \"density\", {ix, iy, iz});"
+    },
+    {
+      "name": "curveSample",
+      "contexts": ["curve"],
+      "category": "Curve",
+      "summary": "Reads a curve of input 0 or 1 at one of its sample indices, through the curve's interpolation and extend modes. Input 0 is the curves as they were before the run.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Returns the curve's value at the sample index, or 0 when the input has no curve of that name.",
+          "params": [
+            { "name": "input", "type": "int", "constant": true, "description": "Input number to read: 0 or 1." },
+            { "name": "curve", "type": "string", "description": "Name of the curve to read." },
+            { "name": "index", "type": "int", "description": "Sample index to read at." }
+          ]
+        }
+      ],
+      "example": "float previous = curveSample(0, curveName(), @I - 1);"
+    },
+    {
+      "name": "curveSampleAt",
+      "contexts": ["curve"],
+      "category": "Curve",
+      "summary": "Reads a curve of input 0 or 1 at a frame, through the curve's interpolation and extend modes. Input 0 is the curves as they were before the run.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Returns the curve's value at the frame, or 0 when the input has no curve of that name.",
+          "params": [
+            { "name": "input", "type": "int", "constant": true, "description": "Input number to read: 0 or 1." },
+            { "name": "curve", "type": "string", "description": "Name of the curve to read." },
+            { "name": "frame", "type": "float", "description": "Frame to read at." }
+          ]
+        }
+      ],
+      "example": "float later = curveSampleAt(1, curveName(), @Frame + 10);"
+    },
+    {
+      "name": "curveName",
+      "contexts": ["curve"],
+      "category": "Curve",
+      "summary": "The name of the curve being processed.",
+      "overloads": [
+        {
+          "result": "string",
+          "description": "Returns the curve's name.",
+          "params": []
+        }
+      ],
+      "example": "string name = curveName();"
     }
   ]
 }

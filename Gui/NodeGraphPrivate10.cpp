@@ -201,6 +201,7 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             // knobs they were copied from, or link to each other when those are gone. In another project a
             // node of the same name is another node, so there they link only to each other.
             KnobHelper::restoreLinkGroups(pastedNodes, sameProject);
+            KnobHelper::refreshPastedReadDependencies(pastedNodes, oldNewScriptNamesMapping);
             _publicInterface->getGui()->getApp()->getProject()->adoptPastedTemplateNodes(newNodesMap);
         }
         {

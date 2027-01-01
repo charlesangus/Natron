@@ -8,7 +8,7 @@ Found while gating F48 - Scatter Toolkit batch 1; the same fix rides that branch
 
 ## Phase 1204.1: Fix
 
-- [ ] M1204.P1.T1 — Only Storm holds edits for the stage
+- [x] M1204.P1.T1 — Only Storm holds edits for the stage
   - files: Gui/SceneViewport.cpp (`hydraLagsStage`)
   - approach: `hydraLagsStage()` also requires `RenderDelegates::isStorm(rendererId)`, the check `noteHydraTookStage` already makes. Returning to Storm still holds edits until Storm renders.
   - verify: `Tests/gui/m624_geo_delegate_switch.py` passes; full ctest green.
@@ -19,3 +19,4 @@ Found while gating F48 - Scatter Toolkit batch 1; the same fix rides that branch
 ## Decisions
 
 - 2026-12-31 — Follow-up from F48 - Scatter Toolkit's gate 2 diagnosis; shipped to main on its own so main's m624 is fixed without waiting for F48 (PM).
+- 2027-01-01 — Shipped: PR #925 merged to main as f6a8eff92b (gate 53002026804 and PR CI green; review clean) (PM).

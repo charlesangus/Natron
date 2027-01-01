@@ -1284,6 +1284,7 @@ future core work has solid ground to build on.
 | M1212 | Roto Paint Tree Nodes In Deactivated Layers | todo | - |  |  |  |  | [M1212-roto-paint-tree-nodes-in-deactivated-layers.md](PLAN/MILESTONES/M1212-roto-paint-tree-nodes-in-deactivated-layers.md) |
 | M1213 | Cost-Aware Abort Checks In Kernel Loops | todo | M1197 |  |  |  |  | [M1213-cost-aware-abort-checks-in-kernel-loops.md](PLAN/MILESTONES/M1213-cost-aware-abort-checks-in-kernel-loops.md) |
 | M1214 | Render Settings Missing Camera Warning | todo | - |  |  |  |  | [M1214-render-settings-missing-camera-warning.md](PLAN/MILESTONES/M1214-render-settings-missing-camera-warning.md) |
+| M1215 | Live Texture Warning Race | todo | - |  |  |  |  | [M1215-live-texture-warning-race.md](PLAN/MILESTONES/M1215-live-texture-warning-race.md) |
 
 # Epics
 

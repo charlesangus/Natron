@@ -102,10 +102,10 @@
 NATRON_NAMESPACE_USING
 
 namespace {
-// The Median size of a background take that must still be rendering when a visible request
-// arrives, and is then rendered to the end on one thread: over a second in an optimized build. The
-// cost grows with the square of the size in every test that uses it, in an unoptimized build four
-// times over.
+// The Median size of a background take. Large enough that the take is still rendering when the
+// visible request or the viewer poll arrives, and then rendered to the end on one thread. Small
+// because the cost grows with the square of the size and four tests render it, which sets the
+// suite time against its ctest timeout, most of all in an unoptimized build.
 constexpr int kBackgroundMedianSize = 8;
 
 struct Outcome {

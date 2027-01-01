@@ -56,7 +56,8 @@ namespace {
     // Chunks per available thread, so a helper that starts late, on a pool busy with other tasks,
     // still finds work left.
     const int kChunksPerThread = 4;
-    // Samples read between two abort checks at most, about 10 ms of an unoptimized build.
+    // The samples a worker aims to read between two abort checks. A line is never split, so a
+    // line costlier than this is checked every line.
     const std::size_t kAbortCheckSamples = (std::size_t)1 << 18;
 } // anonymous namespace
 

@@ -75,7 +75,9 @@ void registerSceneIndices();
  * Cycles' filter also turns every UsdTransform2d into the Cycles node doing the same, since hdCycles
  * has no mapping of its own for one, and has a live texture read as it is: as raw data, the pixels
  * being in the working space already, and with its alpha a channel of its own, so the colour is the
- * straight colour the file holds whether or not the alpha is used.
+ * straight colour the file holds whether or not the alpha is used. It also gives a UDIM file on disk
+ * the tiles Cycles is to load, which hdCycles leaves to be authored: those on disk and the gaps below
+ * the highest, which show magenta, or the missing colour for the whole texture when none is on disk.
  **/
 class MaterialFilter {
 public:

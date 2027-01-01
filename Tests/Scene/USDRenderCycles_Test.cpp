@@ -128,6 +128,7 @@
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "ProjectionTestUtils.h"
+#include "QtWarningCollector.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
 #include "Tests/Native/NativeGolden.h"
@@ -2984,8 +2985,10 @@ protected:
     }
 
     // source on an emissive material over the quad of writeUdimQuad(), seen by Cycles from 5 units.
+    // With no source, the material reads the file texturePath instead.
     Graph createUdimGraph(const NodePtr& source,
-                          const std::string& quadPath)
+                          const std::string& quadPath,
+                          const std::string& texturePath = std::string())
     {
         Graph graph;
         NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEMISSIVEMATERIAL));
@@ -2994,21 +2997,25 @@ protected:
         NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
         NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
-        if (!source || !material || !reader || !camera || !merge || !settings || !render) {
+        if ((!source && texturePath.empty()) || !material || !reader || !camera || !merge || !settings || !render) {
             ADD_FAILURE() << "a node is not registered";
 
             return graph;
         }
         KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+        KnobFile* texture = knob<KnobFile>(material, kUSDEmissiveMaterialParamEmissiveTexture);
         KnobBool* useAlpha = knob<KnobBool>(material, kUSDEmissiveMaterialParamUseAlpha);
         KnobDouble* translate = knob<KnobDouble>(camera, kSceneParamTranslate);
         KnobChoice* renderer = knob<KnobChoice>(render, kUSDRenderParamRenderer);
-        if (!file || !useAlpha || !translate || !renderer) {
+        if (!file || !texture || !useAlpha || !translate || !renderer) {
             ADD_FAILURE() << "a knob is missing";
 
             return graph;
         }
         file->setValue(quadPath);
+        if (!source) {
+            texture->setValue(texturePath);
+        }
         setPrimPath(material, "/Live");
         useAlpha->setValue(false);
         setPrimPath(camera, "/Cam");
@@ -3018,7 +3025,9 @@ protected:
 
             return graph;
         }
-        connectNodes(source, material, kUSDEmissiveMaterialInputEmissive, true);
+        if (source) {
+            connectNodes(source, material, kUSDEmissiveMaterialInputEmissive, true);
+        }
         connectNodes(reader, merge, 0, true);
         connectNodes(material, merge, 1, true);
         connectNodes(camera, merge, 2, true);
@@ -3032,6 +3041,34 @@ protected:
         graph.render = render;
 
         return graph;
+    }
+
+    // A small opaque EXR of one colour, a tile of a UDIM file set.
+    static bool writeTileExr(const std::string& path,
+                             float r,
+                             float g,
+                             float b)
+    {
+        const int size = 4;
+        std::vector<float> pixels(std::size_t(size) * size * 4);
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+            pixels[i + 0] = r;
+            pixels[i + 1] = g;
+            pixels[i + 2] = b;
+            pixels[i + 3] = 1.f;
+        }
+        std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(path);
+        if (!out) {
+            ADD_FAILURE() << OIIO::geterror();
+
+            return false;
+        }
+        const OIIO::ImageSpec spec(size, size, 4, OIIO::TypeDesc::FLOAT);
+        const bool written = out->open(path, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data());
+        const bool closed = out->close();
+        EXPECT_TRUE(written && closed) << out->geterror();
+
+        return written && closed;
     }
 
     /*
@@ -3382,6 +3419,74 @@ TEST_F(USDRenderCyclesLiveTextureTest, AFailedUdimTileShowsMagentaAndWarns)
     EXPECT_GT(second[2], 0.9);
     ASSERT_TRUE(graph.material->hasPersistentMessage());
     EXPECT_NE(std::string::npos, messageOf(graph.material).find("UDIM tile 1002")) << messageOf(graph.material);
+}
+
+// Tile 1001 green and tile 1002 red, files on disk an emissive UsdPreviewSurface reads.
+TEST_F(USDRenderCyclesLiveTextureTest, EveryTileOfAUdimFileShows)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1002.exr", 1.f, 0.f, 0.f));
+    const std::string pattern = dir + "/tile.<UDIM>.exr";
+    QtWarningCollector warnings;
+    const Graph graph = createUdimGraph(NodePtr(), quadPath, pattern);
+    ASSERT_TRUE(graph.render != nullptr);
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
+    EXPECT_FALSE(graph.material->hasPersistentMessage()) << messageOf(graph.material);
+    EXPECT_FALSE(warnings.any(pattern, "UDIM texture")) << warnings.all();
+    std::array<double, 3> first;
+    std::array<double, 3> second;
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.15, 0.4, &first), 20);
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.6, 0.85, &second), 20);
+    EXPECT_GT(first[1], 0.9) << "u in 0 to 1 is tile 1001, green: " << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    EXPECT_GT(second[0], 0.9) << "u in 1 to 2 is tile 1002, red: " << second[0] << ", " << second[1] << ", " << second[2];
+    EXPECT_LT(second[1], 0.05);
+    EXPECT_LT(second[2], 0.05);
+    matchGolden(planes[0], "CyclesUdimFile");
+}
+
+// Tiles 1001 and 1003 on disk: 1002, below the highest, shows magenta and is warned of.
+TEST_F(USDRenderCyclesLiveTextureTest, AGapInAUdimFileShowsMagentaAndWarns)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    const std::string quadPath = dir + "/quad.usda";
+    ASSERT_TRUE(writeUdimQuad(quadPath));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1001.exr", 0.f, 1.f, 0.f));
+    ASSERT_TRUE(writeTileExr(dir + "/tile.1003.exr", 1.f, 0.f, 0.f));
+    const std::string pattern = dir + "/tile.<UDIM>.exr";
+    QtWarningCollector warnings;
+    const Graph graph = createUdimGraph(NodePtr(), quadPath, pattern);
+    ASSERT_TRUE(graph.render != nullptr);
+
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderOffMainThread(graph.render, 1., &planes));
+    std::array<double, 3> first;
+    std::array<double, 3> second;
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.15, 0.4, &first), 20);
+    ASSERT_GT(meanAcrossQuad(planes[0], 0.6, 0.85, &second), 20);
+    EXPECT_GT(first[1], 0.9) << "tile 1001 is green: " << first[0] << ", " << first[1] << ", " << first[2];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_LT(first[2], 0.05);
+    EXPECT_NEAR(kLiveTextureMissingColour[0], second[0], 0.1) << "tile 1002 is magenta: " << second[0] << ", " << second[1] << ", " << second[2];
+    EXPECT_NEAR(kLiveTextureMissingColour[1], second[1], 0.05);
+    EXPECT_NEAR(kLiveTextureMissingColour[2], second[2], 0.1);
+    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
 }
 
 // Film and background settings reach the delegate like the integrator ones, and it reports them back

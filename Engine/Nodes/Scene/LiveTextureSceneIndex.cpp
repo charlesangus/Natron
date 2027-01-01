@@ -52,6 +52,7 @@
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/usdShade/udimUtils.h>
 #ifdef NATRON_LIVETEXTURESCENEINDEX_RESTORE_EMIT
 #undef NATRON_LIVETEXTURESCENEINDEX_RESTORE_EMIT
 #define emit
@@ -60,6 +61,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/UdimFileTiles.h"
 #include "Engine/Nodes/Scene/VdbMapSceneIndex.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -444,6 +446,41 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
     network->SetNodeType(texture, valueType);
 } // replaceWithMissingColour
 
+/*
+ * Cycles loads only the tiles a texture lists, and hdCycles lists none for a file on disk. A listed
+ * tile with no file shows Cycles' missing-image colour, the same magenta as kLiveTextureMissingColour,
+ * so the gaps below the highest tile are listed too and the layout matches the other delegates'.
+ */
+void
+layOutUdimFile(HdMaterialNetworkInterface* network,
+               const TfToken& node,
+               const std::string& path)
+{
+    static const TfToken tilesParameter("tiles");
+
+    if (!UsdShadeUdimUtils::IsUdimIdentifier(path) || !network->GetNodeParameterValue(node, tilesParameter).IsEmpty()) {
+        return;
+    }
+    const UdimFileTiles tiles = listUdimFileTiles(path);
+    const std::string texture = "UDIM texture " + path + " read by node " + node.GetString() + " of material " + network->GetMaterialPrimPath().GetString();
+
+    if (!tiles.beyond.empty()) {
+        qWarning().noquote() << QString::fromStdString(texture + " has tiles " + joinUdimTiles(tiles.beyond) + " above " + std::to_string(LiveTextureSource::kLastUsdUdimTile)
+                                                       + ", the last tile USD looks for, and they do not show.");
+    }
+    if (tiles.found.empty()) {
+        qWarning().noquote() << QString::fromStdString(texture + " has no tile on disk, so the missing colour is used.");
+        replaceWithMissingColour(network, node, true);
+
+        return;
+    }
+    if (!tiles.gaps.empty()) {
+        qWarning().noquote() << QString::fromStdString(texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ", so they show the missing colour.");
+    }
+    const std::vector<int> laidOut = tiles.laidOut();
+    network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(laidOut.begin(), laidOut.end())));
+}
+
 void
 filterNetwork(HdMaterialNetworkInterface* network,
               TextureHolds& holds,
@@ -478,6 +515,10 @@ filterNetwork(HdMaterialNetworkInterface* network,
         // Not the resolved path: that is empty whenever the store has let the texture go.
         const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
         if (uri.compare(0, prefix.size(), prefix) != 0) {
+            if (cycles && ((type == usdTextureType()) || (type == cyclesImageType))) {
+                const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
+                layOutUdimFile(network, node, resolved.empty() ? uri : resolved);
+            }
             continue;
         }
         TextureHolds::Held held;

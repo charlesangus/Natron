@@ -42,10 +42,26 @@
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/UndoRecorder.h"
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+#ifdef NATRON_HAVE_GPU
+// The parameter block of OpenDRTOp in odtopendrt.slang.
+struct ODTOpenDRTGpuParams {
+    OpenDRT::GpuBaked baked;
+    // The output format's origin in pixels at the render scale, subtracted from the pixel
+    // position as row() does.
+    int32_t originX;
+    int32_t originY;
+};
+
+static_assert(sizeof(ODTOpenDRTGpuParams) == (OpenDRT::kGpuBakedWords + 2) * 4, "must match OpenDRTOp in odtopendrt.slang");
+#endif
 
 enum class ControlKind {
     Float,
@@ -790,10 +806,29 @@ ODTOpenDRTOp::row(const Params& params,
 }
 
 GpuOpRef
-ODTOpenDRTOp::gpu(const Params& /*params*/,
-                  const PassContext& /*context*/) const
+ODTOpenDRTOp::gpu(const Params& params,
+                  const PassContext& context) const
 {
+#ifdef NATRON_HAVE_GPU
+    const double scale = context.scale.toOfxPointD().x;
+    OpenDRT::Baked baked = params.baked;
+    baked.renderScale = scale;
+    ODTOpenDRTGpuParams p = {};
+    p.baked = OpenDRT::packForGpu(baked);
+    p.originX = (int32_t)std::floor(params.formatX1 * scale);
+    p.originY = (int32_t)std::floor(params.formatY1 * scale);
+
+    GpuOpRef ref = GpuOpRef::compiled((int)gpu::GpuKernelId::odtopendrt_wrapped, p);
+    // row() passes one- and two-channel pixels through; the kernel would render them.
+    ref.acceptedComponents = GpuOpRef::componentsBit(3) | GpuOpRef::componentsBit(4);
+
+    return ref;
+#else
+    Q_UNUSED(params);
+    Q_UNUSED(context);
+
     return GpuOpRef::none();
+#endif
 }
 
 ODTOpenDRT::ODTOpenDRT(NodePtr node)

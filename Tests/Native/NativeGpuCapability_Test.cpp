@@ -54,6 +54,7 @@
 #include "Engine/Nodes/Color/Invert.h"
 #include "Engine/Nodes/Color/ODTGamutConvert.h"
 #include "Engine/Nodes/Color/ODTLogConvert.h"
+#include "Engine/Nodes/Color/ODTOpenDRT.h"
 #include "Engine/Nodes/Color/Posterize.h"
 #include "Engine/Nodes/Color/Premult.h"
 #include "Engine/Nodes/Color/Saturation.h"
@@ -235,6 +236,7 @@ gpuCapableIds()
         PLUGINID_NATRON_OCIOLOOKTRANSFORM,
         PLUGINID_NATRON_ODTGAMUTCONVERT,
         PLUGINID_NATRON_ODTLOGCONVERT,
+        PLUGINID_NATRON_ODTOPENDRT,
         PLUGINID_NATRON_FRAMEBLEND,
         PLUGINID_NATRON_TIMEBLUR,
         PLUGINID_NATRON_APPENDCLIP,

@@ -35,6 +35,9 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <type_traits>
+
 #include "Engine/Nodes/Color/CameraColour.h"
 
 NATRON_NAMESPACE_ENTER
@@ -248,7 +251,8 @@ struct Settings {
 // Each writes the fields its DCTL preset branch sets, and no others.
 void applyLook(Settings& settings, LookPreset look);
 void applyTonescale(Settings& settings, TonescalePreset tonescale);
-// Also writes displayPeakLuminance: 1000 nits for the HDR encodings, 100 for the others.
+// Also writes displayPeakLuminance, 1000 nits for the HDR encodings and 100 for the others, and
+// turns clamp on, as the DCTL's preset mode does.
 void applyDisplayEncoding(Settings& settings, DisplayEncodingPreset encoding);
 // The DCTL's Creative White preset for any entry but "USE LOOK PRESET": the white and its limit.
 void applyCreativeWhite(Settings& settings, CreativeWhite white, float limit);
@@ -318,6 +322,141 @@ Baked bake(const Settings& settings, const Frame& frame = Frame());
 // Maps one RGB pixel in place. (x, y) is the pixel at the baked render scale, y counted upwards
 // from the bottom row; only the tonescale overlay reads it.
 void render(const Baked& baked, float rgb[3], int x, int y);
+
+/**
+ * @brief Baked as opendrt.slang reads it: 32-bit words only, in the order of odLoadBaked(), so the
+ * C++ layout is the word layout. Switches are 0 or 1. Every constant render() derives from the
+ * controls is derived here, reciprocals included, so the GPU never recomputes one: its division
+ * and transcendentals are not correctly rounded. Matrices are row-major and applied only when
+ * their switch is set, as render() skips them.
+ **/
+struct GpuBaked {
+    std::uint32_t inLinear;
+    std::uint32_t inLogC4;
+    std::uint32_t inCurve;
+    float inToP3[9];
+
+    float renderSpaceStrength;
+    float renderSpaceComplement;
+    float renderSpaceStrengthMinusOne;
+    float rsW[3];
+    float offset;
+
+    std::uint32_t brilliance;
+    float brl;
+    float brlR;
+    float brlG;
+    float brlB;
+    float brlRangeExponent;
+    float brlStrengthExponent;
+
+    std::uint32_t contrastLow;
+    float lconM;
+    float lconW;
+    float lconMW;
+    float lconCnstSc;
+
+    std::uint32_t contrastHigh;
+    float hconP;
+    float hconX0;
+    float hconO;
+    float hconS0;
+    float hconX1;
+    float hconK1;
+    float hconY1;
+
+    float tsS;
+    float tsS1;
+    float sLp100;
+    float tsP;
+    float tsM2;
+    float toe;
+    float tsDsc;
+
+    std::uint32_t hueContrast;
+    float hcR;
+    float hcRangeExponent;
+
+    std::uint32_t hueshiftRgb;
+    float hsR;
+    float hsG;
+    float hsB;
+    float hsRExponent;
+    float hsGExponent;
+    float hsBExponent;
+
+    std::uint32_t hueshiftCmy;
+    float hsC;
+    float hsM;
+    float hsY;
+    float hsCExponent;
+    float hsMExponent;
+    float hsYExponent;
+
+    std::uint32_t purityCompressHigh;
+    float ptLml;
+    float ptLmlR;
+    float ptLmlG;
+    float ptLmlB;
+    float ptLmh;
+    float ptLmhR;
+    float ptLmhB;
+
+    std::uint32_t midPurity;
+    std::uint32_t midPurityLow;
+    float ptmLow;
+    float ptmLowStrength;
+    float ptmLowExponent;
+    std::uint32_t midPurityHigh;
+    float ptmHigh;
+    float ptmHighStrength;
+    float ptmHighExponent;
+
+    float p3ToXyz[9];
+    std::uint32_t neutralCat;
+    float neutralToD65[9];
+    std::uint32_t whiteCat;
+    float whiteCatMatrix[9];
+    float xyzToDisplay[9];
+    float cwpExponent;
+    float cwpNorm;
+
+    std::uint32_t postBrilliance;
+    float brlp;
+    float brlpR;
+    float brlpG;
+    float brlpB;
+
+    std::uint32_t puritySoftclip;
+    float ptlC;
+    float ptlM;
+    float ptlY;
+    float ptlCLimit;
+    float ptlMLimit;
+    float ptlYLimit;
+
+    std::uint32_t p3Limited;
+    float p3ToRec2020[9];
+    std::uint32_t clamp;
+
+    std::uint32_t encode;
+    std::uint32_t encoding;
+    float inversePower;
+
+    std::uint32_t overlay;
+    std::uint32_t overlayPq;
+    float overlayInverseScale;
+    float overlayWidth;
+    float overlayHeight;
+    float overlayTopRow;
+};
+
+// opendrt.slang's kODBakedWords.
+constexpr int kGpuBakedWords = 152;
+static_assert(sizeof(GpuBaked) == kGpuBakedWords * 4, "GpuBaked must be packed 32-bit words");
+static_assert(std::is_trivially_copyable<GpuBaked>::value, "GpuBaked is uploaded as bytes");
+
+GpuBaked packForGpu(const Baked& baked);
 } // namespace OpenDRT
 
 NATRON_NAMESPACE_EXIT

@@ -83,6 +83,7 @@ scrambled()
     s.hdrPurity = 0.11f;
     s.displayGreyLuminance = 21.0f;
     s.tonescaleOverlay = true;
+    s.clamp = false;
     s.contrast = 1.99f;
     s.shoulderClip = 0.91f;
     s.toe = 0.099f;
@@ -182,7 +183,6 @@ TEST(OpenDRTPresets, DefaultsAreTheStandardLookWithRec1886)
     applied.hdrPurity = 0.5f;
     applied.displayGreyLuminance = 10.0f;
     applied.tonescaleOverlay = false;
-    applied.clamp = true;
     applyLook(applied, LookPreset::Standard);
     applyDisplayEncoding(applied, DisplayEncodingPreset::Rec1886);
     EXPECT_EQ(snapshot(applied), snapshot(Settings()));
@@ -218,7 +218,7 @@ TEST(OpenDRTPresets, EachPresetWritesOnlyItsOwnControls)
         "_tn_lcon",
         "_tn_lcon_w",
     };
-    const std::set<std::string> displayParams = { "_tn_su", "_display_gamut", "_eotf", "tn_Lp" };
+    const std::set<std::string> displayParams = { "_tn_su", "_display_gamut", "_eotf", "tn_Lp", "_clamp" };
     const std::set<std::string> notLook = {
         "in_gamut",
         "in_oetf",
@@ -254,6 +254,7 @@ TEST(OpenDRTPresets, EachPresetWritesOnlyItsOwnControls)
         for (const std::string& name : changedParams(base, s)) {
             EXPECT_EQ(1u, displayParams.count(name)) << displayEncodingPresetLabel(static_cast<DisplayEncodingPreset>(i)) << " wrote " << name;
         }
+        EXPECT_TRUE(s.clamp) << displayEncodingPresetLabel(static_cast<DisplayEncodingPreset>(i));
     }
     Settings s = base;
     applyCreativeWhite(s, CreativeWhite::D50, 0.5f);

@@ -62,6 +62,36 @@ openDrtCpuTolerance(const OpenDRT::Settings& s)
     return kOpenDRTCpuTolerance;
 }
 
+// The GPU render against the CPU one, and against the DCTL, in display light. The GPU's pow, exp2,
+// exp and log are within a few ulp rather than correctly rounded, and the tonescale and purity
+// stages carry that through. Worst measured on lavapipe: 5.2e-6 for the power and HLG encodings,
+// against the CPU core and the DCTL alike, and 1.1e-5 for PQ.
+inline const ParityTolerance kOpenDRTGpuTolerance = ParityTolerance::make(0., 1e-5).flushing();
+inline const ParityTolerance kOpenDRTGpuPqTolerance = ParityTolerance::make(0., 3e-5).flushing();
+// Log-encoded inputs near the top of their code range decode to tens of thousands, where the
+// GPU's exp2 is a few ulp out of a value the tonescale then rolls off at the display maximum.
+// Worst measured: 5.2e-5.
+inline const ParityTolerance kOpenDRTGpuLogInputTolerance = ParityTolerance::make(0., 1e-4).flushing();
+// The overlay's line is a Gaussian of the distance to the curve in rows, so a few ulp of the
+// curve's value, scaled by the frame height, moves the line's edge pixels. Worst measured on a
+// 36-row frame: 5.1e-4.
+inline const ParityTolerance kOpenDRTGpuOverlayTolerance = ParityTolerance::make(0., 1e-3).flushing();
+
+inline const ParityTolerance&
+openDrtGpuTolerance(const OpenDRT::Settings& s)
+{
+    if (s.tonescaleOverlay) {
+        return kOpenDRTGpuOverlayTolerance;
+    }
+    if (s.inputTransferFunction != OpenDRT::InputTransfer::Linear) {
+        return kOpenDRTGpuLogInputTolerance;
+    }
+    if (s.displayEotf == OpenDRT::DisplayEotf::PQ) {
+        return kOpenDRTGpuPqTolerance;
+    }
+    return kOpenDRTGpuTolerance;
+}
+
 inline std::uint32_t
 openDrtBits(float v)
 {

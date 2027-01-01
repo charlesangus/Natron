@@ -637,6 +637,7 @@ applyDisplayEncoding(Settings& s,
     s.displayGamut = v.gamut;
     s.displayEotf = v.eotf;
     s.displayPeakLuminance = v.hdr ? 1000.0f : 100.0f;
+    s.clamp = true;
 }
 
 void
@@ -1081,6 +1082,146 @@ render(const Baked& b,
             rgb[c] = rgb[c] * (1.0f - dst) + 1.0f * dst;
         }
     }
+}
+
+GpuBaked
+packForGpu(const Baked& b)
+{
+    const Settings& s = b.settings;
+    const auto copy = [](float out[9], const Mat3f& m) {
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                out[r * 3 + c] = m[r][c];
+            }
+        }
+    };
+    const Mat3f identity = { { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } } };
+
+    GpuBaked g;
+    g.inLinear = b.inLinear ? 1u : 0u;
+    g.inLogC4 = s.inputTransferFunction == InputTransfer::ArriLogC4 ? 1u : 0u;
+    g.inCurve = b.inLinear ? 0u : static_cast<std::uint32_t>(kInputCurves[static_cast<int>(s.inputTransferFunction) - 1]);
+    copy(g.inToP3, b.inToP3);
+
+    g.renderSpaceStrength = s.renderSpaceStrength;
+    g.renderSpaceComplement = 1.0f - s.renderSpaceStrength;
+    g.renderSpaceStrengthMinusOne = s.renderSpaceStrength - 1.0f;
+    for (int c = 0; c < 3; ++c) {
+        g.rsW[c] = b.rsW[c];
+    }
+    g.offset = s.offset;
+
+    g.brilliance = s.enableBrilliance ? 1u : 0u;
+    g.brl = s.brilliance;
+    g.brlR = s.brillianceR;
+    g.brlG = s.brillianceG;
+    g.brlB = s.brillianceB;
+    g.brlRangeExponent = 1.0f - s.brillianceRange;
+    g.brlStrengthExponent = 1.0f / s.brillianceStrength;
+
+    g.contrastLow = s.enableContrastLow ? 1u : 0u;
+    g.lconM = b.lconM;
+    g.lconW = b.lconW;
+    g.lconMW = b.lconM * b.lconW;
+    g.lconCnstSc = b.lconCnstSc;
+
+    g.contrastHigh = s.enableContrastHigh ? 1u : 0u;
+    g.hconP = b.hcon.p;
+    g.hconX0 = b.hcon.x0;
+    g.hconO = b.hcon.o;
+    g.hconS0 = b.hcon.s0;
+    g.hconX1 = b.hcon.x1;
+    g.hconK1 = b.hcon.k1;
+    g.hconY1 = b.hcon.y1;
+
+    g.tsS = b.tsS;
+    g.tsS1 = b.tsS1;
+    g.sLp100 = b.sLp100;
+    g.tsP = b.tsP;
+    g.tsM2 = b.tsM2;
+    g.toe = s.toe;
+    g.tsDsc = b.tsDsc;
+
+    g.hueContrast = s.enableHueContrast ? 1u : 0u;
+    g.hcR = s.hueContrastR;
+    g.hcRangeExponent = 1.0f / s.hueContrastRRange;
+
+    g.hueshiftRgb = s.enableHueshiftRgb ? 1u : 0u;
+    g.hsR = s.hueshiftR;
+    g.hsG = s.hueshiftG;
+    g.hsB = s.hueshiftB;
+    g.hsRExponent = 1.0f / s.hueshiftRRange;
+    g.hsGExponent = 1.0f / s.hueshiftGRange;
+    g.hsBExponent = 1.0f / s.hueshiftBRange;
+
+    g.hueshiftCmy = s.enableHueshiftCmy ? 1u : 0u;
+    g.hsC = s.hueshiftC;
+    g.hsM = s.hueshiftM;
+    g.hsY = s.hueshiftY;
+    g.hsCExponent = 1.0f / s.hueshiftCRange;
+    g.hsMExponent = 1.0f / s.hueshiftMRange;
+    g.hsYExponent = 1.0f / s.hueshiftYRange;
+
+    g.purityCompressHigh = s.enablePurityCompressHigh ? 1u : 0u;
+    g.ptLml = s.purityLimitLow;
+    g.ptLmlR = s.purityLimitLowR;
+    g.ptLmlG = s.purityLimitLowG;
+    g.ptLmlB = s.purityLimitLowB;
+    g.ptLmh = s.purityLimitHigh;
+    g.ptLmhR = s.purityLimitHighR;
+    g.ptLmhB = s.purityLimitHighB;
+
+    g.midPurity = s.enableMidPurity ? 1u : 0u;
+    g.midPurityLow = s.midPurityLowStrength == 0.0f || s.midPurityLowRange == 0.0f ? 0u : 1u;
+    g.ptmLow = s.midPurityLow;
+    g.ptmLowStrength = s.midPurityLowStrength;
+    g.ptmLowExponent = 1.0f / s.midPurityLowRange;
+    g.midPurityHigh = s.midPurityHighStrength == 0.0f || s.midPurityHighRange == 0.0f ? 0u : 1u;
+    g.ptmHigh = s.midPurityHigh;
+    g.ptmHighStrength = s.midPurityHighStrength;
+    g.ptmHighExponent = 1.0f / (4.0f * s.midPurityHighRange);
+
+    copy(g.p3ToXyz, kP3d65ToXyz);
+    const bool dciNeutral = s.displayGamut == DisplayGamut::P3DCI || s.displayGamut == DisplayGamut::XYZ;
+    g.neutralCat = dciNeutral ? 1u : 0u;
+    copy(g.neutralToD65, dciNeutral ? kCatDciToD65 : identity);
+    const Mat3f* cat = creativeWhiteCat(s.displayGamut, s.creativeWhite);
+    g.whiteCat = cat ? 1u : 0u;
+    copy(g.whiteCatMatrix, cat ? *cat : identity);
+    copy(g.xyzToDisplay, s.displayGamut == DisplayGamut::Rec709 ? kXyzToRec709 : s.displayGamut == DisplayGamut::XYZ ? kCatD65ToDci
+                                                                                                                     : kXyzToP3d65);
+    g.cwpExponent = 2.0f * s.creativeWhiteLimit;
+    g.cwpNorm = creativeWhiteNorm(s.displayGamut, s.creativeWhite);
+
+    g.postBrilliance = s.enablePostBrilliance ? 1u : 0u;
+    g.brlp = s.brilliancePost;
+    g.brlpR = s.postBrillianceR;
+    g.brlpG = s.postBrillianceG;
+    g.brlpB = s.postBrillianceB;
+
+    g.puritySoftclip = s.enablePuritySoftclip ? 1u : 0u;
+    g.ptlC = s.puritySoftclipC;
+    g.ptlM = s.puritySoftclipM;
+    g.ptlY = s.puritySoftclipY;
+    g.ptlCLimit = 10.0f * s.puritySoftclipC;
+    g.ptlMLimit = 10.0f * s.puritySoftclipM;
+    g.ptlYLimit = 10.0f * s.puritySoftclipY;
+
+    g.p3Limited = s.displayGamut == DisplayGamut::Rec2020P3Limited ? 1u : 0u;
+    copy(g.p3ToRec2020, kP3ToRec2020);
+    g.clamp = s.clamp ? 1u : 0u;
+
+    g.encode = s.displayEotf == DisplayEotf::Linear ? 0u : 1u;
+    g.encoding = static_cast<std::uint32_t>(displayEncoding(s.displayEotf));
+    g.inversePower = 1.0f / b.eotfP;
+
+    g.overlay = s.tonescaleOverlay ? 1u : 0u;
+    g.overlayPq = s.displayEotf == DisplayEotf::PQ ? 1u : 0u;
+    g.overlayInverseScale = static_cast<float>(1.0 / b.renderScale);
+    g.overlayWidth = static_cast<float>(b.width);
+    g.overlayHeight = static_cast<float>(b.height);
+    g.overlayTopRow = static_cast<float>(b.height - 1);
+    return g;
 }
 } // namespace OpenDRT
 

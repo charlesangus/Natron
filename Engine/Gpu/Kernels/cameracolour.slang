@@ -1,4 +1,4 @@
-// The camera colour library on the GPU: the log curves and the 3x3 apply of
+// The camera colour library on the GPU: the log curves, the 3x3 apply and the display encodings of
 // Engine/Nodes/Color/CameraColour.{h,cpp}, which ports utilities/LogConvert.dctl from
 // open-display-transform by Jed Smith (https://github.com/jedypod/open-display-transform), pinned at
 // d6e81ea69be2bea68ad93fc08bf4b711d1460395, GPL-3.0. Keep the two in step: same constants, same
@@ -12,8 +12,8 @@
 // or zero argument undefined. The wrappers below return what the C library returns there (NaN
 // below zero, -inf at zero), so a curve's out-of-domain inputs give NaN on both sides.
 //
-// A module: the node kernels (odtconvertnodes.slang) and the test entry (cameracolour_test.slang)
-// import it, and it declares no bindings of its own.
+// A module: the node kernels (odtconvertnodes.slang, opendrt.slang) and the test entry
+// (cameracolour_test.slang) import it, and it declares no bindings of its own.
 
 static const uint kCurveACEScc = 0u;
 static const uint kCurveACEScct = 1u;
@@ -975,4 +975,103 @@ float ccRowDot(float3 row, float3 v)
 float3 ccApplyMatrix(CCMat3 m, float3 v)
 {
     return float3(ccRowDot(m.r0, v), ccRowDot(m.r1, v), ccRowDot(m.r2, v));
+}
+
+// ---- Display encodings ----
+
+// CameraColour::DisplayEncoding's values.
+static const uint kDisplayPower = 0u;
+static const uint kDisplayPQ = 1u;
+static const uint kDisplayHLG = 2u;
+
+static const float kHlgCut = asfloat(0x3DAAAAABu); // 1.0f / 12.0f
+static const float kHlgSystemGammaExponent = asfloat(0xBE2AAAADu); // (1.0f - 1.2f) / 1.2f
+
+// Values at or below zero pass through, and so does NaN, which Vulkan's pow leaves undefined.
+float ccSpowDisplay(float a, float b)
+{
+    if (ccIsNaN(a) || a <= 0.0f)
+        return a;
+    return pow(a, b);
+}
+
+// sqrtf(): NaN below zero, as the C library gives; Vulkan leaves it undefined.
+float ccSqrt(float x)
+{
+    if (ccIsNaN(x) || x < 0.0f)
+        return ccNaN;
+    return sqrt(x);
+}
+
+float3 ccEncodeDisplayPower(float3 rgb, float inversePower)
+{
+    return float3(ccSpowDisplay(rgb.x, inversePower), ccSpowDisplay(rgb.y, inversePower), ccSpowDisplay(rgb.z, inversePower));
+}
+
+// ln(q) for q in [0.8, 1.25] from the atanh series, |z| <= 1/9, to within an ulp or two. PQ raises
+// a ratio in this range to the 78.84th power, which multiplies the absolute error of the GPU's
+// log2 by 79 and would put the result outside the curves' transcendental tolerance.
+float ccLogNearOne(float q)
+{
+    precise float z = (q - 1.0f) / (q + 1.0f);
+    precise float z2 = z * z;
+    precise float s = z2 * (1.0f / 9.0f) + (1.0f / 7.0f);
+    s = s * z2 + (1.0f / 5.0f);
+    s = s * z2 + (1.0f / 3.0f);
+    s = s * z2 + 1.0f;
+    precise float r = 2.0f * z * s;
+    return r;
+}
+
+float ccEncodePQ(float x)
+{
+    const float m1 = 2610.0f / 16384.0f;
+    const float m2 = 2523.0f / 32.0f;
+    const float c1 = 107.0f / 128.0f;
+    const float c2 = 2413.0f / 128.0f;
+    const float c3 = 2392.0f / 128.0f;
+    precise float v = ccSpowDisplay(x, m1);
+    precise float n = c1 + c2 * v;
+    precise float d = 1.0f + c3 * v;
+    precise float q = n / d;
+    if (q >= 0.8f && q <= 1.25f)
+    {
+        precise float t = m2 * ccLogNearOne(q);
+        return exp(t);
+    }
+    return ccSpowDisplay(q, m2);
+}
+
+float ccHlgOetf(float x)
+{
+    if (x <= kHlgCut)
+    {
+        precise float t = 3.0f * x;
+        return ccSqrt(t);
+    }
+    precise float t = 12.0f * x - 0.28466892f;
+    precise float r = 0.17883277f * ccLog(t) + 0.55991073f;
+    return r;
+}
+
+float3 ccEncodeDisplayHLG(float3 rgb)
+{
+    precise float yd = 0.2627f * rgb.x + 0.6780f * rgb.y + 0.0593f * rgb.z;
+    const float g = ccSpowDisplay(yd, kHlgSystemGammaExponent);
+    precise float3 s = rgb * g;
+    return float3(ccHlgOetf(s.x), ccHlgOetf(s.y), ccHlgOetf(s.z));
+}
+
+// CameraColour::encodeDisplay(): display light to code values. Callers with a fixed power should
+// pass its reciprocal to ccEncodeDisplayPower() instead, since the GPU's division is not
+// correctly rounded.
+float3 ccEncodeDisplay(uint encoding, float3 rgb, float power)
+{
+    switch (encoding)
+    {
+    case kDisplayPower: return ccEncodeDisplayPower(rgb, 1.0f / power);
+    case kDisplayPQ: return float3(ccEncodePQ(rgb.x), ccEncodePQ(rgb.y), ccEncodePQ(rgb.z));
+    case kDisplayHLG: return ccEncodeDisplayHLG(rgb);
+    default: return rgb;
+    }
 }

@@ -65,12 +65,43 @@ static_assert(sizeof(CameraColourSampleParams) == 48, "must match cameracolour_t
 constexpr uint32_t kModeEncode = 0;
 constexpr uint32_t kModeDecode = 1;
 constexpr uint32_t kModeMatrix = 2;
+constexpr uint32_t kModeDisplay = 3;
 
 // The GPU's log2, exp2 and pow are within a few ulp rather than correctly rounded, and log10 and
 // exp10 are composed from them. A device may flush subnormals.
 const ParityTolerance kCurveGpuTolerance = ParityTolerance::transcendental().flushing();
 // Products and sums are correctly rounded on both sides, in the same order and unfused.
 const ParityTolerance kMatrixGpuTolerance = ParityTolerance::exact().flushing();
+// PQ is ill-conditioned in float: (c1 + c2 v) / (1 + c3 v) is raised to the 78.84th power, so one
+// ulp of v = x^0.1593 from the GPU's pow moves the numerator and denominator by an ulp each and the
+// result by up to 1.8e-5. Worst measured on lavapipe: 1.7e-5.
+const ParityTolerance kPqGpuTolerance = ParityTolerance::make(0., 3e-5).flushing();
+
+// Display-light triples: greys log-spaced from 1e-7 to 1.6, random colours at log-spaced levels up
+// to 1.6, negatives in one channel, and black.
+std::vector<float>
+displaySamples()
+{
+    std::vector<float> out;
+    for (int i = 0; i <= 400; ++i) {
+        const float v = std::pow(10.f, -7.f + 7.2f * i / 400.f);
+        out.insert(out.end(), { v, v, v });
+    }
+    std::mt19937 rng(0x0D7C0103u);
+    std::uniform_real_distribution<float> unit(0.f, 1.f);
+    for (int i = 0; i < 4096; ++i) {
+        const float level = std::pow(10.f, -6.f + 6.2f * unit(rng));
+        for (int k = 0; k < 3; ++k) {
+            out.push_back(unit(rng) * level);
+        }
+    }
+    for (int i = 1; i <= 30; ++i) {
+        out.insert(out.end(), { -0.01f * i, 0.2f, -0.f });
+    }
+    out.insert(out.end(), { 0.f, 0.f, 0.f });
+
+    return out;
+}
 
 // Linear values: zero, small negatives, and magnitudes log-spaced from 1e-7 to the half-float
 // maximum, which reach every branch of every encoder.
@@ -201,6 +232,55 @@ TEST(CameraColourGpu, CurvesMatchCpu)
     }
 }
 
+// The display encodings against CameraColour::encodeDisplay(): each power the OpenDRT display EOTFs
+// use, PQ and HLG. Negative values pass through the power and PQ encodings and give NaN under HLG
+// on both sides.
+TEST(CameraColourGpu, DisplayEncodingsMatchCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const std::vector<float> input = displaySamples();
+    const std::size_t triples = input.size() / 3;
+
+    const struct {
+        CameraColour::DisplayEncoding encoding;
+        float power;
+        const char* label;
+        const ParityTolerance& tolerance;
+    } cases[] = {
+        { CameraColour::DisplayEncoding::Power, 2.2f, "power 2.2", kCurveGpuTolerance },
+        { CameraColour::DisplayEncoding::Power, 2.4f, "power 2.4", kCurveGpuTolerance },
+        { CameraColour::DisplayEncoding::Power, 2.6f, "power 2.6", kCurveGpuTolerance },
+        { CameraColour::DisplayEncoding::PQ, 2.4f, "PQ", kPqGpuTolerance },
+        { CameraColour::DisplayEncoding::HLG, 2.4f, "HLG", kCurveGpuTolerance },
+    };
+    for (const auto& c : cases) {
+        CameraColourSampleParams params;
+        std::memset(&params, 0, sizeof(params));
+        params.curve = static_cast<uint32_t>(c.encoding);
+        params.mode = kModeDisplay;
+        params.m[0] = c.power;
+        std::vector<float> got;
+        ASSERT_TRUE(deviceRun(*runtime, input, params, (uint32_t)triples, got)) << c.label;
+        std::size_t mismatches = 0;
+        for (std::size_t t = 0; t < triples; ++t) {
+            float want[3] = { input[t * 3], input[t * 3 + 1], input[t * 3 + 2] };
+            CameraColour::encodeDisplay(c.encoding, want, c.power);
+            for (int k = 0; k < 3; ++k) {
+                if (!c.tolerance.accepts(want[k], got[t * 3 + k])) {
+                    if (mismatches < 5) {
+                        ADD_FAILURE() << c.label << " of (" << input[t * 3] << ", " << input[t * 3 + 1] << ", " << input[t * 3 + 2] << ") channel " << k << ": cpu " << want[k] << " gpu " << got[t * 3 + k];
+                    }
+                    ++mismatches;
+                }
+            }
+        }
+        EXPECT_EQ(0u, mismatches) << c.label;
+    }
+}
+
 // The 3x3 apply against CameraColour::applyMatrix() on random triples, for a few library
 // matrices.
 TEST(CameraColourGpu, MatrixMatchesCpu)
@@ -264,6 +344,11 @@ TEST(CameraColourGpu, CurvesMatchCpu)
 }
 
 TEST(CameraColourGpu, MatrixMatchesCpu)
+{
+    reportNoGpu("built without GPU support");
+}
+
+TEST(CameraColourGpu, DisplayEncodingsMatchCpu)
 {
     reportNoGpu("built without GPU support");
 }

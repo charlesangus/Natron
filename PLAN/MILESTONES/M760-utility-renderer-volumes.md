@@ -140,6 +140,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - The parity tests use a 1e-5 relative tolerance, with 1e-4 as the fallback if the float-vs-double march differs; they also check the GPU really rendered.
   - There is no GPU volume cancel test yet.
 - GPU parity tolerance widened 1e-5 → 1e-4 (0cd431b4f7): gate 3 (run 53117821256) showed CPU/GPU march rounding up to 2.4e-5 relative; rounding-only, not a defect.
+- Gate 3b (run 53128810773, 0cd431b4f7): release 1920/1920, NatronUtilityVolumeTest 20/20 repeats.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -280,3 +281,4 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - size: L
 
 **Verification gate:** full build with GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDFogBox*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU); the GUI script under Xvfb with screenshots approved by the user; the bench table and P8's admission numbers recorded in Decisions; PR CI green on the release and debug-assert legs.
+

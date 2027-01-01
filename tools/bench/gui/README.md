@@ -644,6 +644,39 @@ turns on with itself; `overlay_warp_remap_<class>_queue_wait_count`, `_max_ms` a
 classes `overlay` (Mapper prepare and remap jobs, not the queue drainers that dispatch them), `render_task` (viewer render tasks), `parallel_for` and `handoff`,
 e.g. `overlay_warp_remap_overlay_queue_wait_max_ms`.
 
+### Attributing a stall
+
+A stall in a roto op's timed window can be Natron's, the machine's or the bench's own: the driver
+runs in Natron's Python on the main thread, and a cloud VM can stop every process at once. Each op
+record splits its `stalls` count into `stalls_bench`, `stalls_vm` and `stalls_product`, and
+`stall_classes` lists every stall in the window with its `start_ms`, `stall_ms` and `class`. The
+classes only split the count: the 50 ms threshold is the same and every stall stays in `stalls`.
+
+A stall takes the first class that fits (`tools/bench/gui/stall_classify.py`):
+
+1. `bench`: the driver's busy intervals and Python's garbage collections cover at least half of it.
+   The driver marks its own work on the main thread (log reads, shape building, selection and
+   shape checks, its per-event bookkeeping), and a `gc.callbacks` hook stamps each collection, both
+   on the stall log's clock; intervals under 1 ms are not kept.
+2. `vm`: the canary's gaps cover at least half of it, or the steal time of the canary's per-second
+   samples that overlap it adds up to at least half its length. A short canary blip beside a long
+   stall does not explain it.
+3. `product`: anything else. The entry carries the stall log's `stacks` when it has them, the pen
+   motions it overlaps (`pen_ms`, `roto_hover_ms`, as in `stall_pen`) and the last overlay pass of
+   `overlay-draw.jsonl` that overlaps it (`overlay_pass`).
+
+The canary (`tools/bench/gui/jitter_canary.py`) is a process of its own that `run.sh` starts beside
+Natron for every `--host` run of the roto driver and stops with it. It sleeps 5 ms at a time on
+`time.monotonic()` and writes `canary.jsonl` beside `stalls.jsonl`: a `{"start_ms", "duration_ms"}`
+line for each wake-up more than 20 ms after the one before, and each second a `{"steal_ms", "t_ms"}`
+line with the steal time of `/proc/stat`'s `cpu` line since the previous one, summed over every CPU.
+It is pinned to no core and runs at normal priority, so it is scheduled as Natron is; a gap in it
+that overlaps a Natron stall means the machine stopped. It stops by itself if `run.sh` goes away.
+`--xvfb` runs have no canary, so none of their stalls is `vm`.
+
+`jitter_canary.py --self-test` and `stall_classify.py --self-test` check both with synthetic clocks
+and logs (ctest `JitterCanarySelfTest`, `StallClassifySelfTest`).
+
 ## Utility driver
 
 ```

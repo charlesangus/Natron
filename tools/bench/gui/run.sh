@@ -80,7 +80,9 @@
 # needs the container's PySide6 to add QtTest to the bundle.
 #
 # Both modes run Natron under a throwaway HOME seeded with checkForUpdates=false, set
-# NATRON_STALL_LOG so the stall monitor records main-thread stalls beside the result, and pass
+# NATRON_STALL_LOG so the stall monitor records main-thread stalls beside the result (a --host run of
+# the roto driver also runs jitter_canary.py into canary.jsonl beside it, named to the driver by
+# GUI_BENCH_CANARY_LOG), and pass
 # GUI_BENCH_OP_TIMEOUT_S (default 30, the cap on every per-rep timeout) and GUI_BENCH_IDLE_S through. GUI_BENCH_TIMEOUT caps the
 # whole run in seconds (default 21600), and GUI_BENCH_EXTRACT_S the AppImage extraction (--host, default
 # 300). Natron's start-up and the hold-file wait are bounded in gui_bench.py and report which wait expired.
@@ -274,8 +276,27 @@ finish() {
     exit "$1"
 }
 
+canary_pid=""
+# The canary is a process of its own beside Natron, so it sees the scheduling Natron sees; see
+# jitter_canary.py. Only --host runs of the roto driver get one.
+start_canary() {
+    unset GUI_BENCH_CANARY_LOG
+    [ "$mode" = host ] && [ "$driver" = roto ] || return 0
+    export GUI_BENCH_CANARY_LOG="$work/canary.jsonl"
+    rm -f "$GUI_BENCH_CANARY_LOG"
+    python3 -I "$repo/tools/bench/gui/jitter_canary.py" --parent $$ "$GUI_BENCH_CANARY_LOG" < /dev/null &
+    canary_pid=$!
+}
+
+stop_canary() {
+    [ -n "$canary_pid" ] || return 0
+    kill -TERM "$canary_pid" 2> /dev/null
+    wait "$canary_pid" 2> /dev/null
+    canary_pid=""
+}
+
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+trap 'stop_canary; rm -rf "$scratch"' EXIT
 home="$scratch/home"
 mkdir -p "$home/.config/INRIA" "$home/.cache"
 # The version keys matter only to AppImages built before Natron stopped asking at start-up whether
@@ -470,8 +491,11 @@ run_driver() {
     fi
     export NATRON_GUI_TEST_OUT="$work" NATRON_STALL_LOG="$work/stalls.jsonl"
     rm -f "$NATRON_STALL_LOG"
+    start_canary
     run_one "$timeout_s"
-    finish $?
+    local rc=$?
+    stop_canary
+    finish "$rc"
 }
 
 if [ "$mode" = xvfb ]; then

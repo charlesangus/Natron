@@ -68,6 +68,8 @@ Configured by the environment:
     NATRON_OVERLAY_DRAW_LOG the overlay draw probe's log; overlay_draw needs it
     NATRON_ROTO_LATENCY_LOG the latency probe's log; without it no latency is reported
     NATRON_STALL_LOG        the stall monitor's log; stalls are attributed as in gui_bench.py
+    GUI_BENCH_CANARY_LOG    jitter_canary.py's log (run.sh sets it for --host runs), which lets a
+                            stall be put down to the machine
 
 Output: one host record, one setup record per stroke configuration and per shape count, "stage"
 records giving the time of each stage of a stroke configuration (comp build, RotoPaint creation, first
@@ -80,8 +82,12 @@ viewer repaint, so overlay cost lands in the event that caused it); the record's
 names it, and stroke ops fall back to the per-rep wall time without the probe. Every op record also carries
 latency_p50_ms/latency_p95_ms, latency_points and latency_stages_ms (median per probe stage) when
 the probe saw stroke points, overlay_p50_ms/overlay_p95_ms (timed synchronous viewer repaints)
-and rep_median_ms (per-rep wall time).
+and rep_median_ms (per-rep wall time). The record's stalls_bench, stalls_vm and stalls_product split
+its stall count by cause (stall_classify.py), and stall_classes gives each stall's class and, for a
+product stall, what it overlapped.
 """
+import contextlib
+import gc
 import json
 import math
 import os
@@ -134,6 +140,10 @@ WATCHDOG_S = int(os.environ.get("GUI_BENCH_WATCHDOG_S", str(6 * 3600)))
 STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 LATENCY_LOG = os.environ.get("NATRON_ROTO_LATENCY_LOG", "")
 OVERLAY_DRAW_LOG = os.environ.get("NATRON_OVERLAY_DRAW_LOG", "")
+CANARY_LOG = os.environ.get("GUI_BENCH_CANARY_LOG", "")
+# Shorter busy intervals or collections cannot cover half of a 50 ms stall between them without
+# leaving the rest to the product, so they are not kept.
+BUSY_MIN_MS = 1.0
 BRUSHES = [int(v) for v in env_list("ROTO_BENCH_BRUSHES", "5,50,300")]
 FORMAT_KEYS = env_list("ROTO_BENCH_FORMATS", "2k,4k")
 UPSTREAM = [int(v) for v in env_list("ROTO_BENCH_UPSTREAM", "0,300")]
@@ -185,6 +195,7 @@ try:
 
     import gen_graph
     import guitest as gt
+    import stall_classify
     from guitest import check, report
 
     import faulthandler
@@ -209,6 +220,35 @@ try:
     def mono_ms():
         # The C++ probes stamp std::chrono::steady_clock, which is this clock on Linux.
         return time.monotonic() * 1000.0
+
+    # ---- the driver's own time on the main thread ------------------------------------------------
+
+    _busy = []
+    _gc_runs = []
+    _gc_start = [None]
+
+    @contextlib.contextmanager
+    def bench_busy():
+        """Marks driver work that runs on the main thread, so a stall it causes is told apart from
+        Natron's."""
+        t0 = mono_ms()
+        try:
+            yield
+        finally:
+            t1 = mono_ms()
+            if t1 - t0 >= BUSY_MIN_MS:
+                _busy.append((t0, t1))
+
+    def _on_gc(phase, _info):
+        now = mono_ms()
+        if phase == "start":
+            _gc_start[0] = now
+        elif _gc_start[0] is not None:
+            if now - _gc_start[0] >= BUSY_MIN_MS:
+                _gc_runs.append((_gc_start[0], now))
+            _gc_start[0] = None
+
+    gc.callbacks.append(_on_gc)
 
     # ---- run cap and stage timing --------------------------------------------------------------
 
@@ -379,19 +419,8 @@ try:
     # ---- logs ----------------------------------------------------------------------------------
 
     def read_jsonl(path):
-        if not path or not os.path.isfile(path):
-            return []
-        out = []
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    continue
-        return out
+        with bench_busy():
+            return stall_classify.read_jsonl(path)
 
     def attribute_stalls(windows):
         """Stalls whose midpoint falls in one of windows."""
@@ -412,6 +441,14 @@ try:
             return []
         return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
                 if "pen_ms" in r and any(t0 <= float(r["start_ms"]) <= t1 for t0, t1 in windows)]
+
+    def classify_stalls(windows, pens):
+        """The class of each stall whose midpoint falls in one of windows (see stall_classify.py)."""
+        stalls = read_jsonl(STALL_LOG)
+        if not stalls:
+            return []
+        return stall_classify.classify(stalls, windows, _busy, _gc_runs, read_jsonl(CANARY_LOG), pens,
+                                       read_jsonl(OVERLAY_DRAW_LOG))
 
     def stalls_with_pen(windows, pens):
         """Each stall whose midpoint falls in one of windows, with the pen motion records it
@@ -722,12 +759,13 @@ try:
         """Shapes selected in the open Roto panel's item tree, which follows the roto selection on
         every build, unlike the draw probe's lists field."""
         counts = []
-        for panel in gt.widgets_of("RotoPanel"):
-            try:
-                if panel.isVisible():
-                    counts.extend(len(tree.selectedItems()) for tree in panel.findChildren(QTreeWidget))
-            except RuntimeError:
-                continue
+        with bench_busy():
+            for panel in gt.widgets_of("RotoPanel"):
+                try:
+                    if panel.isVisible():
+                        counts.extend(len(tree.selectedItems()) for tree in panel.findChildren(QTreeWidget))
+                except RuntimeError:
+                    continue
         return max(counts) if counts else None
 
     def require_selected_shapes(want, total, what):
@@ -879,16 +917,17 @@ try:
                         done = False
                     except StopIteration:
                         done = True
-                    event_max = max(event_max, mono_ms() - e0)
+                    with bench_busy():
+                        event_max = max(event_max, mono_ms() - e0)
+                        if not done:
+                            count += 1
+                            if capped():
+                                status = "capped"
+                            elif time.monotonic() > deadline:
+                                status = "timeout"
                     if done:
                         break
-                    count += 1
-                    if capped():
-                        status = "capped"
-                        gen.close()
-                        break
-                    if time.monotonic() > deadline:
-                        status = "timeout"
+                    if status != "ok":
                         gen.close()
                         break
                     yield cmd if cmd else ("sleep", 0)
@@ -934,6 +973,10 @@ try:
                 record["pen_box_lookups_p95"] = p95(lookups)
                 record["pen_box_lookups_max"] = max(lookups)
             record["stall_pen"] = stalls_with_pen(windows, pens)
+        classified = classify_stalls(windows, pens)
+        record.update(stall_classify.counts(classified))
+        if classified:
+            record["stall_classes"] = classified
         lat = latency_stats(windows)
         totals = lat.pop("_totals")
         record.update(lat)
@@ -1204,7 +1247,8 @@ try:
         def grow(self, count):
             ps = self.vmap.pixel_scale()
             if self.target is None:
-                self.target = add_shape(self.roto, self.target_pts, self.t, 2.0 * ps, self.keys)
+                with bench_busy():
+                    self.target = add_shape(self.roto, self.target_pts, self.t, 2.0 * ps, self.keys)
                 self.shapes.append(self.target)
                 yield ("sleep", 0)
             cells, r_px = self.cells
@@ -1212,16 +1256,18 @@ try:
                 k = len(self.shapes) - 1
                 if k >= len(cells):
                     raise RuntimeError("the viewer has room for %d shapes only" % (len(cells) + 1))
-                cx, cy = self.vmap.to_canonical(cells[k])
-                pts = shape_points(cx, cy, r_px * ps, 0.25 * r_px * ps)
-                self.shapes.append(add_shape(self.roto, pts, self.t, 2.0 * ps, self.keys))
+                with bench_busy():
+                    cx, cy = self.vmap.to_canonical(cells[k])
+                    pts = shape_points(cx, cy, r_px * ps, 0.25 * r_px * ps)
+                    self.shapes.append(add_shape(self.roto, pts, self.t, 2.0 * ps, self.keys))
                 yield ("sleep", 0)
 
         def snapshot(self):
             out = []
-            for i in range(POINTS):
-                out.append(tuple(self.target.getControlPointPosition(i, self.t)))
-                out.append(tuple(self.target.getFeatherPointPosition(i, self.t)))
+            with bench_busy():
+                for i in range(POINTS):
+                    out.append(tuple(self.target.getControlPointPosition(i, self.t)))
+                    out.append(tuple(self.target.getFeatherPointPosition(i, self.t)))
             return out
 
         def widget_of(self, x, y):
@@ -1240,7 +1286,8 @@ try:
             return vmap.to_widget(cx + d * math.cos(a), cy + d * math.sin(a))
 
     def same_snapshot(a, b):
-        return all(abs(u - v) < 1e-6 for pa, pb in zip(a, b) for u, v in zip(pa, pb))
+        with bench_busy():
+            return all(abs(u - v) < 1e-6 for pa, pb in zip(a, b) for u, v in zip(pa, pb))
 
     def drag_op(sc, kind):
         """A drag of the target shape's top point, its right tangent, its feather bar or the

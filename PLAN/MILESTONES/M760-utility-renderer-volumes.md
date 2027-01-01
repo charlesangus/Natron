@@ -142,6 +142,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 - GPU parity tolerance widened 1e-5 → 1e-4 (0cd431b4f7): gate 3 (run 53117821256) showed CPU/GPU march rounding up to 2.4e-5 relative; rounding-only, not a defect.
 - Gate 3b (run 53128810773, 0cd431b4f7): release 1920/1920, NatronUtilityVolumeTest 20/20 repeats.
 - P3.T2 over-budget: a volume whose grid plus self-shadow bytes exceed the GPU budget fails the frame as OverStorageRange (device Auto falls back to CPU with a node-status warning) rather than dropping only its shadow on the GPU, so GPU and CPU images never silently differ.
+- Gate 4 (run 53137328632, eb2dc3403e, P3.T2): release 1920/1920 (CacheStressTest passed on retry, the flake M1191 - Gate Flakes Round 6 fixes), NatronUtilityVolumeTest 20/20.
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -211,7 +212,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - verify: `NatronUtilityVolumeTest.GpuMatchesCpu*`: `scene-volume.usda`, the uniform Fog Box and the spot-shaft scene differ from the CPU by less than the existing GPU parity tolerance (use the value from `NatronUtilityGolden_Test.cpp`); the P2.T2 control pairs give the same directions on the GPU. Slang compiles locally in the published image; otherwise the remote gate checks it.
   - size: L
 
-- [ ] M760.P3.T2 — Transmittance grids on the GPU
+- [x] M760.P3.T2 — Transmittance grids on the GPU
   - files: `Engine/Nodes/Scene/Utility/Kernels/VolumeShadow.slang` (new), `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp`, `Engine/Nodes/Scene/Utility/UtilityVolumeShadow.cpp/.h`
   - approach: build the P2.T3 grids in a compute pass (one thread per cell) into device buffers, cached under the same version keys as the CPU and rebuilt only on change; the march reads them trilinearly in software (no 3D textures exist). The uniform Fog Box keeps its exact path.
   - verify: `NatronUtilityVolumeTest.GpuMatchesCpu*` with self-shadowing on; the build counter shows no rebuild on a second pass.
@@ -282,5 +283,6 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - size: L
 
 **Verification gate:** full build with GPU; `NatronUtilityVolumeTest.*`, `NatronUtilityGoldenTest.*`, `NatronUtility*`, `USDFogBox*`, `USDVolumeMaterial*`, `VolumeRender*` (CPU and GPU); the GUI script under Xvfb with screenshots approved by the user; the bench table and P8's admission numbers recorded in Decisions; PR CI green on the release and debug-assert legs.
+
 
 

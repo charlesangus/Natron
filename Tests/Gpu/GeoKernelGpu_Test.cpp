@@ -39,6 +39,7 @@
 
 #include "Tests/Native/NativeGpuParity.h"
 
+#include "Engine/Geo/GeoDict.h"
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Geo/GeoKernelGpuRunner.h"
 #include "Engine/GeoDetail.h"
@@ -326,6 +327,35 @@ TEST(GeoKernelGpuTest, AddPointRunsOnTheCpuAndSaysWhy)
     EXPECT_FALSE(gpu.ranOnGpu);
     EXPECT_NE(std::string::npos, gpu.fallback.find("addpoint")) << gpu.fallback;
     EXPECT_EQ(kPointCount + 10, gpu.result.detail.pointCount());
+}
+
+TEST(GeoKernelGpuTest, ADictKernelRunsOnTheCpuAndSaysWhy)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoKernelParameters parameters = testParameters();
+    const GeoDetail input = makePoints(kPointCount);
+    const GeoDetail* inputs[] = { &input };
+    const GeoKernelRunOptions options = runOptions(parameters);
+    KernelProgram program;
+    ASSERT_TRUE(compileSnippet("d@meta = setkey(dict(), \"n\", @ptnum); @P.y += 1;", parameters, program));
+    const KernelGpuPlan plan = kernelGpuPlan(program, geoKernelGpuTarget());
+    EXPECT_FALSE(plan.runsOnGpu());
+    EXPECT_EQ("@meta", plan.cpuOnlyName);
+
+    const GeoKernelGpuRunResult gpu = geoKernelRunGpu(program, plan, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs),
+                                                      options, &runtime->runtime());
+    ASSERT_EQ(KernelRunStatus::eDone, gpu.result.status) << gpu.result.error;
+    EXPECT_FALSE(gpu.ranOnGpu);
+    EXPECT_NE(std::string::npos, gpu.fallback.find("dict")) << gpu.fallback;
+    const GeoAttribute* meta = gpu.result.detail.findAttribute(eGeoAttribClassPoint, "meta");
+    ASSERT_NE(nullptr, meta);
+    const GeoIndex last = kPointCount - 1;
+    const GeoDictConstPtr d = meta->getDict(std::size_t(gpu.result.detail.pointMap().offsetFromIndex(last)));
+    ASSERT_NE(nullptr, d->find("n"));
+    EXPECT_EQ(std::int64_t(last), d->find("n")->asInt());
 }
 
 TEST(GeoKernelGpuTest, ACompilerRejectionRunsOnTheCpuWithTheMessage)

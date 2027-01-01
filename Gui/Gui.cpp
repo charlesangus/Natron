@@ -365,6 +365,9 @@ Gui::createNodeGUI(NodePtr node,
     NodeGuiPtr nodeGui = graph->createNodeGUI(node, args);
     QObject::connect(node.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onNodeNameChanged(QString)));
     assert(nodeGui);
+    if (_imp->_curveEditor) {
+        _imp->_curveEditor->addCurveNetwork(nodeGui);
+    }
 
     return nodeGui;
 }

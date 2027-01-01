@@ -31,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -46,6 +47,8 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/ViewerInstance.h"
@@ -111,6 +114,41 @@ NodeGraph::toggleTemplateDisplayForSelection()
     }
     const NodePtr newTemplate = node->isTemplateDisplayEnabled() ? NodePtr() : node;
     pushUndoCommand(new TemplateDisplayUndoRedoCommand(group, newTemplate, previous), touched);
+}
+
+bool
+NodeGraph::showCurveViewerInput(int inputNB)
+{
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(getGroup().get());
+    const NodePtr viewerNode = network ? network->getCurveViewerNode() : NodePtr();
+    CurveNetViewer* const viewer = viewerNode ? dynamic_cast<CurveNetViewer*>(viewerNode->getEffectInstance().get()) : nullptr;
+    if (!viewer || (inputNB < 0) || (inputNB >= CurveNetViewer::kInputCount)) {
+        return false;
+    }
+    const int number = inputNB + 1;
+    const NodePtr locked = resolveLockedInput(*viewer, *viewerNode, inputNB);
+    const NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
+    const NodeGuiPtr source = locked ? lockedGui : ((_imp->_selection.size() == 1) ? _imp->_selection.front() : NodeGuiPtr());
+    const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
+    if (viewerGui && source && network->canView(source->getNode())) {
+        const std::vector<std::string> ports = viewer->getPorts();
+        const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), CurveNetViewer::inputPortName(number));
+        const bool piped = (port != ports.end()) && (viewerNode->getInput((int)(port - ports.begin())) == source->getNode());
+        if (!piped) {
+            CurveViewerShowInputCommand* const command = new CurveViewerShowInputCommand(this, viewerGui, number, source);
+            NodesGuiList touched { viewerGui, source };
+            if (const NodeGuiPtr replaced = command->replacedSource()) {
+                touched.push_back(replaced);
+            }
+            pushUndoCommand(command, touched);
+
+            return true;
+        }
+    }
+    // Like the image Viewer's active input, only a change that pipes a node is undoable.
+    viewer->setShownInput(number);
+
+    return true;
 }
 
 void
@@ -363,7 +401,9 @@ pasteOntoNode(NodeGraph* graph,
         for (std::map<NodePtr, int>::const_iterator it = targetOutputs.begin(); it != targetOutputs.end(); ++it) {
             NodeGuiIPtr outputGuiI = it->first->getNodeGui();
             NodeGui* outputGui = dynamic_cast<NodeGui*>(outputGuiI.get());
-            if (outputGui) {
+            if (outputGui && graph->isPortGraph()) {
+                outputGui->moveRightOfPositionRecursively(pastedRect);
+            } else if (outputGui) {
                 outputGui->moveBelowPositionRecursively(pastedRect);
             }
         }
@@ -652,6 +692,7 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
         copies.push_back((*it)->getNode());
     }
     KnobHelper::restoreLinkGroups(copies);
+    KnobHelper::refreshReadDependencies(copies, true);
 
     // Linking last makes each copy adopt its original's value, animation and expression as they are, with
     // the expressions read in each copy's own context, rather than the ones restored above.

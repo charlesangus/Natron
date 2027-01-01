@@ -419,6 +419,7 @@ Effect::createLinkedNode()
         (*it)->restoreKnobsLinks(allNodes, oldNewScriptNamesMapping, false);
     }
     KnobHelper::restoreLinkGroups(copies);
+    KnobHelper::refreshReadDependencies(copies, false);
 
     ignore_result(copy->linkAllKnobsTo(source));
     NodeGroupPtr sourceGroup = std::dynamic_pointer_cast<NodeGroup>(source->getEffectInstance());

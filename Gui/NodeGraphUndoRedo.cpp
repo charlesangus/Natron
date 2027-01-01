@@ -48,6 +48,8 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
@@ -233,10 +235,8 @@ AddMultipleNodesCommand::undo()
     {
         Node::InputEditBatch batch(_graph->getGui()->getApp());
         std::optional<Node::PythonDeclarationBatch> pythonBatch;
-        std::optional<CurveEditor::RemovalBatch> curveEditorBatch;
         if (_nodes.size() > 1) {
             pythonBatch.emplace();
-            curveEditorBatch.emplace(_graph->getGui()->getCurveEditor());
         }
         for (std::list<NodeGuiWPtr>::const_iterator it = _nodes.begin(); it != _nodes.end(); ++it) {
             NodeGuiPtr node = it->lock();
@@ -485,10 +485,8 @@ RemoveMultipleNodesCommand::redo()
         }
         Node::InputEditBatch batch(_graph->getGui()->getApp());
         std::optional<Node::PythonDeclarationBatch> pythonBatch;
-        std::optional<CurveEditor::RemovalBatch> curveEditorBatch;
         if (_nodes.size() > 1) {
             pythonBatch.emplace();
-            curveEditorBatch.emplace(_graph->getGui()->getCurveEditor());
         }
         for (std::list<NodeToRemove>::iterator it = _nodes.begin();
              it != _nodes.end();
@@ -3015,41 +3013,82 @@ InlineGroupCommand::redo()
     _firstRedoCalled = true;
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+std::vector<std::string>
+portsOf(const NodePtr& node)
+{
+    const NetworkNode* const network = node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    return network ? network->getPorts() : std::vector<std::string>();
+}
+
+void
+restorePorts(const NodePtr& node,
+             const std::vector<std::string>& ports)
+{
+    NetworkNode* const network = node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+    if (network && (network->getPorts() != ports)) {
+        network->setPorts(ports);
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 ViewerInputLockCommand::ViewerInputLockCommand(NodeGraph* graph,
                                                const NodeGuiPtr& viewer,
-                                               Edge* input,
+                                               int slot,
                                                const NodeGuiPtr& source,
                                                QUndoCommand* parent)
     : QUndoCommand(parent)
     , _viewer(viewer)
-    , _inputNb(input->getInputNumber())
+    , _inputNb(slot)
     , _locking(source != nullptr)
     , _oldActiveA(-1)
     , _oldActiveB(-1)
+    , _oldShown(0)
 {
     const NodePtr node = viewer->getNode();
-    if (ViewerInstance* isViewer = node->isEffectViewer()) {
-        _oldLock = isViewer->getLockedInput(_inputNb);
+    ViewerInputLocksI* locks = viewerInputLocksOf(node);
+    if (locks) {
+        _oldLock = locks->getLockedInput(_inputNb);
     }
     if (InspectorNode* isInspector = dynamic_cast<InspectorNode*>(node.get())) {
         isInspector->getActiveInputs(_oldActiveA, _oldActiveB);
     }
-    if (source) {
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        _oldShown = curveViewer->getShownInput();
+    }
+    _oldPorts = portsOf(node);
+    if (source && locks) {
         _newLock = source->getNode()->getScriptName_mt_safe();
-        if (input->getSource() != source) {
-            new ConnectCommand(graph, input, input->getSource(), source, this);
+        // The connection below needs the port's index, which only a shown port has; redo shows
+        // it again after an undo hid it.
+        const int index = locks->revealLockableInput(_inputNb);
+        const NodePtr current = (index >= 0) ? node->getInput(index) : NodePtr();
+        if ((index >= 0) && (current != source->getNode())) {
+            const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr();
+            _replaced = currentGui;
+            new ConnectCommand(graph, viewer, index, currentGui, source, this);
         }
     }
+    _newPorts = portsOf(node);
     setText((_locking ? tr("Lock Viewer Input %1") : tr("Unlock Viewer Input %1")).arg(_inputNb + 1));
+}
+
+NodeGuiPtr
+ViewerInputLockCommand::replacedSource() const
+{
+    return _replaced.lock();
 }
 
 void
 ViewerInputLockCommand::setLock(const std::string& name)
 {
     NodeGuiPtr viewer = _viewer.lock();
-    ViewerInstance* isViewer = viewer ? viewer->getNode()->isEffectViewer() : 0;
-    if (isViewer) {
-        isViewer->setLockedInput(_inputNb, name);
+    ViewerInputLocksI* locks = viewer ? viewerInputLocksOf(viewer->getNode()) : 0;
+    if (locks) {
+        locks->setLockedInput(_inputNb, name);
     }
 }
 
@@ -3066,11 +3105,15 @@ ViewerInputLockCommand::undo()
     setLock(_oldLock);
     if (_locking) {
         const NodePtr node = viewer->getNode();
+        restorePorts(node, _oldPorts);
         KnobIntPtr activeA = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kViewerParamAInput));
         KnobIntPtr activeB = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kViewerParamBInput));
         if (activeA && activeB) {
             activeA->setValue(_oldActiveA);
             activeB->setValue(_oldActiveB);
+        }
+        if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+            curveViewer->setShownInput(_oldShown);
         }
         viewer->refreshEdges();
     }
@@ -3085,15 +3128,94 @@ ViewerInputLockCommand::redo()
 
         return;
     }
+    if (_locking) {
+        restorePorts(viewer->getNode(), _newPorts);
+    }
     setLock(_newLock);
     QUndoCommand::redo();
     if (_locking) {
-        InspectorNode* isInspector = dynamic_cast<InspectorNode*>(viewer->getNode().get());
+        const NodePtr node = viewer->getNode();
+        InspectorNode* isInspector = dynamic_cast<InspectorNode*>(node.get());
         if (isInspector) {
             isInspector->setActiveInputAndRefresh(_inputNb, true);
         }
+        if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+            curveViewer->setShownInput(_inputNb + 1);
+        }
         viewer->refreshEdges();
     }
+}
+
+CurveViewerShowInputCommand::CurveViewerShowInputCommand(NodeGraph* graph,
+                                                         const NodeGuiPtr& viewer,
+                                                         int number,
+                                                         const NodeGuiPtr& source,
+                                                         QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _viewer(viewer)
+    , _number(number)
+    , _oldShown(0)
+{
+    const NodePtr node = viewer->getNode();
+    CurveNetViewer* const curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get());
+    _oldPorts = portsOf(node);
+    if (curveViewer) {
+        _oldShown = curveViewer->getShownInput();
+        if (source) {
+            // As in ViewerInputLockCommand, the connection needs the port shown to have an index.
+            const int index = curveViewer->revealInput(number);
+            const NodePtr current = (index >= 0) ? node->getInput(index) : NodePtr();
+            if ((index >= 0) && (current != source->getNode())) {
+                const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr();
+                _replaced = currentGui;
+                new ConnectCommand(graph, viewer, index, currentGui, source, this);
+            }
+        }
+    }
+    _newPorts = portsOf(node);
+    setText(tr("View Input %1").arg(number));
+}
+
+NodeGuiPtr
+CurveViewerShowInputCommand::replacedSource() const
+{
+    return _replaced.lock();
+}
+
+void
+CurveViewerShowInputCommand::undo()
+{
+    NodeGuiPtr viewer = _viewer.lock();
+    if (!viewer) {
+        setObsolete(true);
+
+        return;
+    }
+    QUndoCommand::undo();
+    const NodePtr node = viewer->getNode();
+    restorePorts(node, _oldPorts);
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        curveViewer->setShownInput(_oldShown);
+    }
+    viewer->refreshEdges();
+}
+
+void
+CurveViewerShowInputCommand::redo()
+{
+    NodeGuiPtr viewer = _viewer.lock();
+    if (!viewer) {
+        setObsolete(true);
+
+        return;
+    }
+    const NodePtr node = viewer->getNode();
+    restorePorts(node, _newPorts);
+    QUndoCommand::redo();
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        curveViewer->setShownInput(_number);
+    }
+    viewer->refreshEdges();
 }
 
 namespace {

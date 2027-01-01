@@ -1,0 +1,455 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/range3d.h>
+#include <pxr/base/gf/rect2i.h>
+#include <pxr/base/gf/vec2d.h>
+#include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/array.h>
+#include <pxr/base/vt/value.h>
+#include <pxr/imaging/cameraUtil/framing.h>
+#include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hdx/tokens.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/types.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usdImaging/usdImagingGL/engine.h>
+#include <pxr/usdImaging/usdImagingGL/renderParams.h>
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/Nodes/Scene/Utility/UtilityScene.h"
+
+PXR_NAMESPACE_USING_DIRECTIVE
+NATRON_NAMESPACE_USING
+
+namespace {
+
+constexpr int kSize = 16;
+constexpr double kHalfSize = 8.;
+constexpr double kCameraZ = 30.;
+constexpr double kNear = 1.;
+constexpr double kFar = 100.;
+
+const char* const kSmoke = "/World/Smoke";
+const char* const kSmokeLook = "/World/Looks/SmokeLook";
+
+// A stage synced through the delegate on the CPU in Ray mode at a frame.
+class VolumeRender {
+public:
+    explicit VolumeRender(const std::string& usda)
+    {
+        RenderDelegates::list();
+        _layer = SdfLayer::CreateAnonymous(".usda");
+        EXPECT_TRUE(_layer->ImportFromString(usda));
+        _stage = UsdStage::Open(_layer);
+
+        UsdImagingGLEngine::Parameters parameters;
+
+        parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
+        parameters.gpuEnabled = false;
+        {
+            const EngineLifecycle::Section section;
+            const int liveBefore = UtilityRenderDelegate::liveCount();
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+            // The engine builds its delegate in its constructor, so it is the last one made.
+            EXPECT_EQ(liveBefore + 1, UtilityRenderDelegate::liveCount());
+            _delegate = UtilityRenderDelegate::liveCount() > liveBefore ? UtilityRenderDelegate::lastLive() : nullptr;
+        }
+        _engine->SetEnablePresentation(false);
+        EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->Neye }));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceCpu)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(1));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
+        _engine->SetRendererSetting(TfToken(kRenderDelegateUtilityShutterSetting), VtValue(GfVec2d(0., 0.)));
+    }
+
+    // Syncs the prims at frame; the frame the delegate then draws is not waited for.
+    void sync(double frame)
+    {
+        GfFrustum camera;
+
+        camera.SetOrthographic(-kHalfSize, kHalfSize, -kHalfSize, kHalfSize, kNear, kFar);
+        camera.SetPosition(GfVec3d(0., 0., kCameraZ));
+        _engine->SetRenderBufferSize(GfVec2i(kSize, kSize));
+        _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), kSize, kSize)));
+        _engine->SetCameraState(camera.ComputeViewMatrix(), camera.ComputeProjectionMatrix());
+
+        UsdImagingGLRenderParams params;
+
+        params.frame = UsdTimeCode(frame);
+        params.drawMode = UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH;
+        params.clearColor = GfVec4f(0.f, 0.f, 0.f, 0.f);
+        params.colorCorrectionMode = HdxColorCorrectionTokens->disabled;
+        params.highlight = false;
+        _engine->Render(_stage->GetPseudoRoot(), params);
+    }
+
+    UsdStageRefPtr stage() const
+    {
+        return _stage;
+    }
+
+    UtilityScene* scene() const
+    {
+        UtilityScene* scene = _delegate ? static_cast<UtilityRenderParam*>(_delegate->GetRenderParam())->scene() : nullptr;
+
+        if (!scene) {
+            ADD_FAILURE() << "the engine has no utility scene";
+        }
+
+        return scene;
+    }
+
+    UtilityScene::Snapshot snapshot() const
+    {
+        UtilityScene* s = scene();
+
+        return s ? s->snapshot() : UtilityScene::Snapshot();
+    }
+
+private:
+    SdfLayerRefPtr _layer;
+    UsdStageRefPtr _stage;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
+    UtilityRenderDelegate* _delegate = nullptr;
+};
+
+// The fixture, with a glslfx volume material bound to its volume in the stronger layer.
+std::string
+boundSmokeStage()
+{
+    return std::string("#usda 1.0\n(\n    subLayers = [@") + NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda" + "@]\n)\n"
+                                                                                                              "over \"World\" {\n"
+                                                                                                              "    over \"Smoke\" (\n"
+                                                                                                              "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                                                                                              "    ) {\n"
+                                                                                                              "        rel material:binding = </World/Looks/SmokeLook>\n"
+                                                                                                              "    }\n"
+                                                                                                              "    over \"Looks\" {\n"
+                                                                                                              "        def Material \"SmokeLook\" {\n"
+                                                                                                              "            token outputs:glslfx:volume.connect = </World/Looks/SmokeLook/Volume.outputs:volume>\n"
+                                                                                                              "            def Shader \"Volume\" {\n"
+                                                                                                              "                uniform token info:implementationSource = \"sourceAsset\"\n"
+                                                                                                              "                uniform asset info:glslfx:sourceAsset = @natronVolume.glslfx@\n"
+                                                                                                              "                float inputs:density = 2.5\n"
+                                                                                                              "                color3f inputs:color = (0.25, 0.5, 0.75)\n"
+                                                                                                              "                token outputs:volume\n"
+                                                                                                              "            }\n"
+                                                                                                              "        }\n"
+                                                                                                              "    }\n"
+                                                                                                              "}\n";
+}
+
+const UtilityScene::Volume*
+volumeAt(const UtilityScene::Snapshot& snapshot,
+         const char* path,
+         UtilityScene::VolumeId* id = nullptr)
+{
+    for (const auto& entry : snapshot.volumes) {
+        if (entry.second.path == SdfPath(path)) {
+            if (id) {
+                *id = entry.first;
+            }
+
+            return &entry.second;
+        }
+    }
+
+    return nullptr;
+}
+
+std::vector<UtilityScene::VolumeInstance>
+instancesOf(const UtilityScene::Snapshot& snapshot,
+            UtilityScene::VolumeId id)
+{
+    std::vector<UtilityScene::VolumeInstance> instances;
+
+    for (const UtilityScene::VolumeInstance& instance : snapshot.volumeInstances) {
+        if (instance.volume == id) {
+            instances.push_back(instance);
+        }
+    }
+
+    return instances;
+}
+
+bool
+endsWith(const std::string& text,
+         const std::string& suffix)
+{
+    return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+} // anon namespace
+
+TEST(NatronUtilityVolumeScene, TheFixtureVolumeHasTwoNamedFieldsAndItsMaterial)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const UtilityScene::Snapshot snapshot = render.snapshot();
+
+    ASSERT_EQ(1u, snapshot.volumes.size());
+
+    UtilityScene::VolumeId id = 0;
+    const UtilityScene::Volume* volume = volumeAt(snapshot, kSmoke, &id);
+
+    ASSERT_TRUE(volume);
+    ASSERT_EQ(2u, volume->fields.size());
+    EXPECT_EQ(TfToken("density"), volume->fields[0].name);
+    EXPECT_EQ(SdfPath("/World/Smoke/density"), volume->fields[0].fieldId);
+    EXPECT_EQ(TfToken("openvdbAsset"), volume->fields[0].fieldPrimType);
+    EXPECT_EQ(TfToken("velocity"), volume->fields[1].name);
+    EXPECT_EQ(SdfPath("/World/Smoke/velocity"), volume->fields[1].fieldId);
+    EXPECT_EQ(SdfPath(kSmokeLook), volume->materialId);
+    EXPECT_EQ(1u, instancesOf(snapshot, id).size());
+
+    const auto density = snapshot.fields.find(SdfPath("/World/Smoke/density"));
+
+    ASSERT_TRUE(density != snapshot.fields.end());
+    EXPECT_EQ(TfToken("openvdbAsset"), density->second.primType);
+    EXPECT_EQ(TfToken("density"), density->second.fieldName);
+    EXPECT_TRUE(endsWith(density->second.filePath, "volume-sphere.0001.vdb")) << density->second.filePath;
+}
+
+TEST(NatronUtilityVolumeScene, ATransformEditIsANewVersion)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    const UtilityScene::Snapshot before = render.snapshot();
+    UtilityScene::VolumeId id = 0;
+    const UtilityScene::Volume* volumeBefore = volumeAt(before, kSmoke, &id);
+
+    ASSERT_TRUE(volumeBefore);
+
+    const UsdPrim smoke = render.stage()->GetPrimAtPath(SdfPath(kSmoke));
+
+    ASSERT_TRUE(smoke.IsValid());
+    EXPECT_TRUE(smoke.CreateAttribute(TfToken("xformOp:translate"), SdfValueTypeNames->Double3).Set(GfVec3d(1., 2., 3.)));
+    EXPECT_TRUE(smoke.CreateAttribute(TfToken("xformOpOrder"), SdfValueTypeNames->TokenArray, false, SdfVariabilityUniform)
+                    .Set(VtTokenArray { TfToken("xformOp:translate") }));
+    render.sync(1.);
+
+    const UtilityScene::Snapshot after = render.snapshot();
+    const UtilityScene::Volume* volumeAfter = volumeAt(after, kSmoke);
+
+    ASSERT_TRUE(volumeAfter);
+    EXPECT_GT(after.version, before.version);
+    EXPECT_GT(volumeAfter->placementVersion, volumeBefore->placementVersion);
+
+    const std::vector<UtilityScene::VolumeInstance> instances = instancesOf(after, id);
+
+    ASSERT_EQ(1u, instances.size());
+    EXPECT_EQ(GfVec3d(1., 2., 3.), instances[0].transform.ExtractTranslation());
+}
+
+TEST(NatronUtilityVolumeScene, AVolumeWithoutFieldsKeepsItsExtent)
+{
+    VolumeRender render("#usda 1.0\n"
+                        "def Volume \"Box\" {\n"
+                        "    float3[] extent = [(-1, -2, -3), (1, 2, 3)]\n"
+                        "}\n");
+
+    render.sync(1.);
+
+    const UtilityScene::Snapshot snapshot = render.snapshot();
+    UtilityScene::VolumeId id = 0;
+    const UtilityScene::Volume* volume = volumeAt(snapshot, "/Box", &id);
+
+    ASSERT_TRUE(volume);
+    EXPECT_TRUE(volume->fields.empty());
+    EXPECT_TRUE(volume->materialId.IsEmpty());
+    EXPECT_EQ(GfRange3d(GfVec3d(-1., -2., -3.), GfVec3d(1., 2., 3.)), volume->extent);
+    EXPECT_EQ(1u, instancesOf(snapshot, id).size());
+}
+
+TEST(NatronUtilityVolumeScene, AField3DFieldIsWarned)
+{
+    VolumeRender render("#usda 1.0\n"
+                        "def Volume \"Cloud\" {\n"
+                        "    rel field:density = </Cloud/density>\n"
+                        "    def Field3DAsset \"density\" {\n"
+                        "        asset filePath = @cloud.f3d@\n"
+                        "        token fieldName = \"density\"\n"
+                        "    }\n"
+                        "}\n");
+
+    render.sync(1.);
+
+    const UtilityScene::Snapshot snapshot = render.snapshot();
+    const UtilityScene::Volume* volume = volumeAt(snapshot, "/Cloud");
+
+    ASSERT_TRUE(volume);
+    ASSERT_EQ(1u, volume->fields.size());
+    EXPECT_EQ(TfToken("field3dAsset"), volume->fields[0].fieldPrimType);
+
+    bool warned = false;
+
+    for (const std::string& line : render.scene()->warnings()) {
+        warned = warned || line.find("reads only OpenVDB volume fields, not: /Cloud (density)") != std::string::npos;
+    }
+    EXPECT_TRUE(warned);
+}
+
+TEST(NatronUtilityVolumeScene, TheVolumeMaterialHandsOverItsGlslfxParameters)
+{
+    VolumeRender render(boundSmokeStage());
+
+    render.sync(1.);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene);
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = scene->material(SdfPath(kSmokeLook));
+
+    ASSERT_TRUE(material != nullptr);
+
+    const HdMaterialNetwork2& network = material->volumeNetwork;
+    const auto terminal = network.terminals.find(HdMaterialTerminalTokens->volume);
+
+    ASSERT_TRUE(terminal != network.terminals.end());
+
+    const auto shader = network.nodes.find(terminal->second.upstreamNode);
+
+    ASSERT_TRUE(shader != network.nodes.end());
+
+    const auto density = shader->second.parameters.find(TfToken("density"));
+    const auto color = shader->second.parameters.find(TfToken("color"));
+
+    ASSERT_TRUE(density != shader->second.parameters.end());
+    ASSERT_TRUE(density->second.IsHolding<float>());
+    EXPECT_FLOAT_EQ(2.5f, density->second.UncheckedGet<float>());
+    ASSERT_TRUE(color != shader->second.parameters.end());
+    ASSERT_TRUE(color->second.IsHolding<GfVec3f>());
+    EXPECT_EQ(GfVec3f(0.25f, 0.5f, 0.75f), color->second.UncheckedGet<GfVec3f>());
+}
+
+// Volumes read the glslfx context, yet a material with a surface in both contexts keeps its universal one.
+TEST(NatronUtilityVolumeScene, AGlslfxSurfaceLeavesTheUniversalSurfaceInPlace)
+{
+    VolumeRender render("#usda 1.0\n"
+                        "def Mesh \"Card\" (\n"
+                        "    prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                        ") {\n"
+                        "    int[] faceVertexCounts = [4]\n"
+                        "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                        "    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]\n"
+                        "    rel material:binding = </Look>\n"
+                        "}\n"
+                        "def Material \"Look\" {\n"
+                        "    token outputs:surface.connect = </Look/Universal.outputs:surface>\n"
+                        "    token outputs:glslfx:surface.connect = </Look/Glslfx.outputs:surface>\n"
+                        "    token outputs:glslfx:volume.connect = </Look/Volume.outputs:volume>\n"
+                        "    def Shader \"Universal\" {\n"
+                        "        uniform token info:id = \"UsdPreviewSurface\"\n"
+                        "        color3f inputs:diffuseColor = (0.1, 0.2, 0.3)\n"
+                        "        token outputs:surface\n"
+                        "    }\n"
+                        "    def Shader \"Glslfx\" {\n"
+                        "        uniform token info:id = \"UsdPreviewSurface\"\n"
+                        "        color3f inputs:diffuseColor = (0.9, 0.8, 0.7)\n"
+                        "        token outputs:surface\n"
+                        "    }\n"
+                        "    def Shader \"Volume\" {\n"
+                        "        uniform token info:implementationSource = \"sourceAsset\"\n"
+                        "        uniform asset info:glslfx:sourceAsset = @natronVolume.glslfx@\n"
+                        "        float inputs:density = 0.5\n"
+                        "        token outputs:volume\n"
+                        "    }\n"
+                        "}\n");
+
+    render.sync(1.);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene);
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = scene->material(SdfPath("/Look"));
+
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_EQ(UtilityMaterialDesc::eKindPreviewSurface, material->kind) << material->unsupportedReason;
+    EXPECT_EQ(GfVec3f(0.1f, 0.2f, 0.3f), material->diffuseColor);
+
+    const auto terminal = material->volumeNetwork.terminals.find(HdMaterialTerminalTokens->volume);
+
+    ASSERT_TRUE(terminal != material->volumeNetwork.terminals.end());
+    EXPECT_EQ("Volume", terminal->second.upstreamNode.GetName());
+    ASSERT_EQ(1u, material->volumeNetwork.nodes.size());
+    EXPECT_EQ("Volume", material->volumeNetwork.nodes.begin()->first.GetName());
+}
+
+TEST(NatronUtilityVolumeScene, ASurfaceMaterialHasNoVolumeNetwork)
+{
+    VolumeRender render("#usda 1.0\n"
+                        "def Material \"Look\" {\n"
+                        "    token outputs:surface.connect = </Look/Universal.outputs:surface>\n"
+                        "    def Shader \"Universal\" {\n"
+                        "        uniform token info:id = \"UsdPreviewSurface\"\n"
+                        "        token outputs:surface\n"
+                        "    }\n"
+                        "}\n");
+
+    render.sync(1.);
+
+    UtilityScene* scene = render.scene();
+
+    ASSERT_TRUE(scene);
+
+    const std::shared_ptr<const UtilityMaterialDesc> material = scene->material(SdfPath("/Look"));
+
+    ASSERT_TRUE(material != nullptr);
+    EXPECT_TRUE(material->volumeNetwork.terminals.empty());
+    EXPECT_TRUE(material->volumeNetwork.nodes.empty());
+}

@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
@@ -63,8 +64,9 @@ class UtilityTexturePool;
 
 /**
  * @brief What the utility renderer draws, in plain arrays: one geometry record per mesh and one
- * instance per placement of it. Hydra's prims fill it in as they sync and a render reads a snapshot,
- * rebuilding its own acceleration structures from the version numbers. MT-safe.
+ * instance per placement of it, and likewise the volumes with the fields they read. Hydra's prims fill
+ * it in as they sync and a render reads a snapshot, rebuilding its own acceleration structures from the
+ * version numbers. MT-safe.
  **/
 class UtilityScene {
 public:
@@ -189,11 +191,70 @@ public:
         std::vector<Decomposition> transformSteps;
     };
 
+    typedef std::uint64_t VolumeId;
+
+    // A field prim a volume reads a grid from, as its Hydra field Bprim was last synced.
+    struct Field {
+        PXR_NS::SdfPath path;
+        // The field's prim type, openvdbAsset or field3dAsset.
+        PXR_NS::TfToken primType;
+        // The file at the synced time, resolved, or as authored when it does not resolve.
+        std::string filePath;
+        PXR_NS::TfToken fieldName;
+        int fieldIndex = 0;
+        PXR_NS::TfToken fieldDataType;
+        // Counts the changes to the field, so a render can tell when to read its grid again.
+        std::uint64_t version = 0;
+    };
+
+    // One field:<name> binding of a volume.
+    struct VolumeField {
+        PXR_NS::TfToken name;
+        PXR_NS::SdfPath fieldId;
+        PXR_NS::TfToken fieldPrimType;
+
+        bool operator==(const VolumeField& other) const
+        {
+            return name == other.name && fieldId == other.fieldId && fieldPrimType == other.fieldPrimType;
+        }
+    };
+
+    // A volume prim. One with no fields is still drawn, as the box its extent bounds.
+    struct Volume {
+        PXR_NS::SdfPath path;
+        int primId = -1;
+        // By name, as Hydra lists the bindings.
+        std::vector<VolumeField> fields;
+        // In the prim's own space; empty when the prim has none.
+        PXR_NS::GfRange3d extent;
+        // Empty when no material is bound.
+        PXR_NS::SdfPath materialId;
+        PXR_NS::SdfPath assetPath;
+        std::uint32_t cryptoObject = 0;
+        std::uint32_t cryptoMaterial = 0;
+        std::uint32_t cryptoAsset = 0;
+        PXR_NS::TfTokenVector categories;
+        // Counts the changes to the volume's fields, extent, material and categories.
+        std::uint64_t version = 0;
+        // Counts the changes to its placements.
+        std::uint64_t placementVersion = 0;
+    };
+
+    struct VolumeInstance {
+        VolumeId volume = 0;
+        int instanceIndex = 0;
+        PXR_NS::GfMatrix4d transform = PXR_NS::GfMatrix4d(1.);
+        PXR_NS::TfTokenVector categories;
+    };
+
     struct Stats {
         std::size_t geometryCount = 0;
         std::size_t instanceCount = 0;
         std::size_t triangleCount = 0;
         std::size_t pointCount = 0; // of points geometries alone
+        std::size_t volumeCount = 0;
+        // Placements of the volumes, as instanceCount for the geometries.
+        std::size_t volumeInstanceCount = 0;
         std::size_t topologyBuilds = 0;
         std::size_t pointUpdates = 0;
         std::size_t colorUpdates = 0;
@@ -210,6 +271,10 @@ public:
         std::uint64_t version = 0;
         std::map<GeometryId, Geometry> geometries;
         std::vector<Instance> instances;
+        // Every volume, and a placement for each of the included ones, as for geometries.
+        std::map<VolumeId, Volume> volumes;
+        std::vector<VolumeInstance> volumeInstances;
+        std::map<PXR_NS::SdfPath, Field> fields;
         std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityMaterialDesc>> materials;
         std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityLightDesc>> lights;
         std::shared_ptr<UtilityTexturePool> textures;
@@ -291,6 +356,30 @@ public:
     // empty as for Hydra. An excluded geometry stays in snapshots, so showing it again builds nothing.
     void setRenderTags(const PXR_NS::TfTokenVector& tags);
 
+    VolumeId addVolume(const PXR_NS::SdfPath& path,
+                       int primId,
+                       const PXR_NS::SdfPath& assetPath);
+    void removeVolume(VolumeId id);
+    void setVolumePrimId(VolumeId id,
+                         int primId);
+    void setVolumeFields(VolumeId id,
+                         const std::vector<VolumeField>& fields);
+    void setVolumeExtent(VolumeId id,
+                         const PXR_NS::GfRange3d& extent);
+    // As setInstances().
+    void setVolumeInstances(VolumeId id,
+                            const std::vector<PXR_NS::GfMatrix4d>& transforms,
+                            const std::vector<PXR_NS::TfTokenVector>& categories = std::vector<PXR_NS::TfTokenVector>());
+    void setVolumeMaterialId(VolumeId id,
+                             const PXR_NS::SdfPath& materialId);
+    void setVolumeCategories(VolumeId id,
+                             const PXR_NS::TfTokenVector& categories);
+    void setVolumeRenderTag(VolumeId id,
+                            const PXR_NS::TfToken& tag);
+    // Replaces the field at field.path, counting a change only when it differs.
+    void setField(const Field& field);
+    void removeField(const PXR_NS::SdfPath& path);
+
     // Counts a mesh or material sync, for stats.
     void countPrimSync();
 
@@ -305,7 +394,8 @@ public:
     /**
      * @brief What the scene draws other than as authored, one line per problem: the unsupported
      * materials bound to visible geometry, textured geometry without texture coordinates, textures
-     * that could not be read, and IES profiles that could not be parsed.
+     * that could not be read, IES profiles that could not be parsed, and visible volumes' fields that
+     * are not OpenVDB.
      **/
     std::vector<std::string> warnings() const;
     // The names of the included geometries at each Cryptomatte level: their paths, materials and assets.
@@ -384,12 +474,23 @@ private:
         bool topologyVaries = false;
     };
 
+    struct VolumeRecord {
+        Volume volume;
+        std::vector<PXR_NS::GfMatrix4d> transforms;
+        std::vector<PXR_NS::TfTokenVector> instanceCategories;
+        PXR_NS::TfToken renderTag;
+    };
+
     bool isIncluded(const Record& record) const;
+    bool isIncluded(const PXR_NS::TfToken& renderTag) const;
 
     mutable std::mutex _mutex;
     std::string _dicingWarning;
     GeometryId _nextId = 1;
     std::map<GeometryId, Record> _records;
+    VolumeId _nextVolumeId = 1;
+    std::map<VolumeId, VolumeRecord> _volumes;
+    std::map<PXR_NS::SdfPath, Field> _fields;
     PXR_NS::TfTokenVector _renderTags;
     std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityMaterialDesc>> _materials;
     std::map<PXR_NS::SdfPath, std::shared_ptr<const UtilityLightDesc>> _lights;

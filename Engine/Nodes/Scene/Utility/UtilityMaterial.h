@@ -39,6 +39,7 @@
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/sceneIndex.h>
 
 #include "Global/Macros.h"
 
@@ -156,6 +157,10 @@ struct UtilityMaterialDesc {
     UtilityProjection projection;
     // Why the material is unsupported: the shader ids not understood.
     std::string unsupportedReason;
+    // The volume terminal and the nodes upstream of it, with no terminals when the material has no
+    // volume. It comes from the glslfx render context before the universal one, as Storm picks, while
+    // the surface fields above come from the universal context alone.
+    PXR_NS::HdMaterialNetwork2 volumeNetwork;
 
     // What geometry without a material shades as: displayColor and displayOpacity through the
     // UsdPreviewSurface defaults.
@@ -171,6 +176,14 @@ struct UtilityMaterialDesc {
  * UsdPreviewSurface subset or USDProject3D's surface makes it unsupported.
  **/
 UtilityMaterialDesc utilityMaterialFromNetwork(const PXR_NS::HdMaterialNetwork2& network);
+
+/**
+ * @brief The volume network of the material prim at path in the scene index: its volume terminal from
+ * the first of the glslfx and universal render contexts that has one, with the nodes upstream of it.
+ * Empty when neither has a volume terminal.
+ **/
+PXR_NS::HdMaterialNetwork2 utilityVolumeNetwork(const PXR_NS::HdSceneIndexBaseRefPtr& sceneIndex,
+                                                const PXR_NS::SdfPath& path);
 
 // Whether a shader node is natronProject3D.glslfx, which has no shader id of its own: Sdr names a
 // source-asset node by a hash of its asset path.
@@ -197,6 +210,7 @@ private:
     std::string _stPrimvar = "st";
     // The network the scene holds the record of; a sync that pulls the same one leaves the scene alone.
     PXR_NS::VtValue _resource;
+    PXR_NS::HdMaterialNetwork2 _volumeNetwork;
     bool _synced = false;
 };
 

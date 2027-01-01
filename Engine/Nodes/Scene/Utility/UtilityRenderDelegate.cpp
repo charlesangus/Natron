@@ -62,6 +62,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
+#include "Engine/Nodes/Scene/Utility/UtilityVolume.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 
@@ -83,6 +84,23 @@ std::vector<UtilityRenderDelegate*> gLiveList;
 
 // How often a frame waiting for the GPU executor to compile its kernels looks at its cancel flag.
 const std::chrono::milliseconds kGpuExecutorPoll(20);
+
+// Hydra has no public tokens for the field prim types; these match UsdVolImaging's.
+const TfToken&
+openVdbAssetType()
+{
+    static const TfToken type("openvdbAsset");
+
+    return type;
+}
+
+const TfToken&
+field3dAssetType()
+{
+    static const TfToken type("field3dAsset");
+
+    return type;
+}
 
 #ifdef NATRON_HAVE_GPU
 // How long a GPU context going away waits for the executors still being made on its runtime.
@@ -899,7 +917,7 @@ UtilityRenderDelegate::GetRenderParam() const
 const TfTokenVector&
 UtilityRenderDelegate::GetSupportedRprimTypes() const
 {
-    static const TfTokenVector types = { HdPrimTypeTokens->mesh, HdPrimTypeTokens->points };
+    static const TfTokenVector types = { HdPrimTypeTokens->mesh, HdPrimTypeTokens->points, HdPrimTypeTokens->volume };
 
     return types;
 }
@@ -921,7 +939,7 @@ UtilityRenderDelegate::GetSupportedSprimTypes() const
 const TfTokenVector&
 UtilityRenderDelegate::GetSupportedBprimTypes() const
 {
-    static const TfTokenVector types = { HdPrimTypeTokens->renderBuffer };
+    static const TfTokenVector types = { HdPrimTypeTokens->renderBuffer, openVdbAssetType(), field3dAssetType() };
 
     return types;
 }
@@ -961,6 +979,9 @@ UtilityRenderDelegate::CreateRprim(const TfToken& typeId,
     }
     if (typeId == HdPrimTypeTokens->points) {
         return new UtilityPoints(rprimId);
+    }
+    if (typeId == HdPrimTypeTokens->volume) {
+        return new UtilityVolume(rprimId);
     }
     TF_CODING_ERROR("Unknown Rprim type %s", typeId.GetText());
 
@@ -1025,6 +1046,9 @@ UtilityRenderDelegate::CreateBprim(const TfToken& typeId,
 
         return buffer;
     }
+    if ((typeId == openVdbAssetType()) || (typeId == field3dAssetType())) {
+        return new UtilityField(typeId, bprimId);
+    }
     TF_CODING_ERROR("Unknown Bprim type %s", typeId.GetText());
 
     return nullptr;
@@ -1039,7 +1063,7 @@ UtilityRenderDelegate::CreateFallbackBprim(const TfToken& typeId)
 void
 UtilityRenderDelegate::DestroyBprim(HdBprim* bprim)
 {
-    // Every Bprim this delegate makes is a render buffer, the deep AOV's being the one the frames do not track.
+    // The deep AOV's buffer and the volume fields are the Bprims the frames do not track.
     UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(bprim);
 
     if (buffer) {

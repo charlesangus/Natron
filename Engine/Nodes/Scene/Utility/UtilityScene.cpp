@@ -49,6 +49,14 @@ const std::uint64_t kShutterVersionBit = std::uint64_t(1) << 63;
 // Points sampled between looks at the stop flag.
 const std::size_t kEvaluateChunk = std::size_t(1) << 16;
 
+const TfToken&
+openVdbAssetType()
+{
+    static const TfToken type("openvdbAsset");
+
+    return type;
+}
+
 std::uint64_t
 mixVersion(std::uint64_t seed,
            std::uint64_t value)
@@ -514,7 +522,173 @@ UtilityScene::setRenderTags(const TfTokenVector& tags)
 bool
 UtilityScene::isIncluded(const Record& record) const
 {
-    return _renderTags.empty() || std::find(_renderTags.begin(), _renderTags.end(), record.renderTag) != _renderTags.end();
+    return isIncluded(record.renderTag);
+}
+
+bool
+UtilityScene::isIncluded(const TfToken& renderTag) const
+{
+    return _renderTags.empty() || std::find(_renderTags.begin(), _renderTags.end(), renderTag) != _renderTags.end();
+}
+
+UtilityScene::VolumeId
+UtilityScene::addVolume(const SdfPath& path,
+                        int primId,
+                        const SdfPath& assetPath)
+{
+    const std::uint32_t cryptoObject = path.IsEmpty() ? 0u : utilityCryptomatteHash(path.GetString());
+    const std::uint32_t cryptoAsset = assetPath.IsEmpty() ? 0u : utilityCryptomatteHash(assetPath.GetString());
+    std::lock_guard<std::mutex> l(_mutex);
+    const VolumeId id = _nextVolumeId++;
+    Volume& volume = _volumes[id].volume;
+
+    volume.path = path;
+    volume.primId = primId;
+    volume.assetPath = assetPath;
+    volume.cryptoObject = cryptoObject;
+    volume.cryptoAsset = cryptoAsset;
+    ++_version;
+
+    return id;
+}
+
+void
+UtilityScene::removeVolume(VolumeId id)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    if (_volumes.erase(id)) {
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumePrimId(VolumeId id,
+                              int primId)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.volume.primId != primId) {
+        it->second.volume.primId = primId;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumeFields(VolumeId id,
+                              const std::vector<VolumeField>& fields)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.volume.fields != fields) {
+        it->second.volume.fields = fields;
+        ++it->second.volume.version;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumeExtent(VolumeId id,
+                              const GfRange3d& extent)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.volume.extent != extent) {
+        it->second.volume.extent = extent;
+        ++it->second.volume.version;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumeInstances(VolumeId id,
+                                 const std::vector<GfMatrix4d>& transforms,
+                                 const std::vector<TfTokenVector>& categories)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && (it->second.transforms != transforms || it->second.instanceCategories != categories)) {
+        it->second.transforms = transforms;
+        it->second.instanceCategories = categories;
+        ++it->second.volume.placementVersion;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumeMaterialId(VolumeId id,
+                                  const SdfPath& materialId)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.volume.materialId != materialId) {
+        it->second.volume.materialId = materialId;
+        it->second.volume.cryptoMaterial = materialId.IsEmpty() ? 0u : utilityCryptomatteHash(materialId.GetString());
+        ++it->second.volume.version;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumeCategories(VolumeId id,
+                                  const TfTokenVector& categories)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.volume.categories != categories) {
+        it->second.volume.categories = categories;
+        ++it->second.volume.version;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setVolumeRenderTag(VolumeId id,
+                                 const TfToken& tag)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.renderTag != tag) {
+        it->second.renderTag = tag;
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setField(const Field& field)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _fields.find(field.path);
+
+    if (it != _fields.end() && it->second.primType == field.primType && it->second.filePath == field.filePath
+        && it->second.fieldName == field.fieldName && it->second.fieldIndex == field.fieldIndex
+        && it->second.fieldDataType == field.fieldDataType) {
+        return;
+    }
+
+    const std::uint64_t version = it == _fields.end() ? 0 : it->second.version + 1;
+    Field& stored = _fields[field.path];
+
+    stored = field;
+    stored.version = version;
+    ++_version;
+}
+
+void
+UtilityScene::removeField(const SdfPath& path)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+
+    if (_fields.erase(path)) {
+        ++_version;
+    }
 }
 
 void
@@ -538,6 +712,12 @@ UtilityScene::stats() const
     Stats stats;
 
     stats.geometryCount = _records.size();
+    stats.volumeCount = _volumes.size();
+    for (const auto& entry : _volumes) {
+        if (isIncluded(entry.second.renderTag)) {
+            stats.volumeInstanceCount += entry.second.transforms.size();
+        }
+    }
     for (const auto& entry : _records) {
         if (isIncluded(entry.second)) {
             stats.instanceCount += entry.second.transforms.size();
@@ -604,6 +784,24 @@ UtilityScene::snapshot() const
             snapshot.instances.push_back(instance);
         }
     }
+    snapshot.fields = _fields;
+    for (const auto& entry : _volumes) {
+        snapshot.volumes.emplace_hint(snapshot.volumes.end(), entry.first, entry.second.volume);
+        if (!isIncluded(entry.second.renderTag)) {
+            continue;
+        }
+        for (std::size_t i = 0; i < entry.second.transforms.size(); ++i) {
+            VolumeInstance instance;
+
+            instance.volume = entry.first;
+            instance.instanceIndex = static_cast<int>(i);
+            instance.transform = entry.second.transforms[i];
+            if (i < entry.second.instanceCategories.size()) {
+                instance.categories = entry.second.instanceCategories[i];
+            }
+            snapshot.volumeInstances.push_back(instance);
+        }
+    }
 
     return snapshot;
 }
@@ -653,9 +851,21 @@ UtilityScene::warnings() const
     std::set<std::string> unsupported;
     std::set<std::string> withoutSt;
     std::vector<std::string> iesProblems;
+    std::vector<std::string> notOpenVdb;
 
     {
         std::lock_guard<std::mutex> l(_mutex);
+
+        for (const auto& entry : _volumes) {
+            if (entry.second.transforms.empty() || !isIncluded(entry.second.renderTag)) {
+                continue;
+            }
+            for (const VolumeField& field : entry.second.volume.fields) {
+                if (field.fieldPrimType != openVdbAssetType()) {
+                    notOpenVdb.push_back(entry.second.volume.path.GetString() + " (" + field.name.GetString() + ")");
+                }
+            }
+        }
 
         for (const auto& light : _lights) {
             if (light.second && !light.second->iesProblem.empty()) {
@@ -696,6 +906,9 @@ UtilityScene::warnings() const
         lines.push_back(failure);
     }
     lines.insert(lines.end(), iesProblems.begin(), iesProblems.end());
+    if (!notOpenVdb.empty()) {
+        lines.push_back("Natron Utility reads only OpenVDB volume fields, not: " + TfStringJoin(notOpenVdb, ", ") + ".");
+    }
 
     return lines;
 }

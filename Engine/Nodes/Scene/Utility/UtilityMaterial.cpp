@@ -26,6 +26,7 @@
 #include "UtilityMaterial.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 
 #include <pxr/base/gf/matrix4f.h>
@@ -35,6 +36,11 @@
 #include <pxr/base/tf/pathUtils.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/imaging/hd/changeTracker.h>
+#include <pxr/imaging/hd/materialConnectionSchema.h>
+#include <pxr/imaging/hd/materialNetworkSchema.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
+#include <pxr/imaging/hd/materialNodeSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/tokens.h>
@@ -600,7 +606,133 @@ sameResource(const VtValue& a,
 
     return a.IsEmpty() && b.IsEmpty();
 }
+
+// Picks the node identifier as the scene delegate does for a single render context.
+TfToken
+nodeIdentifier(const HdMaterialNodeSchema& node,
+               const TfToken& renderContext)
+{
+    TfToken id;
+
+    if (const HdTokenDataSourceHandle ds = node.GetNodeIdentifier()) {
+        id = ds->GetTypedValue(0.f);
+    }
+    if (!renderContext.IsEmpty() || id.IsEmpty()) {
+        if (const HdContainerDataSourceHandle ids = node.GetRenderContextNodeIdentifiers()) {
+            if (const HdTokenDataSourceHandle ds = HdTokenDataSource::Cast(ids->Get(renderContext))) {
+                const TfToken contextId = ds->GetTypedValue(0.f);
+
+                if (!contextId.IsEmpty()) {
+                    id = contextId;
+                }
+            }
+        }
+    }
+
+    return id;
+}
+
+void
+addUpstreamNodes(const SdfPath& path,
+                 const HdMaterialNodeContainerSchema& nodes,
+                 const TfToken& renderContext,
+                 HdMaterialNetwork2* network)
+{
+    if (network->nodes.count(path)) {
+        return;
+    }
+    const HdMaterialNodeSchema schema = nodes.Get(path.GetToken());
+
+    if (!schema.IsDefined()) {
+        return;
+    }
+    HdMaterialNode2& node = network->nodes[path];
+
+    node.nodeTypeId = nodeIdentifier(schema, renderContext);
+    if (const HdMaterialNodeParameterContainerSchema parameters = schema.GetParameters()) {
+        for (const TfToken& name : parameters.GetNames()) {
+            const HdMaterialNodeParameterSchema parameter = parameters.Get(name);
+
+            if (!parameter) {
+                continue;
+            }
+            if (const HdSampledDataSourceHandle value = parameter.GetValue()) {
+                node.parameters[name] = value->GetValue(0.f);
+            }
+            if (const HdTokenDataSourceHandle colorSpace = parameter.GetColorSpace()) {
+                const TfToken space = colorSpace->GetTypedValue(0.f);
+
+                if (!space.IsEmpty()) {
+                    node.parameters[TfToken(SdfPath::JoinIdentifier(HdMaterialNodeParameterSchemaTokens->colorSpace, name))] = VtValue(space);
+                }
+            }
+        }
+    }
+
+    std::map<TfToken, std::vector<HdMaterialConnection2>> inputs;
+
+    if (const HdMaterialConnectionVectorContainerSchema connections = schema.GetInputConnections()) {
+        for (const TfToken& name : connections.GetNames()) {
+            const HdMaterialConnectionVectorSchema vector = connections.Get(name);
+
+            if (!vector) {
+                continue;
+            }
+            for (size_t i = 0; i < vector.GetNumElements(); ++i) {
+                const HdMaterialConnectionSchema connection = vector.GetElement(i);
+                const HdTokenDataSourceHandle upstream = connection.GetUpstreamNodePath();
+                const HdTokenDataSourceHandle output = connection.GetUpstreamNodeOutputName();
+
+                if (!upstream || !output) {
+                    continue;
+                }
+                const SdfPath upstreamPath(upstream->GetTypedValue(0.f).GetString());
+
+                inputs[name].push_back(HdMaterialConnection2 { upstreamPath, output->GetTypedValue(0.f) });
+                addUpstreamNodes(upstreamPath, nodes, renderContext, network);
+            }
+        }
+    }
+    node.inputConnections = std::move(inputs);
+}
 } // anon namespace
+
+HdMaterialNetwork2
+utilityVolumeNetwork(const HdSceneIndexBaseRefPtr& sceneIndex,
+                     const SdfPath& path)
+{
+    HdMaterialNetwork2 network;
+
+    if (!sceneIndex) {
+        return network;
+    }
+    const HdMaterialSchema material = HdMaterialSchema::GetFromParent(sceneIndex->GetPrim(path).dataSource);
+
+    if (!material.IsDefined()) {
+        return network;
+    }
+    for (const TfToken& renderContext : { TfToken("glslfx"), HdMaterialSchemaTokens->universalRenderContext }) {
+        const HdMaterialNetworkSchema schema = material.GetMaterialNetwork(renderContext);
+
+        if (!schema.IsDefined()) {
+            continue;
+        }
+        const HdMaterialConnectionSchema terminal = schema.GetTerminals().Get(HdMaterialTerminalTokens->volume);
+        const HdTokenDataSourceHandle upstream = terminal.IsDefined() ? terminal.GetUpstreamNodePath() : HdTokenDataSourceHandle();
+        const HdTokenDataSourceHandle output = terminal.IsDefined() ? terminal.GetUpstreamNodeOutputName() : HdTokenDataSourceHandle();
+        const TfToken upstreamPath = upstream ? upstream->GetTypedValue(0.f) : TfToken();
+
+        if (upstreamPath.IsEmpty()) {
+            continue;
+        }
+        network.terminals[HdMaterialTerminalTokens->volume] = HdMaterialConnection2 { SdfPath(upstreamPath.GetString()), output ? output->GetTypedValue(0.f) : TfToken() };
+        addUpstreamNodes(SdfPath(upstreamPath.GetString()), schema.GetNodes(), renderContext, &network);
+
+        return network;
+    }
+
+    return network;
+}
 
 const UtilityMaterialDesc&
 UtilityMaterialDesc::fallback()
@@ -691,17 +823,19 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
     const utilityProfile::Scope syncTimed(utilityProfile::Stage::MaterialSync);
     if (*dirtyBits & (HdMaterial::DirtyResource | HdMaterial::DirtyParams)) {
         VtValue resource;
+        HdMaterialNetwork2 volumeNetwork;
         {
             const utilityProfile::Scope pullTimed(utilityProfile::Stage::MaterialResource);
 
             resource = sceneDelegate->GetMaterialResource(GetId());
+            volumeNetwork = utilityVolumeNetwork(sceneDelegate->GetRenderIndex().GetTerminalSceneIndex(), GetId());
         }
         utilityProfile::count(utilityProfile::Counter::MaterialSync);
         static_cast<UtilityRenderParam*>(renderParam)->scene()->countPrimSync();
         // A replaced sublayer dirties every material it authors even when the new layer gives them
         // the old values.
         // Handing the scene the same record again would bump its version and rebuild what the frames keep.
-        if (_synced && sameResource(resource, _resource)) {
+        if (_synced && sameResource(resource, _resource) && (volumeNetwork == _volumeNetwork)) {
             utilityProfile::count(utilityProfile::Counter::MaterialSyncUnchanged);
             *dirtyBits = HdMaterial::Clean;
 
@@ -715,6 +849,7 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
             desc->kind = UtilityMaterialDesc::eKindUnsupported;
             desc->unsupportedReason = "no surface shader";
         }
+        desc->volumeNetwork = volumeNetwork;
         const std::string stPrimvar = desc->stPrimvar();
 
         // Meshes pull the coordinate primvar their material names; they are not dirtied when only
@@ -725,6 +860,7 @@ UtilityMaterial::Sync(HdSceneDelegate* sceneDelegate,
         _stPrimvar = stPrimvar;
         static_cast<UtilityRenderParam*>(renderParam)->scene()->setMaterial(GetId(), desc);
         _resource = resource;
+        _volumeNetwork = std::move(volumeNetwork);
         _synced = true;
     }
     *dirtyBits = HdMaterial::Clean;

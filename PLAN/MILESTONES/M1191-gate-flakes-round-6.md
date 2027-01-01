@@ -30,7 +30,7 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - verify: `## Sightings` lists every test with its runs and counts, and each taken flake has a task.
   - size: M
 
-- [ ] M1191.P1.T2 — Keep ParticleGpuBirthTest and PyroCollisionTest inside the debug-leg timeout
+- [x] M1191.P1.T2 — Keep ParticleGpuBirthTest and PyroCollisionTest inside the debug-leg timeout
   - files: `Tests/SuiteProperties.cmake`, `Tests/Native/PyroCollision_Test.cpp`, the ParticleGpuBirth test sources, `.github/workflows/ci.yml` only if the debug leg sets its own timeout
   - approach: find why both reached 300 s on the debug leg when M1168.P1.T1 gave PyroCollisionTest a ~900 s long-suite timeout (property not applied on that leg, or the debug leg overrides it). Fix the property path first; if a suite is simply too slow under debug, cut its work (fewer frames or a smaller grid with the same assertions) rather than loosening a tolerance.
   - verify: debug PR CI runs both suites under their intended timeout, first try; the release gate is unchanged.
@@ -61,18 +61,6 @@ Follow-up of M1168 - Gate Flakes Round 5.
   - approach: the cached plane differs from the reference in 2560 samples. Rule out stale mip reuse across concurrent Mip0/Mip1 requests. If 500 repeats show nothing, record it as unreproduced here and change no code.
   - verify: 500 repeats with no FAILED, or the unreproduced note.
   - size: M
-- [ ] M1191.P1.T8 — Fix USDRenderMoonRayTest.RerunIsIdentical pixel 466
-  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`, the MoonRay render path it compares
-  - approach: two runs of one scene differ at pixel 466 (0.0493 vs 0.0691), then 557. Find the nondeterminism (seed, thread order, resume between passes) and remove it; never loosen the comparison. Start from what M1168 - Gate Flakes Round 5 ruled out.
-  - verify: 50 release repeats with no FAILED; a remote gate shows no retry.
-  - size: M
-
-- [ ] M1191.P1.T9 — Make the USDRenderMoonRayTest abort cases hold under load
-  - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (the abort cases and `kShutdownBound`), the MoonRay abort path only if the stall in 'render after abort' is a real bug
-  - approach: first find why the render after an abort stalls 150 s, since that is a hang, not a slow runner: a process not reaped, or an engine still held. Fix that in code. Then cut `AbortOfALargeFrameReturnsPromptly`'s frames to the smallest size that still exercises a long render, and set the shutdown bounds from the measured cost under parallel load. This is a process-exit time rather than a correctness tolerance, so a wider bound is acceptable when the cause is plain process teardown.
-  - verify: `--repeat-test '^USDRenderMoonRayTest$:50' --repeat-parallel 6` (debug) with no FAILED iteration.
-  - size: M
-
 - [x] M1191.P1.T10 — Dock the Scene Graph panel in scene_armed_pick.py before reading its rows
   - files: `Tests/gui/scene_armed_pick.py`
   - approach: dock the panel first with a pane split and `app.moveTab("sceneGraph", ...)`, as `Tests/gui/m600_nodes_selection.py:388-401` does, then wait for its rows.
@@ -89,3 +77,6 @@ Follow-up of M1168 - Gate Flakes Round 5.
 - 2026-12-31 — T6: no code bug found. The prepare/stop orderings, the wake-ups and `pumpUntil` all check out. The #911 log shows the whole suite at about 2x its retry time, with a neighbour's single prepare at 9.4 s against the 10 s bound, so the failure is most likely a slow prepare under debug/llvmpipe load. An alternative, unproven: a queued input change runs `cancelPaintPrepare()` (`TexturePaintBase.cpp` `onInputChanged`) and nothing re-requests it. The bound stays; the two assertions now print prepareActive, generation and waitedMs (code 93c1600843), so the next failure tells the two apart. Follow up then.
 - 2026-12-31 — T7 root cause: the wrong mip-1 values were level 0 halved. An entry built by the earlier mip-1 request survived `clearEverything()` because `Cache::clear` skips held entries, and the pool thread's `FrameFuture` still held a copy of the root planes after `finish()` (`RenderScheduler.cpp` `runOneTask`; the test helper copied them with `getRootPlanes()`). New `FrameFuture::takeRootPlanes()` moves them out, and `Tests/RenderBothWays.cpp` uses it (code 525ec5600d). The `RenderScheduler.cpp` edit is a new additive method, away from M492 - Image-Driven Warp Providers' ranges (natron-executor-5). The ~40 other `getRootPlanes()` callers keep copy semantics.
 - 2026-12-31 — T10 (code 626156614c): the script docks the Scene Graph to the right of the viewer pane before waiting for its rows. It is verified by the gate's `--gui Tests/gui/scene_armed_pick.py` step.
+- 2026-12-31 — T2 closed with no code change. After M1181 - Debug Test Time Budget merged (32e13af2fb), `Tests/SuiteProperties.cmake` gives PyroCollisionTest 900 s and splits ParticleGpuBirth into parts. On debug gate 1 (run 53074485685), `ParticleGpuBirthPart2` took 171.6 s and `PyroCollisionTest` 59.7 s, both first try.
+- 2026-12-31 — Gate 1 (debug, run 53074485685, T3-T7): `OverlayPointMapTest` passed 200 of 200 repeats. `Rows/EdgePolicyMatrixTest` (157.8 s, no HANG), `LiveSessionPersonalViewerTest`, all `USDTexturePaint*` suites and `CacheStressTest` passed first try. Shard 1 was cut off while `NativeDenoiseProfiledReferenceTest` ran (the job step limit). The ThumbnailRendererFixture failure is M1197 - Thumbnail Cancel Under Load's.
+- 2026-12-31 — T8 and T9 (the MoonRay flakes) moved to the follow-up row M1211 - MoonRay Test Flakes, because they wait on M810 - MoonRay Startup Stall Bound and M972 - Denoised MoonRay Grain And Cycles Dark Arc, and this milestone ships without them.

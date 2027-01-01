@@ -2360,6 +2360,13 @@ public:
                                  const std::function<GeoComponentSelection(const QPoint&)>& components);
 
     /**
+     * @brief Takes the job an object-mode hover pick would post to the render thread, for tests
+     * of a view that is never shown: the job picks with the prim override, and posts its result
+     * back to the view whenever the test runs it. A null function restores the render thread.
+     **/
+    void setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner);
+
+    /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
@@ -3270,6 +3277,21 @@ private:
 
     // Schedules the next hover pick in delayMs, none for a negative delay.
     void scheduleHover(int delayMs);
+
+    /**
+     * @brief Posts the hover pick at @p pos to the render thread, which hands its result to
+     * onHoverPicked(). False when it picks on this thread instead, or, with @p busy set, when the
+     * render thread can't take it now.
+     **/
+    bool postHoverPick(const QPoint& pos, bool* busy);
+
+    // The hover pick sent with ticket came back from the render thread, having run for costMs.
+    void onHoverPicked(const QString& path, bool busy, unsigned long long ticket, int costMs);
+
+    void showHover(const SceneHoverShape& shape, const std::string& prim, const QString& text);
+
+    // Whether a hover pick in flight defers a pick asked for now, which then comes back busy.
+    bool hoverPickDefers(bool* busy) const;
 
     // Writes the change of the op handle drag under way to its node, as one undo step.
     bool commitOpHandleDrag(const SceneTransform::Change& drag);

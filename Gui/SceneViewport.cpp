@@ -17527,6 +17527,15 @@ struct SceneViewport::Implementation {
     QTimer* hoverTimer = nullptr;
     QElapsedTimer hoverClock;
     QString hoverText;
+    // A hover pick posted to the render thread, or handed to the test runner, has not come back,
+    // and the view it was posted for: one that moved since drops the result.
+    bool hoverPickRunning = false;
+    PressView hoverPickView;
+    // Hover picks the main thread waited on the render thread for.
+    unsigned long long hoverPickWaits = 0;
+    // Waits on the render thread, which a hover pick compares before and after to tell it waited.
+    unsigned long long renderThreadCalls = 0;
+    std::function<void(std::function<void()>)> hoverPickRunner;
 
     // The thread requests for payload loads are serviced on. It waits under this mutex's condition
     // for the stage to have requests; a request only needs to wake it.
@@ -18149,7 +18158,7 @@ struct SceneViewport::Implementation {
 
     bool renderThreadBusyBesideFrames() const
     {
-        return rendererSwitchRunning || followSceneRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning;
+        return rendererSwitchRunning || followSceneRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning || hoverPickRunning;
     }
 
     bool engineReleasePending() const
@@ -18238,6 +18247,7 @@ struct SceneViewport::Implementation {
         bool done = false;
 
         const WindowPresentPace::MainThreadBlocked blocked;
+        ++renderThreadCalls;
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -22216,7 +22226,7 @@ SceneViewport::publishFrameHolds()
     if (_imp->drawJobsQueued > 0) {
         holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
     }
-    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
+    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning || _imp->hoverPickRunning) {
         holds.push_back(QString::fromUtf8("renderThreadBusy"));
     }
     if (_imp->presentPacer.pending()) {
@@ -22294,6 +22304,7 @@ SceneViewport::publishState()
     setProperty("natronSceneEngineDeferrals", QVariant::fromValue<qulonglong>(_imp->renderer.getEngineDeferrals()));
     setProperty("natronSceneEnginesRetired", _imp->renderer.hasRetiredEngines());
     setProperty("natronSceneRenderThread", _imp->usesRenderThread);
+    setProperty("natronSceneHoverPickWaits", QVariant::fromValue<qulonglong>(_imp->hoverPickWaits));
     if (_imp->retiredRetry && _imp->renderer.hasRetiredEngines() && !_imp->retiredRetry->isActive()) {
         _imp->retiredRetry->start();
     }
@@ -22805,6 +22816,22 @@ SceneViewport::pickMustWait()
     return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
 }
 
+bool
+SceneViewport::hoverPickDefers(bool* busy) const
+{
+    // A pick would queue behind the hover pick on the render thread and wait for it; busy, it is
+    // tried again once the hover pick has come back, and before the test overrides so that tests
+    // see the same order.
+    if (!_imp->hoverPickRunning) {
+        return false;
+    }
+    if (busy) {
+        *busy = true;
+    }
+
+    return true;
+}
+
 namespace {
 // The viewer's display binding authors its preview materials under this root; they are no part of the scene.
 bool
@@ -22820,6 +22847,9 @@ QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
 {
+    if (hoverPickDefers(busy)) {
+        return QString();
+    }
     if (_imp->pickPrimOverride) {
         return _imp->pickPrimOverride(pos);
     }
@@ -22861,6 +22891,9 @@ SceneViewport::pickPrimsIn(const QRect& rect,
 {
     std::vector<std::string> paths;
 
+    if (hoverPickDefers(busy)) {
+        return QStringList();
+    }
     if (_imp->glInitialized && _imp->renderer.hasScene() && context()) {
         if (pickMustWait()) {
             if (busy) {
@@ -23503,6 +23536,9 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
 {
     GeoComponentSelection selection;
     selection.type = _imp->geoPickMode;
+    if (hoverPickDefers(busy)) {
+        return selection;
+    }
     if (componentsPickable() && _imp->pickComponentsOverride) {
         return _imp->pickComponentsOverride(pos);
     }
@@ -23560,6 +23596,9 @@ SceneViewport::pickComponentsIn(const QRect& rect,
 {
     GeoComponentSelection selection;
     selection.type = _imp->geoPickMode;
+    if (hoverPickDefers(busy)) {
+        return selection;
+    }
     if (!componentsPickable() || !_imp->glInitialized || !_imp->renderer.hasScene() || !context()) {
         return selection;
     }
@@ -29335,7 +29374,8 @@ void
 SceneViewport::pickHover()
 {
     const long long now = _imp->hoverClock.elapsed();
-    if (!_imp->hoverThrottle.isOwed()) {
+    // The pick in flight schedules the next once it comes back.
+    if (!_imp->hoverThrottle.isOwed() || _imp->hoverThrottle.isInFlight()) {
         return;
     }
     if (!_imp->hoverThrottle.due(now)) {
@@ -29349,13 +29389,15 @@ SceneViewport::pickHover()
 
         return;
     }
-    // Clicks waiting go first, and a wheel move is still being written.
-    if (!_imp->deferredSelections.empty() || _imp->cameraLock.active || !isVisible()) {
+    // Clicks waiting go first, and a wheel move is still being written. A test's runner picks
+    // for a view that is never shown.
+    if (!_imp->deferredSelections.empty() || _imp->cameraLock.active || (!isVisible() && !_imp->hoverPickRunner)) {
         scheduleHover(_imp->hoverThrottle.retryDelay(now));
 
         return;
     }
     const QPoint pos(_imp->hoverThrottle.x(), _imp->hoverThrottle.y());
+    const unsigned long long callsBefore = _imp->renderThreadCalls;
     bool busy = false;
     SceneHoverShape shape;
     std::string prim;
@@ -29372,7 +29414,9 @@ SceneViewport::pickHover()
                 shape = sceneHoverShape(*convert->detail(), picked);
                 text = QString::fromStdString(componentSelectionPattern(*convert->detail(), picked));
             }
-        } else {
+        } else if (postHoverPick(pos, &busy)) {
+            return;
+        } else if (!busy) {
             const QString path = pickPrimAt(pos, &busy);
             if (!busy) {
                 prim = path.toStdString();
@@ -29380,19 +29424,117 @@ SceneViewport::pickHover()
             }
         }
     }
+    if (_imp->renderThreadCalls != callsBefore) {
+        ++_imp->hoverPickWaits;
+        setProperty("natronSceneHoverPickWaits", QVariant::fromValue<qulonglong>(_imp->hoverPickWaits));
+    }
     if (busy) {
         scheduleHover(_imp->hoverThrottle.retryDelay(now));
 
         return;
     }
     _imp->hoverThrottle.picked(now, int(_imp->hoverClock.elapsed() - now));
+    showHover(shape, prim, text);
+} // SceneViewport::pickHover
+
+void
+SceneViewport::showHover(const SceneHoverShape& shape,
+                         const std::string& prim,
+                         const QString& text)
+{
     _imp->renderer.setHoverHighlight(shape, prim);
     if (text != _imp->hoverText) {
         _imp->hoverText = text;
         setProperty("natronSceneHover", text);
     }
     update();
-} // SceneViewport::pickHover
+}
+
+bool
+SceneViewport::postHoverPick(const QPoint& pos,
+                             bool* busy)
+{
+    // The render thread's pick of a snapshot of the view, or for a test, its override.
+    std::function<std::string(bool*)> pick;
+    Implementation* imp = _imp.get();
+    if (_imp->hoverPickRunner) {
+        const std::function<QString(const QPoint&)> override = _imp->pickPrimOverride;
+        pick = [override, pos](bool*) {
+            return override ? override(pos).toStdString() : std::string();
+        };
+    } else if (_imp->usesRenderThread && _imp->glInitialized && _imp->renderer.hasScene() && context()) {
+        if (pickMustWait()) {
+            *busy = true;
+
+            return false;
+        }
+        const qreal dpr = devicePixelRatio();
+        const std::shared_ptr<ScenePickRequest> request = std::make_shared<ScenePickRequest>();
+        if (!_imp->renderer.preparePick(int(pos.x() * dpr), int(pos.y() * dpr), int(width() * dpr), int(height() * dpr), request.get())) {
+            *busy = true;
+
+            return false;
+        }
+        pick = [imp, request](bool* jobBusy) {
+            return imp->renderer.pickPrepared(*request, jobBusy);
+        };
+    } else {
+        // The engine is the widget's, picked on this thread with no render thread to wait for.
+        return false;
+    }
+    const unsigned long long ticket = _imp->hoverThrottle.sent(_imp->hoverClock.elapsed());
+    _imp->hoverPickRunning = true;
+    _imp->hoverPickView = _imp->currentView(this);
+    std::function<void()> job = [this, imp, pick, ticket]() {
+        std::string path;
+        bool jobBusy = false;
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        runLogged("picking under the pointer", [&pick, &path, &jobBusy]() { path = pick(&jobBusy); });
+        const int costMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        // Dropped by Qt if the widget is gone by then.
+        imp->postToView([this, path, jobBusy, ticket, costMs]() { onHoverPicked(QString::fromStdString(path), jobBusy, ticket, costMs); });
+    };
+    if (_imp->hoverPickRunner) {
+        const std::function<void(std::function<void()>)> runner = _imp->hoverPickRunner;
+        runner(std::move(job));
+    } else {
+        _imp->postToRenderThread(std::move(job));
+    }
+    publishState();
+
+    return true;
+} // SceneViewport::postHoverPick
+
+void
+SceneViewport::onHoverPicked(const QString& path,
+                             bool busy,
+                             unsigned long long ticket,
+                             int costMs)
+{
+    _imp->hoverPickRunning = false;
+    const long long now = _imp->hoverClock.elapsed();
+    const bool current = _imp->hoverThrottle.arrived(ticket, now, costMs) && (_imp->currentView(this) == _imp->hoverPickView);
+    const bool pressed = (_imp->button != Qt::NoButton) || (_imp->handle != SceneGizmo::kNoHandle) || _imp->handleEndOwed;
+    if (busy) {
+        // Owed again at the position under the pointer, if it is still over the view.
+        if (_imp->hoverThrottle.invalidate(now) >= 0) {
+            scheduleHover(_imp->hoverThrottle.retryDelay(now));
+        }
+    } else if (current && !pressed) {
+        const bool shown = !isUnderPreviewRoot(path.toStdString()) && !GeoDisplay::isTemplatePath(path.toStdString());
+        showHover(SceneHoverShape(), shown ? path.toStdString() : std::string(), shown ? path : QString());
+    } else {
+        scheduleHover(_imp->hoverThrottle.untilDue(now));
+    }
+    // Clicks deferred behind the pick go next, picking what is under them now.
+    onFrameHoldCleared();
+} // SceneViewport::onHoverPicked
+
+void
+SceneViewport::setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner)
+{
+    _imp->hoverPickRunner = runner;
+}
 
 void
 SceneViewport::leaveEvent(QEvent* e)

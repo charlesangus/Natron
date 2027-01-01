@@ -190,24 +190,61 @@ SceneHoverThrottle::moved(int x,
                           int y,
                           long long now)
 {
+    if ((x != _x) || (y != _y)) {
+        ++_generation;
+    }
     _inside = true;
     _x = x;
     _y = y;
     if (_suspended) {
         return -1;
     }
+    // What is shown was picked here, whatever is in flight for elsewhere.
     if (!_owed && _pickedValid && (x == _pickedX) && (y == _pickedY)) {
         return -1;
     }
     _owed = true;
 
-    return delay(now);
+    return _inFlight ? -1 : delay(now);
 }
 
 bool
 SceneHoverThrottle::due(long long now) const
 {
-    return _owed && !_suspended && (delay(now) == 0);
+    return _owed && !_suspended && !_inFlight && (delay(now) == 0);
+}
+
+unsigned long long
+SceneHoverThrottle::sent(long long now)
+{
+    _inFlight = true;
+    _owed = false;
+    _sentX = _x;
+    _sentY = _y;
+    _sentAt = now;
+
+    return _generation;
+}
+
+bool
+SceneHoverThrottle::arrived(unsigned long long ticket,
+                            long long now,
+                            int costMs)
+{
+    _inFlight = false;
+    _costMs = std::max(0, costMs);
+    // The interval runs from when the pick started running, not from when it was queued.
+    _lastPick = std::max(_sentAt, now - _costMs);
+    _pickedOnce = true;
+    if (ticket != _generation) {
+        return false;
+    }
+    _owed = false;
+    _pickedValid = true;
+    _pickedX = _sentX;
+    _pickedY = _sentY;
+
+    return true;
 }
 
 void
@@ -224,6 +261,16 @@ SceneHoverThrottle::picked(long long now,
 }
 
 int
+SceneHoverThrottle::untilDue(long long now) const
+{
+    if (!_owed || _suspended || _inFlight) {
+        return -1;
+    }
+
+    return delay(now);
+}
+
+int
 SceneHoverThrottle::retryDelay(long long now) const
 {
     return std::max(interval(), delay(now));
@@ -232,6 +279,7 @@ SceneHoverThrottle::retryDelay(long long now) const
 void
 SceneHoverThrottle::suspend()
 {
+    ++_generation;
     _suspended = true;
     _owed = false;
     _pickedValid = false;
@@ -251,6 +299,7 @@ SceneHoverThrottle::resume(int x,
 void
 SceneHoverThrottle::left()
 {
+    ++_generation;
     _inside = false;
     _owed = false;
     _pickedValid = false;
@@ -259,13 +308,14 @@ SceneHoverThrottle::left()
 int
 SceneHoverThrottle::invalidate(long long now)
 {
+    ++_generation;
     _pickedValid = false;
     if (!_inside || _suspended) {
         return -1;
     }
     _owed = true;
 
-    return delay(now);
+    return _inFlight ? -1 : delay(now);
 }
 
 NATRON_NAMESPACE_EXIT

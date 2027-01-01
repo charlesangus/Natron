@@ -59,7 +59,7 @@ Acceptance sketch:
   - verify: The no-tile test renders (1,0,1) and logs the warning.
   - size: M
 
-- [ ] M925.P2.T3 — Storm MaterialX UDIM files by per-tile expansion
+- [x] M925.P2.T3 — Storm MaterialX UDIM files by per-tile expansion
   - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.{h,cpp}` (the Storm material filter), `Tests/Scene/USDRenderStorm_Test.cpp`, `Tests/Scene/LiveTexture_Test.cpp`, golden `StormUdimFileOpenPbr.exr`
   - approach: In the Storm filter, rewrite a MaterialX `image`/`tiledimage` node whose file has `<UDIM>` into one `image` node per tile found by the M925.P1.T1 lister, each reading its tile with UVs offset into 0-1, selected by the tile under the UV (plain MaterialX nodes Storm compiles). Gaps stay black with the existing warning. Warn when the tile count would exceed Storm's sampler limit.
   - verify: `StormUdimFileOpenPbr` and a builder `image`/`tiledimage` case show every tile with the Cycles layout; unit test covers the rewrite.

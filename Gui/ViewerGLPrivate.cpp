@@ -213,6 +213,8 @@ ViewerGL::Implementation::Implementation(ViewerGL* this_,
     infoViewer[1] = 0;
     refinementSamples[0] = refinementSamples[1] = -1;
     refinementTarget[0] = refinementTarget[1] = -1;
+    refinementPaused[0] = refinementPaused[1] = false;
+    refinementMemory[0] = refinementMemory[1] = -1;
 
     assert( qApp && qApp->thread() == QThread::currentThread() );
     //menu->setFont( QFont(appFont,appFontSize) );

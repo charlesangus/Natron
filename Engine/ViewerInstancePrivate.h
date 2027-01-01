@@ -45,11 +45,12 @@
 #include <string>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QMutex>
-#include <QWaitCondition>
 #include <QReadWriteLock>
 #include <QThread>
-#include <QCoreApplication>
+#include <QTimer>
+#include <QWaitCondition>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/EngineFwd.h"
@@ -287,6 +288,10 @@ public:
 
     // Removes the counter of each texture whose input no longer has the counted node upstream. Main thread only.
     void clearStaleRefinementOverlays();
+
+    // Writes over each texture where the render of the refining USDRender upstream of it is, while one is in
+    // flight, and the memory its delegate reports, kept between the requests of a refinement. Main thread only.
+    void pollLiveRenderStatus();
 
     /**
      * @brief Once playback has stopped, asks for the current frame again when playback showed a partial pass, so
@@ -624,6 +629,12 @@ public:
     // Main thread only: whether each texture shows a sample counter, and the node it counts.
     bool refinementCounterShown[2] = { false, false };
     NodeWPtr refinementCounterSource[2];
+    // Main thread only: the status and memory pollLiveRenderStatus() last wrote over each texture, and the node
+    // they are of.
+    std::string liveRenderStatus[2];
+    std::int64_t liveRenderMemory[2] = { -1, -1 };
+    NodeWPtr liveRenderSource[2];
+    QTimer* liveRenderStatusTimer = nullptr;
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
     mutable QMutex isViewerPausedMutex;

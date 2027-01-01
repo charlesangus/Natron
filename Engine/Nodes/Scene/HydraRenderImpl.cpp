@@ -662,6 +662,72 @@ annotationOf(const VtDictionary& stats)
     return std::string();
 }
 
+// The memory renderer's delegate says it renders in, from its own stats alone, -1 where it reports none.
+std::int64_t
+rendererMemoryOf(const std::string& renderer,
+                 const VtDictionary& stats)
+{
+    if (CyclesAovs::isCycles(renderer)) {
+        return countOf(stats, "totalMemory");
+    }
+    if (RenderDelegates::isStorm(renderer)) {
+        const VtDictionary::const_iterator used = stats.find(HdPerfTokens->gpuMemoryUsed.GetString());
+        if ((used != stats.end()) && used->second.IsHolding<size_t>()) {
+            return (std::int64_t)used->second.UncheckedGet<size_t>();
+        }
+    }
+
+    return -1;
+}
+
+struct LiveEntry {
+    HydraRender::LiveStatus status;
+    // The renders of the owner under way, which a render and a deep render of one node may overlap.
+    int renders = 0;
+};
+
+std::mutex gLiveStatusMutex;
+// Under gLiveStatusMutex: by owner, while one of its renders runs.
+std::map<const void*, LiveEntry> gLiveStatus;
+
+// Holds owner's live status for as long as it lives, the render's.
+class LiveStatusScope {
+public:
+    explicit LiveStatusScope(const void* owner)
+        : _owner(owner)
+    {
+        const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+        LiveEntry& entry = gLiveStatus[_owner];
+        if (entry.renders++ == 0) {
+            entry.status = HydraRender::LiveStatus();
+        }
+    }
+
+    ~LiveStatusScope()
+    {
+        const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+        const std::map<const void*, LiveEntry>::iterator found = gLiveStatus.find(_owner);
+        if ((found != gLiveStatus.end()) && (--found->second.renders <= 0)) {
+            gLiveStatus.erase(found);
+        }
+    }
+
+    void publish(const HydraRender::LiveStatus& status)
+    {
+        const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+        const std::map<const void*, LiveEntry>::iterator found = gLiveStatus.find(_owner);
+        if (found != gLiveStatus.end()) {
+            found->second.status = status;
+        }
+    }
+
+    LiveStatusScope(const LiveStatusScope&) = delete;
+    LiveStatusScope& operator=(const LiveStatusScope&) = delete;
+
+private:
+    const void* const _owner;
+};
+
 // The stats that move only as a render gets on: clocks and memory are left out, as they can keep
 // moving while a stuck render shows nothing new.
 VtDictionary
@@ -3857,6 +3923,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     if (_gl && !ensureContext(error)) {
         return nullptr;
     }
+    LiveStatusScope live(request.owner);
     const int width = request.width;
     const int height = request.height;
     const CameraUtilFraming framing = HydraRender::framing(request);
@@ -4177,6 +4244,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             if (!renderFailure.empty() || (cancel && cancel->requested())) {
                 break;
             }
+            {
+                HydraRender::LiveStatus status;
+                status.memoryBytes = rendererMemoryOf(renderer, engine->GetRenderStats());
+                live.publish(status);
+            }
             if (!subSamples.empty() && !accumulate(entry, s == 0, (float)(1. / (double)subSampleCount), &accumulateFailure)) {
                 break;
             }
@@ -4403,6 +4475,14 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (moonRay) {
                     imageCount = moonRayImageCountOf(stats);
+                }
+                {
+                    HydraRender::LiveStatus status;
+                    status.status = entry.trace.status;
+                    status.memoryBytes = rendererMemoryOf(renderer, stats);
+                    status.samples = samples;
+                    status.targetSamples = targetSamples;
+                    live.publish(status);
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested()) && colourSized()) {
                     // Read again: the stats above predate the convergence.
@@ -5929,6 +6009,26 @@ namespace {
         return thread.engineCount();
     }
 } // anon namespace
+
+std::optional<LiveStatus>
+liveStatus(const void* owner)
+{
+    const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+    const std::map<const void*, LiveEntry>::const_iterator found = gLiveStatus.find(owner);
+    if (found == gLiveStatus.end()) {
+        return std::nullopt;
+    }
+
+    return found->second.status;
+}
+
+bool
+anyLiveStatus()
+{
+    const std::lock_guard<std::mutex> lock(gLiveStatusMutex);
+
+    return !gLiveStatus.empty();
+}
 
 bool
 render(const Request& request,
@@ -7804,6 +7904,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             status.samples = -1;
             status.headlightAsked = false;
             status.headlight = false;
+            status.delegateStatus.clear();
+            status.memoryBytes = -1;
             if ((renderer == failedRenderer) && (sceneEdits != failedEdits)) {
                 if (pending) {
                     const Clock::time_point due = std::min(lastPending + kRestartQuiet, firstPending + kRestartMaxWait);
@@ -8319,6 +8421,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         lastConverged = converged;
         status.samples = samples;
         status.maxSamples = cap;
+        status.delegateStatus = annotationOf(stats);
+        status.memoryBytes = rendererMemoryOf(engineRenderer, stats);
         // Done at the cap; or, for a delegate counting no samples, or one whose adaptive sampling
         // stopped short of the cap, once it converged and held still. A delegate's word alone is
         // not enough: Cycles marks its buffers converged when a reset cuts a render short.
@@ -8727,6 +8831,22 @@ ProgressiveRender::getStatus() const
     status.maxSamples = (_imp->maxSamples > 0) ? _imp->maxSamples : _imp->defaultMaxSamples;
 
     return status;
+}
+
+std::optional<LiveStatus>
+ProgressiveRender::liveStatus() const
+{
+    const Status status = getStatus();
+    if (!status.active) {
+        return std::nullopt;
+    }
+    LiveStatus live;
+    live.status = status.delegateStatus;
+    live.memoryBytes = status.memoryBytes;
+    live.samples = status.samples;
+    live.targetSamples = status.maxSamples;
+
+    return live;
 }
 
 std::shared_ptr<const ProgressiveRender::Frame>

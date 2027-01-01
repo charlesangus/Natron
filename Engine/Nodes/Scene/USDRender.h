@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -290,6 +291,21 @@ public:
         bool partial = false;
     };
     RefinementProgress refinementProgress() const;
+
+    // Where the node's render in flight is, as its delegate last reported (HydraRender::liveStatus()).
+    struct LiveRenderStatus {
+        // The delegate's progress annotation, empty if it gives none.
+        std::string status;
+        // The memory the delegate says it renders in, -1 where it reports none.
+        std::int64_t memoryBytes = -1;
+        // The samples of the frame so far and the target, -1 before it has shown one.
+        int samples = -1;
+        int targetSamples = -1;
+    };
+    // None while the node renders nothing. Any thread.
+    std::optional<LiveRenderStatus> liveRenderStatus() const;
+    // Whether any node has a render in flight, as liveRenderStatus() would give for it. Any thread.
+    static bool anyLiveRenderStatus();
 
     // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
     bool refinementPaused() const;

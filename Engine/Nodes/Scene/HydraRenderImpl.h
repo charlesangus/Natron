@@ -483,6 +483,28 @@ bool render(const Request& request,
             Result* result,
             std::string* error) WARN_UNUSED_RETURN;
 
+// Where a render in flight is, as its delegate last reported at a poll.
+struct LiveStatus {
+    // The delegate's progress annotation, such as "Connected" or "Render Prep 42%"; empty if it gives none.
+    std::string status;
+    // The memory the delegate says it renders in, -1 where it reports none: Cycles' totalMemory and
+    // Storm's resource allocation are counted, and MoonRay reports no such figure.
+    std::int64_t memoryBytes = -1;
+    // The samples of the frame shown so far and the target, -1 before the delegate has shown a frame,
+    // for a request that counts none, or for a delegate that reports none.
+    int samples = -1;
+    int targetSamples = -1;
+};
+
+/**
+ * @brief What owner's render in flight last reported, from any thread; none once every render of
+ * owner's has returned, and before the first has begun.
+ **/
+std::optional<LiveStatus> liveStatus(const void* owner) WARN_UNUSED_RETURN;
+
+// Whether any owner has a render in flight, as liveStatus() would give for it.
+bool anyLiveStatus() WARN_UNUSED_RETURN;
+
 enum PlaneEnum {
     ePlaneColor = 0,
     ePlaneDepth,
@@ -940,6 +962,10 @@ public:
         std::string error;
         // What the delegate could not take of the stage as of the last pass, empty if nothing.
         std::string warning;
+        // The delegate's progress annotation and the memory it renders in as of the last pass, as
+        // LiveStatus's.
+        std::string delegateStatus;
+        std::int64_t memoryBytes = -1;
     };
 
     // The lock that guards the stage's edits, as a pair of functions, so that its owner may hand
@@ -1054,6 +1080,10 @@ public:
     void resume();
 
     Status getStatus() const;
+
+    // Where the render is as its delegate last reported, as HydraRender::liveStatus() gives for a
+    // request: none while no delegate other than Storm renders.
+    std::optional<LiveStatus> liveStatus() const;
 
     // The last frame published, null before the first.
     std::shared_ptr<const Frame> getFrame() const;

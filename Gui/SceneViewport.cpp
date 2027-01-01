@@ -178,6 +178,7 @@
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
+#include "Engine/RefinementReadout.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoPaintInteract.h"
 #include "Engine/Settings.h"
@@ -12387,6 +12388,10 @@ SceneViewportRenderer::getRefineStatus() const
     result.headlightAsked = status.headlightAsked;
     result.headlight = status.headlight;
     result.warning = result.active ? QString::fromStdString(status.warning) : QString();
+    if (result.active) {
+        result.delegateStatus = QString::fromStdString(status.delegateStatus);
+        result.memoryBytes = status.memoryBytes;
+    }
 
     return result;
 }
@@ -16195,6 +16200,9 @@ struct SceneViewport::Implementation {
         plateGeneration->fetch_add(1);
     }
     QTimer* paintRefreshTimer = nullptr;
+    // Repaints while a delegate renders, for a readout that changes between the frames it publishes.
+    QTimer* refineReadoutTimer = nullptr;
+    QString refineReadoutShown;
     // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
     NodeWPtr prepareNode;
     int prepareTool = -1;
@@ -18212,6 +18220,25 @@ SceneViewport::Implementation::ClosedView::~ClosedView()
     imp.reset();
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// The samples of the frame shown against the cap, or before one is, where the delegate's render is.
+QString
+refineReadoutOf(const SceneViewportRenderer::RefineStatus& refine)
+{
+    if (!refine.active) {
+        return QString();
+    }
+    const QString readout = refinementReadout(refine.drawnSamples, refine.maxSamples, refine.stopped, refine.delegateStatus, refine.memoryBytes);
+    if (!readout.isEmpty()) {
+        return readout;
+    }
+
+    return refinementReadout(0, refine.maxSamples, refine.stopped, QString(), refine.memoryBytes).replace(0, 1, QString::fromUtf8("-"));
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 SceneViewport::SceneViewport(QWidget* parent)
     : QWidget(parent)
     , _imp(new Implementation)
@@ -18351,6 +18378,14 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->paintRefreshTimer->setSingleShot(true);
     _imp->paintRefreshTimer->setInterval(100);
     QObject::connect(_imp->paintRefreshTimer, &QTimer::timeout, this, [this]() { refreshPaintOverlays(); });
+    _imp->refineReadoutTimer = new QTimer(this);
+    _imp->refineReadoutTimer->setInterval(250);
+    QObject::connect(_imp->refineReadoutTimer, &QTimer::timeout, this, [this]() {
+        if (isVisible() && (refineReadoutOf(_imp->renderer.getRefineStatus()) != _imp->refineReadoutShown)) {
+            update();
+        }
+    });
+    _imp->refineReadoutTimer->start();
     _imp->prepareCameraTimer = new QTimer(this);
     _imp->prepareCameraTimer->setSingleShot(true);
     _imp->prepareCameraTimer->setInterval(150);
@@ -26273,17 +26308,13 @@ SceneViewport::paintOverlay(QPainter& painter)
                           .arg(mode)
                           .arg(view)
                           .arg(_imp->renderer.getTimeCode(), 0, 'g', 6);
+        const QString refineReadout = refineReadoutOf(refine);
+        _imp->refineReadoutShown = refineReadout;
+        if (property("natronSceneRefineReadout").toString() != refineReadout) {
+            setProperty("natronSceneRefineReadout", refineReadout);
+        }
         if (refine.active) {
-            // The samples of the frame shown, against the cap.
-            const QString drawn = (refine.drawnSamples >= 0) ? QString::number(refine.drawnSamples) : QString::fromUtf8("-");
-            if (refine.maxSamples > 0) {
-                hud += tr(" | %1 / %2 samples").arg(drawn).arg(refine.maxSamples);
-            } else {
-                hud += tr(" | %1 samples").arg(drawn);
-            }
-            if (refine.stopped) {
-                hud += tr(" (paused)");
-            }
+            hud += tr(" | %1").arg(refineReadout);
             if (refine.headlightAsked && !refine.headlight) {
                 hud += tr(" | no headlight: scene lights");
             }

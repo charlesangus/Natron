@@ -3839,6 +3839,28 @@ USDRender::refinementProgress() const
     return _refinementProgress;
 }
 
+std::optional<USDRender::LiveRenderStatus>
+USDRender::liveRenderStatus() const
+{
+    const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(this);
+    if (!live) {
+        return std::nullopt;
+    }
+    LiveRenderStatus status;
+    status.status = live->status;
+    status.memoryBytes = live->memoryBytes;
+    status.samples = live->samples;
+    status.targetSamples = live->targetSamples;
+
+    return status;
+}
+
+bool
+USDRender::anyLiveRenderStatus()
+{
+    return HydraRender::anyLiveStatus();
+}
+
 int
 USDRender::engineLosses(std::uint64_t refineKey,
                         bool lost)

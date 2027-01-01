@@ -69,6 +69,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/OverlayDrawProbe.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RefinementReadout.h"
 #include "Engine/RotoLatencyProbe.h"
 #include "Engine/Settings.h"
 #include "Engine/Texture.h"
@@ -3931,8 +3932,26 @@ ViewerGL::setRefinementOverlay(int textureIndex,
     const bool shown = samples >= 0 && targetSamples > 0;
     _imp->refinementSamples[textureIndex] = shown ? samples : -1;
     _imp->refinementTarget[textureIndex] = shown ? targetSamples : -1;
-    const QString text = !shown ? QString() : (paused ? tr("%1 / %2 samples (paused)") : tr("%1 / %2 samples")).arg(samples).arg(targetSamples);
-    _imp->refinementOverlay[textureIndex] = text;
+    _imp->refinementPaused[textureIndex] = shown && paused;
+    refreshRefinementOverlay(textureIndex);
+}
+
+void
+ViewerGL::setRefinementStatus(int textureIndex,
+                              const std::string& status,
+                              std::int64_t memoryBytes)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    _imp->refinementStatus[textureIndex] = QString::fromStdString(status);
+    _imp->refinementMemory[textureIndex] = memoryBytes;
+    refreshRefinementOverlay(textureIndex);
+}
+
+void
+ViewerGL::refreshRefinementOverlay(int textureIndex)
+{
+    _imp->refinementOverlay[textureIndex] = refinementReadout(_imp->refinementSamples[textureIndex], _imp->refinementTarget[textureIndex], _imp->refinementPaused[textureIndex], _imp->refinementStatus[textureIndex], _imp->refinementMemory[textureIndex]);
     setProperty("natronRefinementOverlay", _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0]);
 }
 

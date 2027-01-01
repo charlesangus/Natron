@@ -73,6 +73,7 @@
 
 #include "BaseTest.h"
 #include "CancelLatencyTestUtils.h"
+#include "CyclesTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -95,6 +96,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
@@ -1379,6 +1381,93 @@ TEST_F(USDRenderMoonRayTest, AnInteractiveRenderLowOnMemoryWarnsAndGoesOn)
         }
     }
     EXPECT_TRUE(sawWarning);
+    HydraRender::release(&owner);
+}
+
+// While a session has sent no frame, its render reports where the session is, which a viewer
+// shows in place of the sample count; MoonRay reports no memory of its own, and the status goes
+// once the render returns.
+TEST_F(USDRenderMoonRayTest, ARenderInFlightReportsTheSessionStatus)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const std::chrono::seconds kGiveUp(30);
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.interactive = true;
+    request.refine = true;
+
+    EXPECT_FALSE(HydraRender::liveStatus(&owner).has_value());
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    std::optional<HydraRender::LiveStatus> seen;
+    request.aborted = [&]() {
+        const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(&owner);
+        if (live && !live->status.empty()) {
+            seen = live;
+        }
+
+        return seen.has_value() || (Clock::now() - start > kGiveUp);
+    };
+    HydraRender::setMoonRaySessionSilentForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render of a silent session until its status is read");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::setMoonRaySessionSilentForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(seen.has_value()) << "no status was read while the render ran: " << error;
+    EXPECT_EQ("Connected", seen->status);
+    EXPECT_NE("Shading", seen->status);
+    EXPECT_EQ(-1, seen->samples);
+    EXPECT_EQ(-1, seen->memoryBytes);
+    EXPECT_FALSE(HydraRender::liveStatus(&owner).has_value());
+    HydraRender::release(&owner);
+}
+
+// Cycles' own count of the memory it renders in reaches the live status while it renders.
+TEST_F(USDRenderMoonRayTest, ACyclesRenderInFlightReportsItsMemory)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::chrono::seconds kGiveUp(60);
+    // Enough samples that the frame is still rendering when the status is read.
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(1 << 16));
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.renderer = kRenderDelegateCyclesId;
+    request.interactive = true;
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    std::int64_t memory = -1;
+    request.aborted = [&]() {
+        const std::optional<HydraRender::LiveStatus> live = HydraRender::liveStatus(&owner);
+        if (live) {
+            memory = std::max(memory, live->memoryBytes);
+        }
+
+        return (memory > 0) || (Clock::now() - start > kGiveUp);
+    };
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("Cycles render until its memory is read");
+    (void)HydraRender::render(request, &result, &error);
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+
+    EXPECT_GT(memory, 0) << "no memory was read while Cycles rendered: " << error;
+    EXPECT_FALSE(HydraRender::liveStatus(&owner).has_value());
     HydraRender::release(&owner);
 }
 

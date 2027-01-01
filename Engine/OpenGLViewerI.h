@@ -29,8 +29,10 @@
 #include "Global/EdgeMode.h"
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <limits>
 #include <list>
+#include <string>
 #include <vector>
 
 #include "Engine/OverlaySupport.h"
@@ -144,6 +146,20 @@ public:
         (void)samples;
         (void)targetSamples;
         (void)paused;
+    }
+
+    /**
+     * @brief Where the render feeding textureIndex is, as its delegate reports it: status is written in place of
+     * the sample counts until they are set, and memoryBytes, when not negative, after either. An empty status
+     * and a negative memoryBytes write nothing. Text only, as setRefinementOverlay()'s.
+     **/
+    virtual void setRefinementStatus(int textureIndex,
+                                     const std::string& status,
+                                     std::int64_t memoryBytes)
+    {
+        (void)textureIndex;
+        (void)status;
+        (void)memoryBytes;
     }
 
     /**

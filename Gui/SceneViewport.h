@@ -30,6 +30,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -281,6 +282,10 @@ public:
         bool headlight = false;
         // What the delegate could not take of the scene as of its last pass, empty if nothing.
         QString warning;
+        // Where the delegate's render is, in its own words, and the memory it reports using, -1 if
+        // it reports none.
+        QString delegateStatus;
+        std::int64_t memoryBytes = -1;
     };
 
     /**

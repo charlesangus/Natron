@@ -362,6 +362,13 @@ ViewerInstance::BuildEffect(NodePtr n)
     return new ViewerInstance(n);
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// How often a viewer reads where the render of a refining USDRender upstream is.
+const int kLiveRenderStatusPollMs = 250;
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 ViewerInstance::ViewerInstance(NodePtr node)
     : OutputEffectInstance(node)
     , _imp( new ViewerInstancePrivate(this) )
@@ -378,6 +385,10 @@ ViewerInstance::ViewerInstance(NodePtr node)
         QMetaObject::invokeMethod(this, [this]() { Q_EMIT staleProgressed(); }, Qt::QueuedConnection);
     };
     _imp->gpuPlacementPlanner = std::make_shared<GpuPlacementPlanner>(this);
+    _imp->liveRenderStatusTimer = new QTimer(_imp.get());
+    _imp->liveRenderStatusTimer->setInterval(kLiveRenderStatusPollMs);
+    QObject::connect(_imp->liveRenderStatusTimer, &QTimer::timeout, _imp.get(), [imp = _imp.get()]() { imp->pollLiveRenderStatus(); });
+    _imp->liveRenderStatusTimer->start();
 
     QObject::connect( this, SIGNAL(disconnectTextureRequest(int,bool)), this, SLOT(executeDisconnectTextureRequestOnMainThread(int,bool)) );
     QObject::connect( _imp.get(), SIGNAL(mustRedrawViewer()), this, SLOT(redrawViewer()) );
@@ -7936,6 +7947,60 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
     refinementCounterShown[index] = bool(source);
     refinementCounterSource[index] = source ? source->getNode() : NodePtr();
     viewer->setRefinementOverlay(index, samples, targetSamples, paused);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::pollLiveRenderStatus()
+{
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
+    const bool anyLive = USDRender::anyLiveRenderStatus();
+    if (!anyLive && liveRenderStatus[0].empty() && liveRenderStatus[1].empty() && (liveRenderMemory[0] < 0) && (liveRenderMemory[1] < 0)) {
+        return;
+    }
+    bool changed = false;
+    for (int i = 0; i < 2; ++i) {
+        std::string status;
+        std::int64_t memory = -1;
+        NodePtr sourceNode;
+        if (anyLive) {
+            const EffectInstancePtr source = findUpstream(currentRefinementInput(i), [](const EffectInstancePtr& effect) {
+                const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+
+                return render && render->mayRefine();
+            });
+            const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+            const std::optional<USDRender::LiveRenderStatus> live = render ? render->liveRenderStatus() : std::nullopt;
+            if (live) {
+                status = live->status;
+                memory = live->memoryBytes;
+                sourceNode = source->getNode();
+            }
+        }
+        const NodePtr lastSource = liveRenderSource[i].lock();
+        if (!sourceNode) {
+            sourceNode = lastSource;
+        }
+        // A refinement renders one request per pass, and the gaps between them must not blink the memory off.
+        if ((memory < 0) && sourceNode && (sourceNode == lastSource) && refinementCounterShown[i] && (refinementCounterSource[i].lock() == sourceNode)) {
+            memory = liveRenderMemory[i];
+        }
+        if (status.empty() && (memory < 0)) {
+            sourceNode.reset();
+        }
+        liveRenderSource[i] = sourceNode;
+        if ((status != liveRenderStatus[i]) || (memory != liveRenderMemory[i])) {
+            liveRenderStatus[i] = status;
+            liveRenderMemory[i] = memory;
+            viewer->setRefinementStatus(i, status, memory);
+            changed = true;
+        }
+    }
+    if (changed) {
+        viewer->redraw();
+    }
 }
 
 void

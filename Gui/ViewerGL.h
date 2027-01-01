@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -203,6 +204,7 @@ public:
     virtual void setDisplayedEdgeMode(int textureIndex, EdgeMode mode) OVERRIDE FINAL;
     virtual void setRefinementOverlay(int textureIndex, int samples, int targetSamples, bool paused) OVERRIDE FINAL;
     virtual void setRefinementPaused(int textureIndex, bool paused) OVERRIDE FINAL;
+    virtual void setRefinementStatus(int textureIndex, const std::string& status, std::int64_t memoryBytes) OVERRIDE FINAL;
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,
@@ -903,6 +905,9 @@ private:
 
 private:
     void onZoomStepped(double oldZoomFactor, double zoomFactor);
+
+    // Writes the refinement overlay of textureIndex again from its counts, status and memory.
+    void refreshRefinementOverlay(int textureIndex);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp; // PIMPL: hide implementation details

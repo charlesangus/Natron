@@ -129,6 +129,10 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - The shadow-grid spacing is approximate under non-uniform scale.
   - New 1 KB fixture: `Tests/fixtures/scene-fog-box.usda`.
 
+- 2027-01-01 — Gate 2 (release, run 53102124762): 1919 of 1920 ctest cases passed; three render-level tests in the volume suite failed. Fixed in d289edcb57:
+  - A fog box with no bound material got the default volume material's density 0 (it has no density field), so it drew nothing. It now keeps density 1, per the unbound-volume decision.
+  - The dome-ambient render test's spot was too dim to lift the smoke measurably (3.4e-4 against the 0.01 check); its intensity is raised to 2000, with the check unchanged.
+
 ## Phase 760.1: Volume prims and NanoVDB fields
 
 - [x] M760.P1.T1 — A volume rprim in the Utility render delegate

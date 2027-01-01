@@ -220,6 +220,30 @@ public:
         }
     };
 
+    // A fog box's haze, from the FogBoxPrimvars.h primvars; present is false for any other volume.
+    struct VolumeFog {
+        bool present = false;
+        float density = 1.f;
+        float noiseAmplitude = 0.f;
+        float noiseFrequency = 1.f;
+        int noiseOctaves = 1;
+        PXR_NS::GfVec3f noiseOffset = PXR_NS::GfVec3f(0.f);
+        // In world units; 0 is the placed box's diagonal over USDFogBox::kAutoStepDivisions.
+        float stepSize = 0.f;
+
+        bool operator==(const VolumeFog& other) const
+        {
+            return present == other.present && density == other.density && noiseAmplitude == other.noiseAmplitude
+                && noiseFrequency == other.noiseFrequency && noiseOctaves == other.noiseOctaves
+                && noiseOffset == other.noiseOffset && stepSize == other.stepSize;
+        }
+
+        bool operator!=(const VolumeFog& other) const
+        {
+            return !(*this == other);
+        }
+    };
+
     // A volume prim. One with no fields is still drawn, as the box its extent bounds.
     struct Volume {
         PXR_NS::SdfPath path;
@@ -235,7 +259,8 @@ public:
         std::uint32_t cryptoMaterial = 0;
         std::uint32_t cryptoAsset = 0;
         PXR_NS::TfTokenVector categories;
-        // Counts the changes to the volume's fields, extent, material and categories.
+        VolumeFog fog;
+        // Counts the changes to the volume's fields, extent, material, categories and fog.
         std::uint64_t version = 0;
         // Counts the changes to its placements.
         std::uint64_t placementVersion = 0;
@@ -368,6 +393,8 @@ public:
                          const std::vector<VolumeField>& fields);
     void setVolumeExtent(VolumeId id,
                          const PXR_NS::GfRange3d& extent);
+    void setVolumeFog(VolumeId id,
+                      const VolumeFog& fog);
     // As setInstances().
     void setVolumeInstances(VolumeId id,
                             const std::vector<PXR_NS::GfMatrix4d>& transforms,

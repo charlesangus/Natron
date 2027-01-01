@@ -38,6 +38,7 @@
 #include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
 
+#include "Engine/Nodes/Scene/FogBoxPrimvars.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityPrimvars.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -45,6 +46,50 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
+
+namespace {
+template <typename T>
+T
+fogValue(const VtValue& value,
+         T fallback)
+{
+    return value.IsHolding<T>() ? value.UncheckedGet<T>() : fallback;
+}
+
+// A volume carrying the fog density primvar is a fog box; its other fog primvars fall back to
+// the node's defaults when absent.
+UtilityScene::VolumeFog
+readFog(HdSceneDelegate* sceneDelegate,
+        const SdfPath& id)
+{
+    UtilityScene::VolumeFog fog;
+    const UtilityScene::VolumeFog defaults;
+
+    for (const HdPrimvarDescriptor& pv : sceneDelegate->GetPrimvarDescriptors(id, HdInterpolationConstant)) {
+        const std::string& name = pv.name.GetString();
+
+        if (name == kFogBoxPrimvarDensity) {
+            fog.present = true;
+            fog.density = std::max(0.f, fogValue(sceneDelegate->Get(id, pv.name), defaults.density));
+        } else if (name == kFogBoxPrimvarNoiseAmplitude) {
+            fog.noiseAmplitude = std::max(0.f, fogValue(sceneDelegate->Get(id, pv.name), defaults.noiseAmplitude));
+        } else if (name == kFogBoxPrimvarNoiseFrequency) {
+            fog.noiseFrequency = fogValue(sceneDelegate->Get(id, pv.name), defaults.noiseFrequency);
+        } else if (name == kFogBoxPrimvarNoiseOctaves) {
+            fog.noiseOctaves = std::min(kFogBoxMaxNoiseOctaves, std::max(kFogBoxMinNoiseOctaves, fogValue(sceneDelegate->Get(id, pv.name), defaults.noiseOctaves)));
+        } else if (name == kFogBoxPrimvarNoiseOffset) {
+            fog.noiseOffset = fogValue(sceneDelegate->Get(id, pv.name), defaults.noiseOffset);
+        } else if (name == kFogBoxPrimvarStepSize) {
+            fog.stepSize = std::max(0.f, fogValue(sceneDelegate->Get(id, pv.name), defaults.stepSize));
+        }
+    }
+    if (!fog.present) {
+        return defaults;
+    }
+
+    return fog;
+}
+} // anonymous namespace
 
 UtilityVolume::UtilityVolume(const SdfPath& id)
     : HdVolume(id)
@@ -145,6 +190,9 @@ UtilityVolume::Sync(HdSceneDelegate* sceneDelegate,
             return a.name < b.name;
         });
         scene->setVolumeFields(_volume, fields);
+    }
+    if (HdChangeTracker::IsAnyPrimvarDirty(bits, id)) {
+        scene->setVolumeFog(_volume, readFog(sceneDelegate, id));
     }
     if (HdChangeTracker::IsExtentDirty(bits, id)) {
         scene->setVolumeExtent(_volume, sceneDelegate->GetExtent(id));

@@ -606,6 +606,20 @@ UtilityScene::setVolumeExtent(VolumeId id,
 }
 
 void
+UtilityScene::setVolumeFog(VolumeId id,
+                           const VolumeFog& fog)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _volumes.find(id);
+
+    if (TF_VERIFY(it != _volumes.end()) && it->second.volume.fog != fog) {
+        it->second.volume.fog = fog;
+        ++it->second.volume.version;
+        ++_version;
+    }
+}
+
+void
 UtilityScene::setVolumeInstances(VolumeId id,
                                  const std::vector<GfMatrix4d>& transforms,
                                  const std::vector<TfTokenVector>& categories)

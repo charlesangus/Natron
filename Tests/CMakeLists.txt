@@ -58,6 +58,7 @@ set(Tests_SOURCES
     DataKind_Test.cpp
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
+    GroupInputOrder_Test.cpp
     DataKindProjectLoad_Test.cpp
     ExecutionKnob_Test.cpp
     DeepBlur_Test.cpp

@@ -236,13 +236,13 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 
 ## Phase 760.4: Warnings, AOVs and deep
 
-- [ ] M760.P4.T1 — Volume warnings, ids and depth AOVs
+- [x] M760.P4.T1 — Volume warnings, ids and depth AOVs
   - files: `Engine/Nodes/Scene/Utility/UtilityScene.cpp` (`warnings()`), `Engine/Nodes/Scene/DelegateSupport.cpp` (`volumeWarningText`, reused with the Utility name), `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Engine/Nodes/Scene/Utility/UtilityCryptomatte.cpp`, `Engine/Nodes/Scene/Utility/Kernels/FilmIds.slang` if the volume's primId needs a path, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`
   - approach: warnings for a non-OpenVDB field, an unreadable file, a missing grid, an unsupported grid type, an over-budget volume, and a `field3dAsset`, in `volumeWarningText`'s wording, shown in node status. The march records the first sample where accumulated alpha passes 0.5: its primId, instanceId and Cryptomatte hashes go to the id AOVs and its depth to the depth AOV; a pixel whose volumes never pass 0.5 keeps the surface's ids and depth. Recording only happens when those AOVs are bound.
   - verify: `NatronUtilityVolumeTest.*`: each warning appears for its fixture (the `kWrongGridName` pattern of `Tests/Scene/VolumeRender_Test.cpp` ~100); a dense volume shows its primId and depth at its centre and the card's outside it; existing `NatronUtilityAovs*` tests unchanged.
   - size: M
 
-- [ ] M760.P4.T2 — The volume AOV and deep segments
+- [x] M760.P4.T2 — The volume AOV and deep segments
   - files: `Engine/Nodes/Scene/Utility/UtilityAovs.cpp/.h` (a `volume` AOV: the volumes' own premultiplied light and alpha), `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.cpp/.h`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/docs/NatronUtility.md` (find the renderer doc with `git grep -l "Natron Utility" Engine/Nodes/Scene/docs`)
   - approach: the `volume` AOV accumulates only the volume samples' light and alpha. With deep output on, the march writes volumetric segments (z, zback, premultiplied colour, alpha, ids), coalescing contiguous steps so each volume uses at most a fixed share of the pixel's Working Samples bins, then the existing `DeepCompaction` pass (`UtilityDeepBuffer.cpp` ~510) compacts them with its existing settings. No new deep setting. Document the AOV and the deep behaviour.
   - verify: `NatronUtilityVolumeTest.*`: beauty = surface-only beauty × T + `volume` AOV within float tolerance; a deep render of the volume scene flattens to the flat beauty within the existing deep parity tolerance (`NatronUtilityDeep*` tests show it) and never exceeds the Working Samples; a DeepHoldout of a card placed inside the volume cuts its part of the volume.

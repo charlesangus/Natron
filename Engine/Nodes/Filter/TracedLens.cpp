@@ -368,10 +368,9 @@ TracedLensKnobs::planningTable(const EffectInstance* effect,
 }
 
 bool
-TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
-                                        const LensTrace::LensTableParams& table,
-                                        double offsetMm,
-                                        double* focusDistanceMm) const
+TracedLensKnobs::focusReach(const KnobReader& reader,
+                            const LensTrace::LensTableParams& table,
+                            LensTrace::LensFocusReach* reach) const
 {
     Optics::Prescription design;
     std::string error;
@@ -383,38 +382,24 @@ TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
     if (catalogue.glasses().empty()) {
         return false;
     }
-    if (!table.useAspheric) {
-        for (Optics::Surface& s : design.surfaces) {
-            if (s.isAspheric()) {
-                s.type = Optics::SurfaceType::Standard;
-                s.conic = 0.;
-                s.coefficients.clear();
-            }
-        }
-    }
-    std::vector<double> greenIor;
-    {
-        const Optics::TraceSystem media(design, catalogue, table.glassVendor, table.abbeOffset, { table.wavelengthNm[1] });
-        for (size_t i = 0; i < design.surfaces.size(); ++i) {
-            greenIor.push_back(media.ior((int)i, 0));
-        }
-    }
-    Optics::ParaxialFacts facts;
-    if (!Optics::paraxialFacts(design, &facts, &error, greenIor) || !(facts.effectiveFocalLength > 0.)) {
+
+    return LensTrace::LensTable::focusReach(design, catalogue, table, reach, &error);
+}
+
+bool
+TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
+                                        const LensTrace::LensTableParams& table,
+                                        double offsetMm,
+                                        double* focusDistanceMm) const
+{
+    LensTrace::LensFocusReach reach;
+    if (!focusReach(reader, table, &reach)) {
         return false;
     }
-    // Paraxial facts scale with the focal length, so the unit prescription gives the table's.
-    const double scale = table.focalLengthMm / facts.effectiveFocalLength;
-    const double pupilToFrontFocus = (facts.entrancePupilZ - facts.frontFocusZ) * scale;
-    if (offsetMm == 0.) {
-        *focusDistanceMm = std::numeric_limits<double>::infinity();
-
-        return true;
-    }
     // Newton's imaging equation: the object sits f^2 / offset in front of the front focal point.
-    *focusDistanceMm = pupilToFrontFocus + table.focalLengthMm * table.focalLengthMm / offsetMm;
+    *focusDistanceMm = reach.focusDistanceForOffsetMm(offsetMm, table.focalLengthMm);
 
-    return std::isfinite(*focusDistanceMm);
+    return (offsetMm == 0.) || std::isfinite(*focusDistanceMm);
 }
 
 void
@@ -555,7 +540,8 @@ TracedLensKnobs::table(const EffectInstance* effect,
 
 void
 TracedLensError::set(const NodePtr& node,
-                     const std::string& message)
+                     const std::string& message,
+                     MessageTypeEnum type)
 {
     if (!node) {
         return;
@@ -565,11 +551,11 @@ TracedLensError::set(const NodePtr& node,
         return;
     }
     QString current;
-    int type = 0;
-    node->getPersistentMessage(&current, &type, false);
+    int currentType = 0;
+    node->getPersistentMessage(&current, &currentType, false);
     if (!message.empty()) {
-        if (current != QString::fromUtf8(message.c_str())) {
-            node->setPersistentMessage(eMessageTypeError, message);
+        if ((current != QString::fromUtf8(message.c_str())) || (currentType != (int)type)) {
+            node->setPersistentMessage(type, message);
         }
         _error = message;
 
@@ -586,6 +572,63 @@ double
 tracedFocusDistanceMm(double focusMm)
 {
     return (std::isfinite(focusMm) && (focusMm > 0.)) ? std::min(focusMm, LensTrace::kFarthestFocusMm) : LensTrace::kFarthestFocusMm;
+}
+
+namespace {
+
+std::string
+shortNumber(double value)
+{
+    QString text = QString::number(value, 'f', 3);
+    while (text.endsWith(QLatin1Char('0'))) {
+        text.chop(1);
+    }
+    if (text.endsWith(QLatin1Char('.'))) {
+        text.chop(1);
+    }
+
+    return text.toStdString();
+}
+
+} // anon namespace
+
+std::string
+tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
+                   double millimetresPerUnit,
+                   const std::string& unitName)
+{
+    if (!clamp.clamped()) {
+        return std::string();
+    }
+    const std::string offset = shortNumber(clamp.filmbackOffsetMm) + " mm";
+    if (clamp.sensorInside) {
+        return "The Filmback Offset puts the sensor inside the lens; rendering at an offset of " + offset + ".";
+    }
+    const double unit = (millimetresPerUnit > 0.) ? millimetresPerUnit : 1.;
+    const std::string distance = shortNumber(clamp.focusDistanceMm / unit) + (unitName.empty() ? std::string() : " " + unitName);
+    if (!std::isnan(clamp.filmbackOffsetMm)) {
+        return "The lens cannot focus closer than " + distance + "; rendering at an offset of " + offset + ".";
+    }
+
+    return "The lens cannot focus closer than " + distance + "; rendering at " + distance + ".";
+}
+
+double
+tracedReachableOffsetMm(const LensTrace::LensFocusReach& reach,
+                        double offsetMm)
+{
+    if (std::isnan(offsetMm) || (offsetMm == 0.)) {
+        return offsetMm;
+    }
+
+    return std::min(std::max(offsetMm, reach.smallestOffsetMm), reach.largestOffsetMm);
+}
+
+double
+tracedReachableFocusMm(const LensTrace::LensFocusReach& reach,
+                       double focusMm)
+{
+    return ((focusMm > 0.) && (focusMm < reach.closestFocusMm)) ? reach.closestFocusMm : focusMm;
 }
 
 double

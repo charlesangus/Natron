@@ -2503,7 +2503,96 @@ namespace LensTrace {
             double zEP = 0.;
             double S = 0.;
             double zBest = 0.;
+            LensFocusClamp clamp;
         };
+
+        // The lens at p's focal length, asphere setting and green wavelength, as a build focuses
+        // it, with its paraxial facts and the green indices.
+        bool
+        paraxialWork(const Optics::Prescription& lens,
+                     const Optics::GlassCatalogue& catalogue,
+                     const LensTableParams& p,
+                     Optics::Prescription* work,
+                     Optics::ParaxialFacts* facts,
+                     std::vector<double>* greenIor,
+                     std::string* error)
+        {
+            Optics::Prescription design = lens;
+            if (!p.useAspheric) {
+                for (Optics::Surface& s : design.surfaces) {
+                    if (s.isAspheric()) {
+                        s.type = Optics::SurfaceType::Standard;
+                        s.conic = 0.;
+                        s.coefficients.clear();
+                    }
+                }
+            }
+            // Focal length, entrance pupil and focus come from the paraxial trace at the green
+            // wavelength, so that focus and the traced green channel agree.
+            greenIor->clear();
+            {
+                const Optics::TraceSystem media(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+                for (size_t i = 0; i < design.surfaces.size(); ++i) {
+                    greenIor->push_back(media.ior((int)i, 0));
+                }
+            }
+            Optics::ParaxialFacts unitFacts;
+            if (!Optics::paraxialFacts(design, &unitFacts, error, *greenIor)) {
+                return false;
+            }
+            if (!(unitFacts.effectiveFocalLength > 0.)) {
+                *error = "the lens does not focus parallel light (diverging, or bad data)";
+
+                return false;
+            }
+            *work = scaled(design, p.focalLengthMm / unitFacts.effectiveFocalLength);
+
+            return Optics::paraxialFacts(*work, facts, error, *greenIor);
+        }
+
+        // How far behind its vertex a surface's rim reaches, by its base conic in either meridian:
+        // 0 for a rim in front of the vertex.
+        double
+        rimSag(const Optics::Surface& s)
+        {
+            const double h = s.semiDiameter;
+            const auto sag = [h](double c, double k) {
+                const double q = 1. - (1. + k) * c * c * h * h;
+                if (q > 0.) {
+                    return c * h * h / (1. + std::sqrt(q));
+                }
+
+                return (c != 0.) ? 1. / c : 0.;
+            };
+            const double z = std::max(sag(s.curvature, s.conic), sag(s.curvatureX, s.conicX));
+
+            return std::isfinite(z) ? std::max(0., z) : 0.;
+        }
+
+        bool
+        reachOf(const Optics::Prescription& work,
+                const Optics::ParaxialFacts& facts,
+                double focalLengthMm,
+                LensFocusReach* out,
+                std::string* error)
+        {
+            const double f = focalLengthMm;
+            LensFocusReach r;
+            r.pupilToFrontFocusMm = facts.entrancePupilZ - facts.frontFocusZ;
+            if (!std::isfinite(r.pupilToFrontFocusMm) || !std::isfinite(facts.backFocusZ)) {
+                *error = "the lens does not focus parallel light (diverging, or bad data)";
+
+                return false;
+            }
+            r.closestFocusMm = f + std::max(r.pupilToFrontFocusMm, f);
+            r.largestOffsetMm = f * f / (r.closestFocusMm - r.pupilToFrontFocusMm);
+            r.backFocusZ = facts.backFocusZ;
+            r.clearZ = work.layout().back().vertexZ + rimSag(work.surfaces.back());
+            r.smallestOffsetMm = r.clearZ - r.backFocusZ;
+            *out = r;
+
+            return true;
+        }
 
         bool
         focusBuild(const Optics::Prescription& lens,
@@ -2534,16 +2623,6 @@ namespace LensTrace {
                 return fail("the focal length must be positive");
             }
 
-            Optics::Prescription design = lens;
-            if (!p.useAspheric) {
-                for (Optics::Surface& s : design.surfaces) {
-                    if (s.isAspheric()) {
-                        s.type = Optics::SurfaceType::Standard;
-                        s.conic = 0.;
-                        s.coefficients.clear();
-                    }
-                }
-            }
             std::vector<double> wavelengths;
             if (p.colour) {
                 wavelengths = { p.wavelengthNm[0], p.wavelengthNm[1], p.wavelengthNm[2] };
@@ -2551,26 +2630,15 @@ namespace LensTrace {
                 wavelengths = { p.wavelengthNm[1] };
             }
 
-            // Focal length, entrance pupil and focus come from the paraxial trace at the green
-            // wavelength, so that focus and the traced green channel agree.
-            std::vector<double> greenIor;
-            {
-                const Optics::TraceSystem media(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
-                for (size_t i = 0; i < design.surfaces.size(); ++i) {
-                    greenIor.push_back(media.ior((int)i, 0));
-                }
-            }
             std::string why;
-            Optics::ParaxialFacts unitFacts;
-            if (!Optics::paraxialFacts(design, &unitFacts, &why, greenIor)) {
+            Optics::Prescription work;
+            Optics::ParaxialFacts facts;
+            std::vector<double> greenIor;
+            if (!paraxialWork(lens, catalogue, p, &work, &facts, &greenIor, &why)) {
                 return fail(why);
             }
-            if (!(unitFacts.effectiveFocalLength > 0.)) {
-                return fail("the lens does not focus parallel light (diverging, or bad data)");
-            }
-            Optics::Prescription work = scaled(design, p.focalLengthMm / unitFacts.effectiveFocalLength);
-            Optics::ParaxialFacts facts;
-            if (!Optics::paraxialFacts(work, &facts, &why, greenIor)) {
+            LensFocusReach reach;
+            if (!reachOf(work, facts, p.focalLengthMm, &reach, &why)) {
                 return fail(why);
             }
             const double maxStop = work.surfaces[stop].semiDiameter;
@@ -2614,10 +2682,25 @@ namespace LensTrace {
             // Focus: the sensor where an axial point at the focus distance images in green, or, by a
             // filmback offset, that far past where infinity does. The offset's focus distance is the
             // object its paraxial image plane is conjugate to, by Newton's equation: past infinity
-            // (negative) for a negative offset.
+            // (negative) for a negative offset. Out of the lens's reach the focus moves to the
+            // nearest it reaches, the kernels' shape untouched.
             const bool byOffset = !std::isnan(p.filmbackOffsetMm);
-            const double S = byOffset ? (zEP - facts.frontFocusZ) + p.focalLengthMm * p.focalLengthMm / p.filmbackOffsetMm : p.focusDistanceMm;
-            if (!std::isfinite(S) || (S == 0.)) {
+            LensFocusClamp clamp;
+            double offset = p.filmbackOffsetMm;
+            double S = p.focusDistanceMm;
+            if (byOffset) {
+                if (offset > reach.largestOffsetMm) {
+                    offset = reach.largestOffsetMm;
+                    clamp.nearFocus = true;
+                } else if (offset < reach.smallestOffsetMm) {
+                    offset = reach.smallestOffsetMm;
+                    clamp.sensorInside = true;
+                }
+            } else if ((S > 0.) && (S < reach.closestFocusMm)) {
+                S = reach.closestFocusMm;
+                clamp.nearFocus = true;
+            }
+            if (!byOffset && (!std::isfinite(S) || (S == 0.))) {
                 return fail("cannot focus at that distance");
             }
             double zBest = 0.;
@@ -2659,11 +2742,24 @@ namespace LensTrace {
                 }
                 zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
                 if (byOffset) {
-                    zBest += p.filmbackOffsetMm;
-                    if (!(zBest > lastZ)) {
-                        return fail("the filmback offset puts the sensor inside the lens");
+                    const double infinityZ = zBest;
+                    zBest += offset;
+                    // The best focus for infinity sits a little in front of the paraxial one that
+                    // the smallest offset is measured from.
+                    if (zBest < reach.clearZ) {
+                        zBest = reach.clearZ;
+                        offset = zBest - infinityZ;
+                        clamp.sensorInside = true;
+                    }
+                    S = reach.focusDistanceForOffsetMm(offset, p.focalLengthMm);
+                    if (!std::isfinite(S) || (S == 0.)) {
+                        return fail("cannot focus at that distance");
                     }
                 }
+            }
+            clamp.focusDistanceMm = S;
+            if (byOffset) {
+                clamp.filmbackOffsetMm = offset;
             }
 
             out->p = p;
@@ -2681,6 +2777,7 @@ namespace LensTrace {
             out->zEP = zEP;
             out->S = S;
             out->zBest = zBest;
+            out->clamp = clamp;
 
             return true;
         }
@@ -2700,8 +2797,47 @@ namespace LensTrace {
         }
         out->lens = f.work;
         out->sensorZ = f.zBest;
+        out->clamp = f.clamp;
 
         return true;
+    }
+
+    double
+    LensFocusReach::focusDistanceForOffsetMm(double offsetMm,
+                                             double focalLengthMm) const
+    {
+        if (offsetMm == 0.) {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        return pupilToFrontFocusMm + focalLengthMm * focalLengthMm / offsetMm;
+    }
+
+    bool
+    LensTable::focusReach(const Optics::Prescription& lens,
+                          const Optics::GlassCatalogue& catalogue,
+                          const LensTableParams& p,
+                          LensFocusReach* out,
+                          std::string* error)
+    {
+        std::string why;
+        if (lens.stopIndex() < 0) {
+            why = "the lens has no aperture stop";
+        } else if (!(p.focalLengthMm > 0.)) {
+            why = "the focal length must be positive";
+        } else {
+            Optics::Prescription work;
+            Optics::ParaxialFacts facts;
+            std::vector<double> greenIor;
+            if (paraxialWork(lens, catalogue, p, &work, &facts, &greenIor, &why) && reachOf(work, facts, p.focalLengthMm, out, &why)) {
+                return true;
+            }
+        }
+        if (error) {
+            *error = why;
+        }
+
+        return false;
     }
 
     std::shared_ptr<LensTable>
@@ -2766,6 +2902,7 @@ namespace LensTrace {
         Channel& g = ch[1];
         tab->_bfd = focused.zBest - focused.lastZ;
         tab->_sensorZ = focused.zBest;
+        tab->_focusClamp = focused.clamp;
 
         // u = r / rInf, the depth S / (1 - u): far side (0, 1), near side (-inf, 0). A virtual focus
         // (S < 0) has a negative rInf and every depth on its near side, from infinity at u = 1 to the

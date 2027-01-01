@@ -368,6 +368,47 @@ namespace LensTrace {
     // focus distance kFarthestFocusMm, and a non-finite one is unset.
     LensTableParams focusedParams(const LensTableParams& p);
 
+    // How near a lens, scaled to a table's focal length, focuses: paraxial, at the green wavelength
+    // like a build's focus. Distances are in mm from the entrance pupil, offsets are the sensor's
+    // travel past the paraxial focus for infinity.
+    struct LensFocusReach {
+        double pupilToFrontFocusMm = 0.;
+        // Unit magnification: Newton's equation puts the object a focal length in front of the front
+        // focal point and the sensor a focal length behind the infinity focus. Never nearer than
+        // twice the focal length, the thin lens's own unit magnification, since the kernels are
+        // looked up by the thin lens's relative defocus.
+        double closestFocusMm = 0.;
+        // The Filmback Offset that focuses at closestFocusMm.
+        double largestOffsetMm = 0.;
+        // The Filmback Offset that puts the sensor where it just clears the last surface, rim
+        // included.
+        double smallestOffsetMm = 0.;
+        // z of the paraxial focus for infinity and of the nearest valid sensor plane, from the first
+        // vertex.
+        double backFocusZ = 0.;
+        double clearZ = 0.;
+
+        // The focus distance Newton's equation gives for offsetMm: +infinity at 0, negative past
+        // infinity.
+        double focusDistanceForOffsetMm(double offsetMm,
+                                        double focalLengthMm) const;
+    };
+
+    // What a build moved its focus to, to bring it within the lens's reach.
+    struct LensFocusClamp {
+        // The focus was nearer than the lens focuses: by distance, or by a Filmback Offset too large.
+        bool nearFocus = false;
+        // The Filmback Offset put the sensor inside the lens.
+        bool sensorInside = false;
+        // The focus the table is built at, in mm from the entrance pupil: the closest focus when
+        // nearFocus, and by a Filmback Offset the one the reached offset gives.
+        double focusDistanceMm = std::numeric_limits<double>::quiet_NaN();
+        // The Filmback Offset the table is built at, when it focuses by one.
+        double filmbackOffsetMm = std::numeric_limits<double>::quiet_NaN();
+
+        bool clamped() const { return nearFocus || sensorInside; }
+    };
+
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
     // gpu::makeLensEntries): one task an entry, each its coarse grid over the front element, its fine
     // grid over the window whose rays reach the stop, and what the entry's kernel is made from. The
@@ -672,6 +713,7 @@ namespace LensTrace {
         struct LensFocus {
             Optics::Prescription lens;
             double sensorZ = 0.;
+            LensFocusClamp clamp;
         };
         // False with *error set when build() would fail before its sensor plane.
         static bool focus(const Optics::Prescription& lens,
@@ -679,6 +721,14 @@ namespace LensTrace {
                           const LensTableParams& p,
                           LensFocus* out,
                           std::string* error);
+
+        // How near lens focuses at p's focal length, wavelengths, glass and aspheres, as build()
+        // focuses it; false with *error set when it has no paraxial focus.
+        static bool focusReach(const Optics::Prescription& lens,
+                               const Optics::GlassCatalogue& catalogue,
+                               const LensTableParams& p,
+                               LensFocusReach* out,
+                               std::string* error);
 
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
@@ -806,6 +856,9 @@ namespace LensTrace {
         double backFocusMm() const { return _bfd; }
         // The best-focus image plane, z from the first vertex of the scaled lens in mm.
         double sensorZ() const { return _sensorZ; }
+        // Set when params()' focus is out of the lens's reach and the table is built at the
+        // nearest focus it reaches instead.
+        const LensFocusClamp& focusClamp() const { return _focusClamp; }
         // The thin-lens blur radius on the sensor of a point at infinity, from params()' f-number.
         // Signed as u: negative for a virtual focus, where infinity is on the near side of it.
         double thinLensRadiusAtInfinityMm() const { return _rInfMm; }
@@ -892,6 +945,7 @@ namespace LensTrace {
 
         LensTableParams _p;
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _sensorZ = 0., _rInfMm = 0.;
+        LensFocusClamp _focusClamp;
         bool _chromatic = false;
         int _rings = TracedKernel::kRings;
         int _failChief = 0, _failSample = 0, _failFit = 0;

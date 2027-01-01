@@ -186,6 +186,13 @@ the focus. Below minus `f` the same equation puts the focus nearer than the foca
 depth takes the largest blur. A traced lens
 takes the same offset from its entrance pupil rather than from the thin lens's centre.
 
+**Traced focus limits.** A traced lens cannot image a focus nearer than unit magnification: an
+object one focal length in front of its front focal point, and never nearer than twice the focal
+length. A Focus Distance or a Filmback Offset asking for a nearer focus renders at that closest focus,
+and the node's status says so. A Filmback Offset that would put the sensor inside the lens renders
+with the sensor just clear of the last surface, also with a warning. Both change only where the lens
+focuses, never the bokeh's traced shape, and the warning clears once the focus is back in reach.
+
 **Size Scale.** `sizeScale` (default 1, 0 to 10) multiplies the circle of confusion Size From Lens
 gives, leaving the bokeh's shape unchanged. It is disabled while Size From Lens is off.
 

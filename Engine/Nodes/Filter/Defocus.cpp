@@ -1040,9 +1040,8 @@ Defocus::getParams(double time,
     }
 
     const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    const double focusDistance = reader.value(_focusDistance);
     if (sizeFromLens) {
-        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize);
+        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance(reader, traced), imageWidth, kMaxSize);
         if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
             lensParams.useFocusDistanceMm = true;
             lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
@@ -1073,6 +1072,17 @@ Defocus::getParams(double time,
     return params;
 }
 
+bool
+Defocus::tracedFocusReach(const KnobReader& reader,
+                          LensTrace::LensFocusReach* reach) const
+{
+    TracedLensSettings settings;
+    _tracedLensKnobs.read(reader, &settings, 1.);
+    settings.table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+
+    return _tracedLensKnobs.focusReach(reader, settings.table, reach);
+}
+
 double
 Defocus::offsetFocusDistanceMm(const KnobReader& reader,
                                bool traced) const
@@ -1080,17 +1090,26 @@ Defocus::offsetFocusDistanceMm(const KnobReader& reader,
     const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     const double offset = reader.value(_filmbackOffset);
 
-    if (traced) {
-        TracedLensSettings settings;
-        _tracedLensKnobs.read(reader, &settings, 1.);
-        settings.table.focalLengthMm = focalLength;
-        double distance = 0.;
-        if (_tracedLensKnobs.focusDistanceForOffset(reader, settings.table, offset, &distance)) {
-            return distance;
-        }
+    LensTrace::LensFocusReach reach;
+    if (traced && tracedFocusReach(reader, &reach)) {
+        return reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), focalLength);
     }
 
     return thinLensFocusDistanceMm(focalLength, offset);
+}
+
+double
+Defocus::focusDistance(const KnobReader& reader,
+                       bool traced) const
+{
+    const double distance = reader.value(_focusDistance);
+
+    LensTrace::LensFocusReach reach;
+    if (traced && tracedFocusReach(reader, &reach)) {
+        return tracedReachableFocusMm(reach, distance * 1000.) / 1000.;
+    }
+
+    return distance;
 }
 
 void
@@ -1924,12 +1943,13 @@ Defocus::readSideInputs(double time,
 
             return eStatusOK;
         }
-        _lensError.set(getNode(), inputs->table ? std::string() : error);
         if (!inputs->table) {
+            _lensError.set(getNode(), error);
             inputs->passThrough = true;
 
             return eStatusOK;
         }
+        _lensError.set(getNode(), tracedFocusWarning(inputs->table->focusClamp(), 1000., "m"), eMessageTypeWarning);
         inputs->stages = tracedStages(*inputs->table, params->traced);
     } else {
         _lensError.set(getNode(), std::string());

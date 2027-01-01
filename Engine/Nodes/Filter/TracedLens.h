@@ -38,6 +38,8 @@
 #include <utility>
 #include <vector>
 
+#include "Global/Enums.h"
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
@@ -193,6 +195,14 @@ public:
                                 double* focusDistanceMm) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief How near the selected lens focuses at table's focal length, as a table's build
+     * focuses it. False when the lens cannot be read or has no paraxial focus.
+     **/
+    bool focusReach(const KnobReader& reader,
+                    const LensTrace::LensTableParams& table,
+                    LensTrace::LensFocusReach* reach) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief What a lens diagram draws for the selected lens as table's geometry and terms set it,
      * with the field coverage the node's kernels are looked up under. Invalid when the lens cannot
      * be read, scaled or focused.
@@ -240,14 +250,15 @@ private:
 };
 
 /**
- * @brief A node's persistent error for a lens that cannot be traced, which only takes back the
- * error it posted itself.
+ * @brief A node's persistent error for a lens that cannot be traced, or warning for one traced at
+ * another focus than asked, which only takes back the message it posted itself.
  **/
 class TracedLensError {
 public:
-    /// Posts message as node's error, or with an empty one takes back the last one posted.
+    /// Posts message as node's message of type, or with an empty one takes back the last one posted.
     void set(const NodePtr& node,
-             const std::string& message);
+             const std::string& message,
+             MessageTypeEnum type = eMessageTypeError);
 
 private:
     std::mutex _mutex;
@@ -318,6 +329,26 @@ PassList tracedStagesOnlyPasses(const TracedLensSettings& settings,
 
 /// A focus at infinity, or past it, traces at a kilometre.
 double tracedFocusDistanceMm(double focusMm) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The warning for a table built at another focus than its params ask, because the lens
+ * cannot reach theirs, or empty: a focus distance in unitName, of millimetresPerUnit, and a Filmback
+ * Offset in millimetres.
+ **/
+std::string tracedFocusWarning(const LensTrace::LensFocusClamp& clamp,
+                               double millimetresPerUnit,
+                               const std::string& unitName) WARN_UNUSED_RETURN;
+
+/**
+ * @brief offsetMm held within reach: the Filmback Offset a table's build focuses at, by the
+ * paraxial focus the node's own depth of field reads.
+ **/
+double tracedReachableOffsetMm(const LensTrace::LensFocusReach& reach,
+                               double offsetMm) WARN_UNUSED_RETURN;
+
+/// focusMm held within reach, as a table's build holds a focus distance.
+double tracedReachableFocusMm(const LensTrace::LensFocusReach& reach,
+                              double focusMm) WARN_UNUSED_RETURN;
 
 /**
  * @brief The film back's half-diagonal in millimetres, filmBackWidthMm spanning an image of

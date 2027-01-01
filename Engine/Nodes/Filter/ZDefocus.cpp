@@ -282,9 +282,22 @@ const uint32_t kDepthInfinityBits = 0x7f800000u;
 // A defensive bound on a ZDefocusDepthClasses' steps, past the most slices fixed or Auto Layers place.
 const std::size_t kMaxDepthClassSteps = 4 * (2 * ZDefocus::kMaxAutoSlicesPerSide + 1 + ZDefocus::kCappedSlicesFront + ZDefocus::kCappedSlicesBehind);
 
-// Millimetres per scene unit, in the order of the Scene Unit options.
+// Millimetres per scene unit, in the order of the Scene Unit options, and their symbols.
 const double kSceneUnitMillimetres[] = { 1., 10., 1000., 25.4, 304.8 };
+const char* const kSceneUnitSymbols[] = { "mm", "cm", "m", "in", "ft" };
 const int kSceneUnitMetres = 2;
+
+std::string
+sceneUnitName(double millimetresPerUnit)
+{
+    for (std::size_t i = 0; i < sizeof(kSceneUnitMillimetres) / sizeof(kSceneUnitMillimetres[0]); ++i) {
+        if (kSceneUnitMillimetres[i] == millimetresPerUnit) {
+            return kSceneUnitSymbols[i];
+        }
+    }
+
+    return std::string();
+}
 
 // Where NATRON_ZDEFOCUS_STATS sends a line per gathering render: "1" for stderr, any other value
 // the file it names, appended to; empty when unset, and renders then count nothing. Release
@@ -3545,14 +3558,22 @@ ZDefocus::getParams(double time,
         _creativeKnobs.apply(reader, &params.traced);
         params.traced.fastKernels = (reader.value(_kernelPrecision) == 1);
         LensTrace::LensTableParams& table = params.traced.table;
-        if (filmbackOffset) {
-            table.focalLengthMm = dof.focalLength;
-            double tracedFocusMm = 0.;
-            if (_tracedLensKnobs.focusDistanceForOffset(reader, table, offset, &tracedFocusMm)) {
-                dof.focusDistanceMm = tracedFocusMm;
-            }
+        table.focalLengthMm = dof.focalLength;
+        LensTrace::LensFocusReach reach;
+        const bool reachable = _tracedLensKnobs.focusReach(reader, table, &reach);
+        // The depth of field focuses where the table's build does, which holds the focus within
+        // the lens's reach; the table itself is keyed by the focus asked for and reports the hold.
+        if (filmbackOffset && reachable) {
+            dof.focusDistanceMm = reach.focusDistanceForOffsetMm(tracedReachableOffsetMm(reach, offset), dof.focalLength);
         }
         tracedTableGeometry(dof, diagonal, &table);
+        if (!filmbackOffset && reachable) {
+            const double reached = tracedReachableFocusMm(reach, table.focusDistanceMm);
+            if (reached != table.focusDistanceMm) {
+                dof.useFocusDistanceMm = true;
+                dof.focusDistanceMm = reached;
+            }
+        }
         table.filmbackOffsetMm = offset;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         const double coverage = params.lens.coverage;
@@ -8656,10 +8677,11 @@ ZDefocus::readSideInputs(double time,
 
             return eStatusOK;
         }
-        _lensError.set(getNode(), inputs->table ? std::string() : error);
         if (inputs->table) {
+            _lensError.set(getNode(), tracedFocusWarning(inputs->table->focusClamp(), params->dof.millimetresPerUnit, sceneUnitName(params->dof.millimetresPerUnit)), eMessageTypeWarning);
             inputs->stages = tracedStages(*inputs->table, params->traced);
         } else {
+            _lensError.set(getNode(), error);
             inputs->passThrough = true;
         }
     } else {

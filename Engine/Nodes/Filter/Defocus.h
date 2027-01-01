@@ -404,8 +404,15 @@ private:
     // The Focus Distance follows the Focus Method.
     void refreshFocusMethod();
     // The signed distance in millimetres the Filmback Offset focuses at: the thin lens's, or the traced lens's from its entrance pupil.
+    // The traced lens's focus held within its reach, as its table's build holds it.
     double offsetFocusDistanceMm(const KnobReader& reader,
                                  bool traced) const WARN_UNUSED_RETURN;
+    // The Focus Distance in metres, held within the traced lens's reach when traced.
+    double focusDistance(const KnobReader& reader,
+                         bool traced) const WARN_UNUSED_RETURN;
+    // How near the traced lens focuses at the Focal Length; false when it cannot be read.
+    bool tracedFocusReach(const KnobReader& reader,
+                          LensTrace::LensFocusReach* reach) const WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _aspectRatio;

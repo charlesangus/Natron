@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,7 @@
 #include <pxr/usd/sdf/types.h>
 
 #include "BaseTest.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
@@ -67,6 +69,7 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -101,12 +104,19 @@ const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-preview-refractio
 const char* const kGlass = "/World/Looks/Glass/Surface";
 const char* const kCamera = "/World/Cam";
 const char* const kCyclesRendererId = "HdCyclesPlugin";
+const char* const kSampleClampIndirectKey = "cycles:integrator:sample_clamp_indirect";
 const int kSize = 32;
 const int kRow = 16;
 const int kCardLeftColumn = 2;
 const int kCardRightColumn = 29;
 const int kBallLeftColumn = 8;
 const int kBallRightColumn = 23;
+// Two half-size balls stacked 2 apart, centred on rows 5 and 26; their columns sit 0.65 of a radius
+// either side of the seam.
+const int kUpperBallRow = 26;
+const int kLowerBallRow = 5;
+const int kSmallBallLeftColumn = 12;
+const int kSmallBallRightColumn = 19;
 const float kExactAlpha = 1e-3f;
 const float kSampledAlpha = 0.15f;
 
@@ -176,13 +186,21 @@ glOrSkip()
 
 // Rows count from the bottom; kRow is the middle one either way.
 Rgba
-at(const std::vector<float>& rgba,
-   int column)
+atRow(const std::vector<float>& rgba,
+      int row,
+      int column)
 {
-    const std::size_t i = ((std::size_t)kRow * (std::size_t)kSize + (std::size_t)column) * 4;
+    const std::size_t i = ((std::size_t)row * (std::size_t)kSize + (std::size_t)column) * 4;
     const Rgba p = { rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3] };
 
     return p;
+}
+
+Rgba
+at(const std::vector<float>& rgba,
+   int column)
+{
+    return atRow(rgba, kRow, column);
 }
 
 ::testing::AssertionResult
@@ -233,6 +251,17 @@ expectSeenStraightThrough(const std::vector<float>& rgba,
     EXPECT_NEAR(1.f, at(rgba, kBallLeftColumn).a, alphaTolerance);
 }
 
+void
+expectBallRegion(const std::vector<float>& rgba,
+                 int row,
+                 bool refracts)
+{
+    const Rgba left = atRow(rgba, row, kSmallBallLeftColumn);
+    const Rgba right = atRow(rgba, row, kSmallBallRightColumn);
+    EXPECT_TRUE(refracts ? isGreen(left) : isRed(left)) << "row " << row << (refracts ? " does not invert the card" : " bends the card");
+    EXPECT_TRUE(refracts ? isRed(right) : isGreen(right)) << "row " << row << (refracts ? " does not invert the card" : " bends the card");
+}
+
 // Where the cutout removes the ball, the card is as bright as beside it.
 void
 expectCutAway(const std::vector<float>& rgba)
@@ -254,6 +283,32 @@ expectOpaque(const std::vector<float>& rgba)
     EXPECT_LT(right.r, 0.25f * at(rgba, kCardLeftColumn).r);
     EXPECT_LT(right.g, 0.25f * at(rgba, kCardRightColumn).g);
     EXPECT_NEAR(1.f, left.a, 1e-3f);
+}
+
+// The glass ball in front of white cards, lit only by a dome far brighter than the indirect clamp's
+// usual limits: what reaches the camera through the ball is the dome's light after a refraction and
+// a diffuse bounce.
+const char* const kBrightDomeScene = "over \"World\"\n{\n"
+                                     "    def DomeLight \"Dome\"\n    {\n        float inputs:intensity = 12000\n    }\n"
+                                     "    over \"Looks\"\n    {\n"
+                                     "        over \"Red\"\n        {\n            over \"Surface\"\n            {\n"
+                                     "                color3f inputs:diffuseColor = (1, 1, 1)\n                color3f inputs:emissiveColor = (0, 0, 0)\n"
+                                     "            }\n        }\n"
+                                     "        over \"Green\"\n        {\n            over \"Surface\"\n            {\n"
+                                     "                color3f inputs:diffuseColor = (1, 1, 1)\n                color3f inputs:emissiveColor = (0, 0, 0)\n"
+                                     "            }\n        }\n"
+                                     "    }\n}\n";
+
+float
+brightestThroughTheBall(const std::vector<float>& rgba)
+{
+    float brightest = 0.f;
+    for (int column : { kBallLeftColumn, kBallRightColumn }) {
+        const Rgba p = at(rgba, column);
+        brightest = std::max(brightest, std::max(p.r, std::max(p.g, p.b)));
+    }
+
+    return brightest;
 }
 
 const char* const kIorOne = "float inputs:ior = 1";
@@ -423,9 +478,76 @@ protected:
         return writeScene("primvar.usda", text, &scene) && renderScene(renderer, scene, rgba);
     }
 
+    // The Surface's own ior is authored to the opposite of what the primvar carries, so only the
+    // connection can produce the expected look.
+    bool renderIorFromPrimvar(const std::string& renderer,
+                              const char* ior,
+                              const char* staticIor,
+                              std::vector<float>* rgba)
+    {
+        std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
+        text += "over \"World\"\n{\n";
+        text += std::string("    over \"Ball\"\n    {\n        float primvars:glassIor = ") + ior + " (\n";
+        text += "            interpolation = \"constant\"\n        )\n    }\n";
+        text += "    over \"Looks\"\n    {\n        over \"Glass\"\n        {\n";
+        text += "            def Shader \"Ior\"\n            {\n";
+        text += "                uniform token info:id = \"UsdPrimvarReader_float\"\n";
+        text += "                string inputs:varname = \"glassIor\"\n";
+        text += "                float outputs:result\n            }\n";
+        text += "            over \"Surface\"\n            {\n";
+        text += std::string("                float inputs:ior = ") + staticIor + "\n";
+        text += "                float inputs:ior.connect = </World/Looks/Glass/Ior.outputs:result>\n";
+        text += "            }\n        }\n    }\n}\n";
+        std::string scene;
+
+        return writeScene("primvarIor.usda", text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
+    // Two half-size balls share the one Glass material; each carries its own constant ior primvar.
+    // Each call writes its own file: a scene is cached by path, so a rewritten file renders as the first.
+    bool renderIorPerPrim(const std::string& renderer,
+                          const char* sceneName,
+                          const char* upperIor,
+                          const char* lowerIor,
+                          std::vector<float>* rgba)
+    {
+        std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n";
+        text += "over \"World\"\n{\n";
+        const char* const names[] = { "Ball", "BallLower" };
+        const char* const offsets[] = { "(0, 1, 0)", "(0, -1, 0)" };
+        const char* const iors[] = { upperIor, lowerIor };
+        for (int i = 0; i < 2; ++i) {
+            text += std::string("    ") + (i == 0 ? "over" : "def Mesh") + " \"" + names[i] + "\"";
+            if (i == 1) {
+                text += " (\n        references = </World/Ball>\n    )";
+            }
+            text += "\n    {\n";
+            text += std::string("        double3 xformOp:translate = ") + offsets[i] + "\n";
+            text += "        float3 xformOp:scale = (0.5, 0.5, 0.5)\n";
+            text += "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n";
+            text += std::string("        float primvars:glassIor = ") + iors[i] + " (\n";
+            text += "            interpolation = \"constant\"\n        )\n    }\n";
+        }
+        text += "    over \"Looks\"\n    {\n        over \"Glass\"\n        {\n";
+        text += "            def Shader \"Ior\"\n            {\n";
+        text += "                uniform token info:id = \"UsdPrimvarReader_float\"\n";
+        text += "                string inputs:varname = \"glassIor\"\n";
+        text += "                float outputs:result\n            }\n";
+        text += "            over \"Surface\"\n            {\n";
+        text += "                float inputs:ior = 1.25\n";
+        text += "                float inputs:ior.connect = </World/Looks/Glass/Ior.outputs:result>\n";
+        text += "            }\n        }\n    }\n}\n";
+        std::string scene;
+
+        return writeScene(sceneName, text, &scene) && renderScene(renderer, scene, rgba);
+    }
+
+    // With reportedClamp, the caches are kept through the render so that the engine stays to report
+    // the indirect clamp it renders with.
     bool renderScene(const std::string& renderer,
                      const std::string& scene,
-                     std::vector<float>* rgba)
+                     std::vector<float>* rgba,
+                     PXR_NS::VtValue* reportedClamp = nullptr)
     {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
@@ -453,16 +575,35 @@ protected:
         if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
             return false;
         }
+        if (_sampleClampIndirect >= 0.) {
+            USDRenderSettings* settingsEffect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+            const RenderSettingsKnobs* knobs = settingsEffect ? settingsEffect->renderSettings() : nullptr;
+            KnobDouble* clamp = knobs ? dynamic_cast<KnobDouble*>(knobs->knob(kCyclesRendererId, kSampleClampIndirectKey).get()) : nullptr;
+            if (!clamp) {
+                ADD_FAILURE() << "the settings node has no Cycles indirect clamp knob";
+
+                return false;
+            }
+            clamp->setValue(_sampleClampIndirect);
+        }
 
         std::list<ImageLayerDesc> layers;
         layers.push_back(ImageLayerDesc::getRGBAComponents());
         std::vector<RenderedPlane> planes;
         std::string error;
+        if (reportedClamp) {
+            appPTR->clearAllCaches();
+        }
         TestWatchdog::setPhase("render");
-        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, !reportedClamp);
         TestWatchdog::setPhase("test body");
         if (!ok) {
             ADD_FAILURE() << error;
+
+            return false;
+        }
+        if (reportedClamp && !HydraRender::engineSetting(dynamic_cast<USDRender*>(node->getEffectInstance().get()), kSampleClampIndirectKey, reportedClamp)) {
+            ADD_FAILURE() << "the USDRender node has no engine after its render";
 
             return false;
         }
@@ -507,6 +648,8 @@ protected:
 
     QTemporaryDir _dir;
     std::vector<float> _rendered;
+    // Negative leaves the Cycles Sample Clamp Indirect knob at its default.
+    double _sampleClampIndirect = -1.;
 };
 
 class USDRenderCyclesPreviewRefractionTest
@@ -597,6 +740,41 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedOpacityOfOneIsOpaque)
     expectOpaque(rgba);
 }
 
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorRefracts)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1.5", "1", &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorOfOneIsPlainTransparency)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kCyclesRendererId, "1", "1.5", &rgba));
+    expectSeenStraightThrough(rgba);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ConnectedIorVariesPerPrim)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "primvarIorPerPrim.usda", "1.5", "1", &rgba));
+    expectBallRegion(rgba, kUpperBallRow, true);
+    expectBallRegion(rgba, kLowerBallRow, false);
+    std::vector<float> swapped;
+    ASSERT_TRUE(renderIorPerPrim(kCyclesRendererId, "primvarIorPerPrimSwapped.usda", "1", "1.5", &swapped));
+    expectBallRegion(swapped, kUpperBallRow, false);
+    expectBallRegion(swapped, kLowerBallRow, true);
+}
+
 TEST_F(USDRenderCyclesPreviewRefractionTest, EmissionSurvivesRefraction)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
@@ -607,6 +785,59 @@ TEST_F(USDRenderCyclesPreviewRefractionTest, EmissionSurvivesRefraction)
     expectRefracted(glass);
     ASSERT_TRUE(render(kCyclesRendererId, kBlueEmissionOpaque, &opaque, "emissive-opaque.usda"));
     expectEmissionUndimmed(glass, opaque);
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, IndirectClampIsOffByDefault)
+{
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    ASSERT_TRUE(bool(settings));
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const RenderSettingsKnobs* knobs = effect->renderSettings();
+    ASSERT_TRUE(knobs != nullptr);
+    KnobDouble* clamp = dynamic_cast<KnobDouble*>(knobs->knob(kCyclesRendererId, kSampleClampIndirectKey).get());
+    ASSERT_TRUE(clamp != nullptr);
+    EXPECT_EQ(0., clamp->getDefaultValue(0));
+    EXPECT_EQ(0., clamp->getValue());
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, ABrightDomeThroughGlassKeepsItsLightByDefault)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n" + kBrightDomeScene;
+    std::string scene;
+    ASSERT_TRUE(writeScene("bright-dome.usda", text, &scene));
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &rgba));
+    EXPECT_GT(brightestThroughTheBall(rgba), 100.f) << "the indirect clamp dims the dome's light through the glass";
+}
+
+TEST_F(USDRenderCyclesPreviewRefractionTest, AnIndirectClampOfTenStillLimitsTheLightThroughGlass)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string text = std::string("#usda 1.0\n(\n    subLayers = [@") + kFixture + "@]\n)\n" + kBrightDomeScene;
+    std::string scene;
+    ASSERT_TRUE(writeScene("bright-dome-clamped.usda", text, &scene));
+    std::vector<float> unclamped;
+    PXR_NS::VtValue offClamp;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &unclamped, &offClamp));
+    EXPECT_EQ(PXR_NS::VtValue(0.f), offClamp);
+    HydraRender::releaseAllCpuEngines();
+    _sampleClampIndirect = 10.;
+    std::vector<float> clamped;
+    PXR_NS::VtValue tenClamp;
+    ASSERT_TRUE(renderScene(kCyclesRendererId, scene, &clamped, &tenClamp));
+    EXPECT_EQ(PXR_NS::VtValue(10.f), tenClamp);
+    // Only light after a bounce is limited: the dome's reflection off the glass's own surface is
+    // direct light and stays, so the clamp is measured against the unclamped render, not as an
+    // absolute bound.
+    const float off = brightestThroughTheBall(unclamped);
+    const float ten = brightestThroughTheBall(clamped);
+    EXPECT_LT(ten, 0.5f * off) << "clamped " << ten << ", unclamped " << off;
 }
 
 // Edits of the glass on one live engine, each on top of the fixture as a downstream node's layer.
@@ -800,6 +1031,41 @@ TEST_F(USDRenderMoonRayPreviewRefractionTest, AnIorOfOneIsPlainTransparency)
     std::vector<float> rgba;
     ASSERT_TRUE(render(kMoonRayRendererId, kIorOne, &rgba));
     expectSeenStraightThrough(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorRefracts)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1.5", "1", &rgba));
+    expectRefracted(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorOfOneIsPlainTransparency)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorFromPrimvar(kMoonRayRendererId, "1", "1.5", &rgba));
+    expectSeenStraightThrough(rgba);
+}
+
+TEST_F(USDRenderMoonRayPreviewRefractionTest, ConnectedIorVariesPerPrim)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::vector<float> rgba;
+    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "primvarIorPerPrim.usda", "1.5", "1", &rgba));
+    expectBallRegion(rgba, kUpperBallRow, true);
+    expectBallRegion(rgba, kLowerBallRow, false);
+    std::vector<float> swapped;
+    ASSERT_TRUE(renderIorPerPrim(kMoonRayRendererId, "primvarIorPerPrimSwapped.usda", "1", "1.5", &swapped));
+    expectBallRegion(swapped, kUpperBallRow, false);
+    expectBallRegion(swapped, kLowerBallRow, true);
 }
 
 TEST_F(USDRenderMoonRayPreviewRefractionTest, PresenceFadesWithoutRefracting)

@@ -240,6 +240,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderPlaceholder.h"
+#include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
@@ -1370,6 +1371,13 @@ AppManager::loadInternal(const CLArgs& cl)
             qDebug() << "Found OpenGL Renderer:" << it->rendererName.c_str() << ", Vendor:" << it->vendorName.c_str()
                      << ", OpenGL Version:" << it->glVersionString.c_str() << ", Max. Texture Size" << it->maxTextureSize <<
                 ",Max GPU Memory:" << printAsRAM(it->maxMemBytes);;
+        }
+        bool anyAccelerated = false;
+        for (const OpenGLRendererInfo& info : _imp->openGLRenderers) {
+            anyAccelerated = anyAccelerated || info.accelerated;
+        }
+        if (!_imp->openGLRenderers.empty() && !anyAccelerated) {
+            StormTextureBudget::limitAnisotropyForSoftwareGL();
         }
     }
     // setenv races with getenv on other threads, and the GPU context starts one, so the token must be set first.

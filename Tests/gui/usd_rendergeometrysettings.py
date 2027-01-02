@@ -239,9 +239,7 @@ try:
         section("Cycles render")
         require(geometry.connectInput(0, read), "connect USDRenderGeometrySettings to USDRead")
         require(settings.connectInput(0, geometry), "connect USDRenderSettings to USDRenderGeometrySettings")
-        ok = yield ("until", lambda: CAMERA in options(param(settings, "camera")), POLL_TIMEOUT_S)
-        require(ok, "the Camera menu lists %s (%r)" % (CAMERA, options(param(settings, "camera"))))
-        require(choose(param(settings, "camera"), CAMERA), "pick the camera")
+        param(settings, "camera").set(CAMERA)
         if not choose(param(settings, "defaultRenderer"), CYCLES_ID):
             report("SKIP Cycles is not available in this build (%r)" % (options(param(settings, "defaultRenderer")),))
             return

@@ -42,6 +42,7 @@
 #include <pxr/usd/sdr/registry.h>
 #include <pxr/usd/sdr/shaderNode.h>
 
+#include "Engine/Nodes/Scene/NoMaterialFallback.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -566,6 +567,7 @@ UtilityMaterialDesc::fallback()
     static const UtilityMaterialDesc desc = []() {
         UtilityMaterialDesc d;
 
+        d.diffuseColor = GfVec3f(NoMaterialFallback::kDiffuseGrey);
         d.diffuseFromDisplayColor = true;
         d.opacityFromDisplayOpacity = true;
 

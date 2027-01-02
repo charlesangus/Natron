@@ -54,7 +54,7 @@ configure(const NATRON_NAMESPACE::NodePtr& settings,
 
         return false;
     }
-    KnobChoice* cameraKnob = dynamic_cast<KnobChoice*>(settings->getKnobByName(kUSDRenderSettingsParamCamera).get());
+    KnobString* cameraKnob = dynamic_cast<KnobString*>(settings->getKnobByName(kUSDRenderSettingsParamCamera).get());
     KnobInt* size = dynamic_cast<KnobInt*>(settings->getKnobByName(kNatronParamFormatSize).get());
     KnobDouble* parKnob = dynamic_cast<KnobDouble*>(settings->getKnobByName(kNatronParamFormatPar).get());
     KnobChoice* policyKnob = dynamic_cast<KnobChoice*>(settings->getKnobByName(kUSDRenderSettingsParamConformPolicy).get());
@@ -64,7 +64,7 @@ configure(const NATRON_NAMESPACE::NodePtr& settings,
         return false;
     }
     if (!camera.empty()) {
-        cameraKnob->setActiveEntry(ChoiceOption(camera, camera, ""));
+        cameraKnob->setValue(camera);
     }
     size->setValue(width, ViewSpec::all(), 0);
     size->setValue(height, ViewSpec::all(), 1);

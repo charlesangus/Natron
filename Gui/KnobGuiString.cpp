@@ -598,6 +598,8 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
             _pickPrimsButton->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/square-mouse-pointer.svg"), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
             _pickPrimsButton->setToolTip((knob->getPrimPathHint() == KnobString::ePrimPathHintPath) ? tr("Picks the prim from the scene of the node's input, or takes the one selected in the 3D view.") : tr("Picks the prims from the scene of the node's input, or takes those selected in the 3D view."));
             _pickPrimsButton->setFocusPolicy(Qt::NoFocus); // exclude from tab focus
+            // GUI tests tell a filtered picker from the panel's other picker buttons by this.
+            _pickPrimsButton->setProperty("natronPrimTypeFilter", QString::fromStdString(knob->getPrimTypeFilter()));
             QObject::connect(_pickPrimsButton, SIGNAL(clicked()), this, SLOT(onPickPrimsClicked()));
             layout->addWidget(_pickPrimsButton);
 
@@ -1037,7 +1039,7 @@ KnobGuiString::onPickPrimsClicked()
     TimeLinePtr timeline = app ? app->getTimeLine() : TimeLinePtr();
     const double time = timeline ? timeline->currentFrame() : 0.;
     const bool multiple = (knob->getPrimPathHint() == KnobString::ePrimPathHintPattern);
-    ScenePrimPickerPopup* popup = new ScenePrimPickerPopup(gui, node, multiple, QString::fromStdString(knob->getValue(0)), time, _pickPrimsButton->window());
+    ScenePrimPickerPopup* popup = new ScenePrimPickerPopup(gui, node, multiple, QString::fromStdString(knob->getValue(0)), time, _pickPrimsButton->window(), knob->getPrimTypeFilter());
     QPointer<KnobGuiString> self(this);
     QObject::connect(popup, &ScenePrimPickerPopup::primsPicked, this, [self](const QStringList& paths) {
         if (self) {

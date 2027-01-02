@@ -110,6 +110,7 @@
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
@@ -1705,6 +1706,8 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> uvOverridesAbsorbed { 0 };
     // The engine's render index, which its texture budget filter is found by; empty without one.
     std::string engineInstanceId;
+    // The FileStampRegistry::reloadCount() the engine last reloaded textures at.
+    std::uint64_t textureReloads = 0;
     // Set by the render thread after a render, read by the main thread to ask for the frames that
     // bring the held textures in.
     std::atomic<bool> texturesOwed { false };
@@ -3343,6 +3346,11 @@ struct SceneViewportRenderer::Implementation {
     // Needs stageMutex and a current GL context, before the frame's first render.
     void streamTextures()
     {
+        const std::uint64_t reloads = FileStampRegistry::instance().reloadCount();
+        if (!engineInstanceId.empty() && (reloads != textureReloads)) {
+            LiveTextureSceneIndex::reloadTextures(std::vector<std::string>(1, engineInstanceId));
+        }
+        textureReloads = reloads;
         StormTextureBudget::sampleFreeVideoMemory();
         StormTextureBudget::StreamPace pace;
         pace.batchBytes = textureBatchBytes;
@@ -3589,6 +3597,7 @@ struct SceneViewportRenderer::Implementation {
         drawFilter = SceneDrawFilter::find(filterInstanceId);
         forgetFilterOverrides();
         engineInstanceId = filterInstanceId;
+        textureReloads = FileStampRegistry::instance().reloadCount();
         if (SceneDrawFilter* filter = get_pointer(drawFilter)) {
             filter->setAdmitting(fillPaced && RenderDelegates::isStorm(rendererId));
             filter->seedRules(drawRules);

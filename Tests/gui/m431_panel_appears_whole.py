@@ -74,8 +74,8 @@ UNFOLD_VALUE = 0.25
 # Tried in turn for a page other than the one a new panel shows, holding unmodified rows.
 UNMODIFIED_PLUGINS = ("Merge", "Transform", "Grade", "Blur", "ColorCorrect")
 HIDE_UNMODIFIED_TIP = "without modifications"
-# A knob row's label is a KnobClickableLabel; other panel labels are plain ClickableLabels.
-LABEL_CLASSES = ("ClickableLabel", "KnobClickableLabel")
+# A knob row's label is a KnobClickableLabel, a ClickableLabel subclass, so matches go through gt.is_a.
+LABEL_CLASS = "ClickableLabel"
 
 PROP_ID = "natronPluginID"
 PROP_SHORTCUT = "natronShortcut"
@@ -422,7 +422,7 @@ try:
         return re.sub(r"<[^>]+>", "", w.text()).strip()
 
     def labels_named(panel, text):
-        return [w for w in panel.findChildren(QLabel) if gt.class_name(w) in LABEL_CLASSES and label_text(w) == text]
+        return [w for w in panel.findChildren(QLabel) if gt.is_a(w, LABEL_CLASS) and label_text(w) == text]
 
     def takes_tab(w):
         return (bool(w.focusPolicy().value & Qt.FocusPolicy.TabFocus.value)
@@ -669,7 +669,7 @@ try:
         shown = set()
         if page is not None:
             for w in page.findChildren(QLabel):
-                if gt.class_name(w) in LABEL_CLASSES and w.isVisible():
+                if gt.is_a(w, LABEL_CLASS) and w.isVisible():
                     shown.add(label_text(w))
             for w in page.findChildren(QAbstractButton):
                 if w.isVisible():
@@ -850,7 +850,7 @@ try:
             if i in (-1, current):
                 continue
             if not [w for w in tabs.widget(i).findChildren(QLabel)
-                    if gt.class_name(w) in LABEL_CLASSES and label_text(w) == p.getLabel()]:
+                    if gt.is_a(w, LABEL_CLASS) and label_text(w) == p.getLabel()]:
                 return p, page
         return None, None
 

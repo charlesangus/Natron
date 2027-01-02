@@ -336,8 +336,8 @@ try:
         set_size(RENDER_SIZE)
         camera = settings.getParam("camera")
         require(camera is not None, "the settings node has a Camera parameter")
-        ok = yield ("until", lambda: "/World/Cam" in options(camera), POLL_TIMEOUT_S)
-        check(ok and choose(camera, "/World/Cam"), "the settings' Camera menu lists /World/Cam (%r)" % (options(camera),))
+        camera.set("/World/Cam")
+        check(camera.get() == "/World/Cam", "the settings' Camera takes /World/Cam (%r)" % (camera.get(),))
         renderer = settings.getParam("defaultRenderer")
         require(renderer is not None, "the settings node has a Default Renderer parameter")
 

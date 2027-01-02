@@ -6,8 +6,8 @@ outside every payload, and builds USDRead -> USDVariant -> USDRenderSettings -> 
 Viewer. Nothing is loaded in the viewer. Checks:
   - with the USDRenderSettings panel open, and then the USDVariant panel, editing USDVariant's
     pattern and filling the menus it moves keeps the main thread's worst gap within STALL_LIMIT_MS;
-    both USDVariant menus fill with a disabled "N unloaded branches not searched" entry, the camera
-    menu lists the camera, and no building's layer is opened (nor does the viewer record a load edit);
+    both USDVariant menus fill with a disabled "N unloaded branches not searched" entry, and no
+    building's layer is opened (nor does the viewer record a load edit);
   - loading one building in the viewer (Scene Graph panel) refills the Variant Sets menu with that
     building's variant set and the Variants menu with its variants, within the stall budget from the
     load's commit on;
@@ -43,7 +43,6 @@ STALL_LOG = os.environ.get("NATRON_STALL_LOG", "")
 WORLD = "/World"
 BLOCK0 = "/World/Block0"
 TARGET = BLOCK0 + "/B0"
-CAMERA = "/World/Cam"
 UNSEARCHED_ID = "<unsearched>"
 UNSEARCHED_TEXT = "unloaded branches not searched"
 VARIANT_SET = "style"
@@ -378,8 +377,7 @@ try:
         check(load_edits() == 0, "the viewer starts with nothing loaded (load edits %r)" % (load_edits(),))
         yield ("sleep", SETTLE_MS)
 
-        # 1. Properties panels and menus with nothing loaded. USDRenderSettings is downstream of
-        # USDVariant, so an edit of USDVariant's pattern refreshes the camera menu too.
+        # 1. Properties panels and menus with nothing loaded.
         section("menus with nothing loaded")
         variant.getParam("variantSet").setValue(VARIANT_SET)
         edit.getParam("primPattern").setValue(TARGET)
@@ -392,8 +390,6 @@ try:
                     POLL_TIMEOUT_S)
         check(ok, "both USDVariant menus show the unsearched entry (sets %r, variants %r)" %
               (options(variant, "variantSets"), options(variant, "variants")))
-        ok = yield ("until", lambda: CAMERA in options(settings, "camera"), POLL_TIMEOUT_S)
-        check(ok, "the camera menu lists %s (got %r)" % (CAMERA, options(settings, "camera")))
         yield ("sleep", SETTLE_MS)
         end_window("editing the pattern and filling the menus with the USDRenderSettings panel open")
 
@@ -426,13 +422,6 @@ try:
 
         for knob in ("variantSets", "variants"):
             refuses_unsearched(variant, knob)
-        camera_options = options(settings, "camera")
-        check(CAMERA in camera_options and UNSEARCHED_ID in camera_options,
-              "the camera menu lists %s and the unsearched entry (got %r)" % (CAMERA, camera_options))
-        panel_opened = yield from open_panel(settings)
-        check(panel_opened, "the USDRenderSettings panel opens again")
-        yield ("sleep", SETTLE_MS)
-        refuses_unsearched(settings, "camera")
         panel_opened = yield from open_panel(variant)
         check(panel_opened, "the USDVariant panel opens again")
         yield ("sleep", SETTLE_MS)

@@ -129,6 +129,9 @@
 #define kUSDVolumeMaterialStormUseEmissionColorField "useEmissionColorField"
 #define kUSDVolumeMaterialStormUseBlackbody "useBlackbody"
 #define kUSDVolumeMaterialStormBlackbodyNormalize "blackbodyNormalize"
+#define kUSDVolumeMaterialStormBlackbodyXyzToWorkingR "blackbodyXyzToWorkingR"
+#define kUSDVolumeMaterialStormBlackbodyXyzToWorkingG "blackbodyXyzToWorkingG"
+#define kUSDVolumeMaterialStormBlackbodyXyzToWorkingB "blackbodyXyzToWorkingB"
 #define kUSDVolumeMaterialStormSecondEmissionField "secondEmissionField"
 #define kUSDVolumeMaterialStormUseSecondEmissionRamp "useSecondEmissionRamp"
 #define kUSDVolumeMaterialStormSecondEmissionRangeMin "secondEmissionRangeMin"
@@ -247,7 +250,19 @@ public:
 
     // A blackbody's colour at kelvin in linear Rec.709 primaries, its luminance relative to the
     // reference temperature's, negative components clamped to 0; black at or below 0 K.
-    static RampColor getBlackbodyEmission(double kelvin);
+    static RampColor getBlackbodyEmissionRec709(double kelvin);
+
+    // As above in the space xyzToWorking takes CIE XYZ D65 to, row-major so that rgb =
+    // xyzToWorking·XYZ, negative components clamped to 0 in that space.
+    static RampColor getBlackbodyEmission(double kelvin,
+                                          const double xyzToWorking[9]);
+
+    // Fills xyzToWorking, row-major, with the inverse of the project working space's matrix to
+    // CIE XYZ D65 (ProjectColorManagement::getWorkingToXYZ). Returns false and leaves it untouched
+    // when holder has no project, or the working space has no such matrix (a log one for example)
+    // or an uninvertible one.
+    static bool getXyzToWorking(const KnobHolder* holder,
+                                double xyzToWorking[9]);
 
     // A blackbody's luminance at kelvin relative to the reference temperature's; 0 at or below 0 K.
     static double getBlackbodyLuminance(double kelvin);

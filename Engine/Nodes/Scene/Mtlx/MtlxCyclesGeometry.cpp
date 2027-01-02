@@ -39,6 +39,7 @@
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/usdShade/udimUtils.h>
 #ifdef NATRON_MTLXCYCLESGEOMETRY_CPP_RESTORE_EMIT
 #undef NATRON_MTLXCYCLESGEOMETRY_CPP_RESTORE_EMIT
 #define emit
@@ -347,10 +348,13 @@ expandImage(MtlxExpansion& e)
     }
     const bool live = asset.GetAssetPath().compare(0, sizeof(kLiveTexturePrefix) - 1, kLiveTexturePrefix) == 0;
     std::string resolved = asset.GetResolvedPath();
+    // A UDIM path resolves through its tiles, and one with none stays an image so that the
+    // live-texture filter gives it the missing colour and warns, rather than the default input.
+    const bool udim = UsdShadeUdimUtils::IsUdimIdentifier(asset.GetAssetPath());
     if (!live && resolved.empty() && !asset.GetAssetPath().empty()) {
-        resolved = ArGetResolver().Resolve(asset.GetAssetPath()).GetPathString();
+        resolved = udim ? UsdShadeUdimUtils::ResolveUdimPath(asset.GetAssetPath(), SdfLayerHandle()) : ArGetResolver().Resolve(asset.GetAssetPath()).GetPathString();
     }
-    if (asset.GetAssetPath().empty() || (!live && resolved.empty())) {
+    if (asset.GetAssetPath().empty() || (!live && resolved.empty() && !udim)) {
         return m.finish(m.in("default", kind));
     }
 
@@ -362,7 +366,11 @@ expandImage(MtlxExpansion& e)
     const std::string va = stringInput(e, "vaddressmode", "periodic");
     std::string extension = extensionOf(ua);
     Value outside;
-    if (ua != va || ua == "constant") {
+    if (udim) {
+        // Cycles picks a UDIM tile from the coordinates' integer part and applies the extension
+        // within it: wrapping an axis into 0..1, or testing it against 0..1, would leave one tile.
+        extension = (ua == va) ? extension : "clamp";
+    } else if (ua != va || ua == "constant") {
         // The extension serves both axes, so the axis that disagrees is wrapped before the lookup.
         // A constant axis is read through the black extension and replaced by the default input
         // wherever its coordinate leaves 0..1; with no constant axis the extension clamps.

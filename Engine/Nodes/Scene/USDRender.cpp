@@ -1317,7 +1317,9 @@ USDRender::getSettingsSummary(double time,
     adoptSettingsGeneration(generation);
     const NodePtr node = getNode();
     const U64 hash = node ? node->getHashValue() : 0;
-    const bool mainThread = onMainThread();
+    // A render planned with a provisional format would be given the format read at render time
+    // by prepareRender() in an image of the provisional one; the render holds the thread anyway.
+    const bool mainThread = onMainThread() && !getFrameArgs();
     U64 scopeKey = 0;
     const bool scoped = settingsScopeKey(time, view, &scopeKey);
     SettingsSummary provisional;
@@ -3354,6 +3356,9 @@ USDRender::render(const RenderActionArgs& args)
 
         return fail(error);
     }
+    if (!outputsMatchSetupFormat(args, setup)) {
+        return discardStaleFormatRender();
+    }
     HydraRender::Request& request = setup.request;
     request.mtlxColour = mtlxColour();
     request.aovPixels = std::set<PXR_NS::TfToken>();
@@ -3519,6 +3524,40 @@ USDRender::render(const RenderActionArgs& args)
 
     return eStatusOK;
 } // USDRender::render
+
+bool
+USDRender::outputsMatchSetupFormat(const RenderActionArgs& args,
+                                   const RenderSetup& setup) const
+{
+    const unsigned int level = args.mappedScale.toMipmapLevel();
+    for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
+        const ImagePtr& image = output.second;
+        // An image of another level, rendered at full scale and downscaled, is sized by its own level.
+        if (!image || (image->getMipmapLevel() != level)) {
+            continue;
+        }
+        if (image->getRoD().toPixelEnclosing(level, image->getPixelAspectRatio()) != setup.pixels) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+StatusEnum
+USDRender::discardStaleFormatRender()
+{
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr abortInfo = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    if (abortInfo && abortInfo->canAbort()) {
+        abortInfo->setAborted();
+
+        return eStatusFailed;
+    }
+    setPersistentMessage(eMessageTypeError, tr("The render settings changed while the frame was being rendered: render it again.").toStdString());
+
+    return eStatusFailed;
+}
 
 void
 USDRender::deepChannelPlan(const SpecAovs* spec,

@@ -523,12 +523,8 @@ try:
         yield ("sleep", SETTLE_MS)
         cam = settings.getParam("camera")
         if not user_scene and cam is not None:
-            ok = yield ("until", lambda: CAMERA in [str(o) for o in cam.getOptions()], POLL_TIMEOUT_S)
-            if ok:
-                cam.set([str(o) for o in cam.getOptions()].index(CAMERA))
-                yield ("sleep", SETTLE_MS)
-            else:
-                report("NOTE %s is not among the settings' cameras %r" % (CAMERA, [str(o) for o in cam.getOptions()]))
+            cam.set(CAMERA)
+            yield ("sleep", SETTLE_MS)
         message = read.getPersistentMessage()
         if message:
             report("NOTE USDRead says %r" % (message,))

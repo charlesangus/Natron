@@ -259,10 +259,8 @@ try:
         headlight = render.getParam("headlight")
         require(headlight is not None, "USDRender has a Headlight parameter")
         headlight.setValue(True)
-        ok = yield ("until", lambda: settings.getParam("camera") is not None
-                    and camera_path("CamNear") in options(settings.getParam("camera")), POLL_TIMEOUT_S)
-        require(ok, "the settings' Camera menu lists the cameras")
         camera = settings.getParam("camera")
+        require(camera is not None, "the settings node has a Camera parameter")
 
         app.addFormat("m289Dicing %dx%d" % (FORMAT_W, FORMAT_H))
         for fmt in (app.getProjectParam("outputFormat"), settings.getParam("NatronParamFormatChoice")):
@@ -286,7 +284,7 @@ try:
                        "MaxSubdivTriangles"):
             check(utility_knob(suffix) is not None, "the Natron Utility settings have a %s parameter" % suffix)
         check(subdivision.getValue() is False, "Subdivision Surfaces is off by default")
-        choose(camera, camera_path("CamNear"))
+        camera.set(camera_path("CamNear"))
 
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
@@ -347,7 +345,7 @@ try:
         section("dolly")
         beat = Heartbeat()
         beat.start()
-        choose(camera, camera_path("CamFar"))
+        camera.set(camera_path("CamFar"))
         ok = yield from settle()
         check_heartbeat(beat, "dollying the camera back")
         check(ok, "the far view renders")
@@ -361,14 +359,14 @@ try:
         beat = Heartbeat()
         beat.start()
         for i in range(ORBIT_STEPS):
-            choose(camera, camera_path(orbit_name(i)))
+            camera.set(camera_path(orbit_name(i)))
             ok = yield from settle()
             check(ok, "orbit step %d renders" % (i + 1))
             save_viewer(gl, "m289-dicing-orbit%d.png" % (i + 1))
         check_heartbeat(beat, "orbiting the camera")
 
         section("back")
-        choose(camera, camera_path("CamNear"))
+        camera.set(camera_path("CamNear"))
         ok = yield from settle()
         check(ok, "returning to the near view renders")
         corner_back, _ = view_of(NEAR_Z)

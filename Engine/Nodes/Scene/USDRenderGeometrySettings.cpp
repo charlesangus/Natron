@@ -29,6 +29,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <QString>
@@ -38,6 +39,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Scene/NoMaterialFallback.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
@@ -47,7 +49,9 @@
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/specializes.h>
 #include <pxr/usd/usdGeom/gprim.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/subset.h>
+#include <pxr/usd/usdGeom/tokens.h>
 
 NATRON_NAMESPACE_ENTER
 
@@ -388,6 +392,10 @@ struct HoldoutVariant {
     PXR_NS::SdfPath path;
     // The material the variant specializes; empty for the default material.
     PXR_NS::SdfPath original;
+    // For the default material, whether its surface reads the prim's displayColor and
+    // displayOpacity.
+    bool readsColor = false;
+    bool readsOpacity = false;
 };
 
 struct HoldoutBinding {
@@ -418,6 +426,25 @@ struct HoldoutPlan {
     PXR_NS::SdfPath scope;
     bool defineScope = false;
 };
+
+bool
+hasPrimvarValue(const PXR_NS::UsdPrim& prim,
+                const PXR_NS::TfToken& name)
+{
+    const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(prim).FindPrimvarWithInheritance(name);
+
+    return primvar && primvar.HasValue();
+}
+
+std::string
+defaultHoldoutName(const HoldoutVariant& variant)
+{
+    if (!variant.readsColor && !variant.readsOpacity) {
+        return kUSDRenderGeometrySettingsDefaultHoldout;
+    }
+
+    return std::string("default") + (variant.readsColor ? "Color" : "") + (variant.readsOpacity ? "Opacity" : "") + "Material" + kUSDRenderGeometrySettingsHoldoutSuffix;
+}
 
 // The purpose of a binding relationship from its name: material:binding[:purpose] for a direct
 // binding and material:binding:collection[:purpose]:<name> for a collection binding.
@@ -455,12 +482,13 @@ isHoldoutMaterial(const PXR_NS::UsdPrim& material)
     return config && config.Get(&holdout) && holdout;
 }
 
-// Whether prim is a holdout variant of original, or of the default material when original is empty,
-// as this node or an upstream one defines it.
+// Whether prim is a holdout variant of original, or of the default material reading the primvars
+// variant names when original is empty, as this node or an upstream one defines it.
 bool
 isHoldoutVariantOf(const PXR_NS::UsdPrim& prim,
-                   const PXR_NS::SdfPath& original)
+                   const HoldoutVariant& variant)
 {
+    const PXR_NS::SdfPath& original = variant.original;
     if (!prim.IsA<PXR_NS::UsdShadeMaterial>() || !isHoldoutMaterial(prim)) {
         return false;
     }
@@ -474,7 +502,12 @@ isHoldoutVariantOf(const PXR_NS::UsdPrim& prim,
         specializesOriginal = specializesOriginal || (arc.GetTargetPrimPath() == original);
     }
 
-    return original.IsEmpty() ? !specializesAny : specializesOriginal;
+    if (!original.IsEmpty()) {
+        return specializesOriginal;
+    }
+
+    return !specializesAny && (prim.GetChild(PXR_NS::TfToken(NoMaterialFallback::kDisplayColorReader)).IsValid() == variant.readsColor)
+        && (prim.GetChild(PXR_NS::TfToken(NoMaterialFallback::kDisplayOpacityReader)).IsValid() == variant.readsOpacity);
 }
 
 PXR_NS::SdfPath
@@ -575,7 +608,7 @@ private:
             const bool stronger = (strength == PXR_NS::UsdShadeTokens->strongerThanDescendants);
             const bool collection = PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(winner);
             if (collection && (own || stronger)) {
-                addToCollection(prim.GetPath(), winner, bound);
+                addToCollection(prim, winner, bound);
 
                 return;
             }
@@ -596,7 +629,7 @@ private:
                 binding.strength = strength;
             }
         }
-        binding.material = variantFor(bound);
+        binding.material = variantFor(bound, prim);
         _plan->bindings.push_back(binding);
     }
 
@@ -606,7 +639,7 @@ private:
      * included. Each prim the original reached keeps resolving through the owner as before, now to
      * the variant.
      **/
-    void addToCollection(const PXR_NS::SdfPath& path,
+    void addToCollection(const PXR_NS::UsdPrim& prim,
                          const PXR_NS::UsdRelationship& winner,
                          const PXR_NS::UsdShadeMaterial& bound)
     {
@@ -621,7 +654,7 @@ private:
             holdout.owner = owner.GetPath();
             holdout.purpose = bindingPurpose(winner);
             holdout.strength = PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(winner);
-            holdout.material = variantFor(bound);
+            holdout.material = variantFor(bound, prim);
             PXR_NS::TfToken relName;
             for (int i = 0;; ++i) {
                 holdout.name = i ? (_collectionName + std::to_string(i)) : _collectionName;
@@ -638,21 +671,35 @@ private:
             order->second.insert(order->second.begin(), relName);
             _plan->collections.push_back(holdout);
         }
-        _plan->collections[added.first->second].includes.push_back(path);
+        _plan->collections[added.first->second].includes.push_back(prim.GetPath());
     }
 
-    PXR_NS::SdfPath variantFor(const PXR_NS::UsdShadeMaterial& bound)
+    /**
+     * A prim bound to no material gets the default variant that reads the same primvars as the
+     * surface NoMaterialFallback would give it, so that its shadows, reflections and bounces keep
+     * the look it had before the holdout.
+     **/
+    PXR_NS::SdfPath variantFor(const PXR_NS::UsdShadeMaterial& bound,
+                               const PXR_NS::UsdPrim& prim)
     {
-        const PXR_NS::SdfPath original = bound ? bound.GetPath() : PXR_NS::SdfPath();
-        const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator found = _variants.find(original);
+        HoldoutVariant variant;
+        variant.original = bound ? bound.GetPath() : PXR_NS::SdfPath();
+        if (!bound) {
+            const PXR_NS::UsdPrim gprim = prim.IsA<PXR_NS::UsdGeomSubset>() ? prim.GetParent() : prim;
+            variant.readsColor = hasPrimvarValue(gprim, PXR_NS::UsdGeomTokens->primvarsDisplayColor);
+            variant.readsOpacity = hasPrimvarValue(gprim, PXR_NS::UsdGeomTokens->primvarsDisplayOpacity);
+        }
+        const VariantKey key(variant.original, variant.readsColor, variant.readsOpacity);
+        const std::map<VariantKey, PXR_NS::SdfPath>::const_iterator found = _variants.find(key);
         if (found != _variants.end()) {
             return found->second;
         }
+        const PXR_NS::SdfPath& original = variant.original;
         // A material inside an instance is an instance proxy whose siblings come from the prototype,
         // so a variant defined next to it would not compose.
         const bool sibling = bound && !bound.GetPrim().IsInstanceProxy();
         const PXR_NS::SdfPath parent = sibling ? original.GetParentPath() : _plan->scope;
-        const std::string base = bound ? (original.GetName() + kUSDRenderGeometrySettingsHoldoutSuffix) : std::string(kUSDRenderGeometrySettingsDefaultHoldout);
+        const std::string base = bound ? (original.GetName() + kUSDRenderGeometrySettingsHoldoutSuffix) : defaultHoldoutName(variant);
         PXR_NS::SdfPath path;
         for (int i = 0;; ++i) {
             path = parent.AppendChild(PXR_NS::TfToken(i ? (base + std::to_string(i)) : base));
@@ -663,8 +710,8 @@ private:
             if (!existing) {
                 break;
             }
-            if (isHoldoutVariantOf(existing, original)) {
-                _variants[original] = path;
+            if (isHoldoutVariantOf(existing, variant)) {
+                _variants[key] = path;
 
                 return path;
             }
@@ -673,8 +720,9 @@ private:
         if ((parent == _plan->scope) && !_stage->GetPrimAtPath(parent)) {
             _plan->defineScope = true;
         }
-        _variants[original] = path;
-        _plan->variants.push_back(HoldoutVariant { path, original });
+        _variants[key] = path;
+        variant.path = path;
+        _plan->variants.push_back(variant);
 
         return path;
     }
@@ -686,7 +734,10 @@ private:
     std::set<PXR_NS::SdfPath> _visited;
     std::set<PXR_NS::SdfPath> _taken;
     std::set<PXR_NS::SdfPath> _reboundOwners;
-    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> _variants;
+    // The original material, and for the default one whether it reads displayColor and
+    // displayOpacity.
+    typedef std::tuple<PXR_NS::SdfPath, bool, bool> VariantKey;
+    std::map<VariantKey, PXR_NS::SdfPath> _variants;
     // Keyed by the winning binding relationship's path.
     std::map<PXR_NS::SdfPath, std::size_t> _collections;
     // Each owner's collection bindings in the order the authored ones leave them, strongest first.
@@ -708,45 +759,50 @@ defineShader(const PXR_NS::UsdStageRefPtr& stage,
     return shader;
 }
 
+bool
+connectOpacity(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& material,
+               PXR_NS::UsdShadeShader surface)
+{
+    PXR_NS::UsdShadeShader opacity = defineShader(stage, material, NoMaterialFallback::kDisplayOpacityReader, "UsdPrimvarReader_float");
+    if (!opacity || !opacity.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayOpacity"))
+        || !opacity.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float).Set(1.f)) {
+        return false;
+    }
+    const PXR_NS::UsdShadeOutput opacityOut = opacity.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float);
+
+    return opacityOut && surface.CreateInput(PXR_NS::TfToken("opacity"), PXR_NS::SdfValueTypeNames->Float).ConnectToSource(opacityOut);
+}
+
 /**
- * The look each renderer gives a prim bound to no material, so that a holdout keeps it in shadows,
- * reflections and bounces: MoonRay's default UsdPreviewSurface reading displayColor and
- * displayOpacity, and Cycles' default diffuse in the object colour. There is no universal surface,
- * so any other renderer falls back to its own default.
+ * The surface NoMaterialFallback gives a prim bound to no material in every renderer, so that a
+ * holdout keeps the prim's look in shadows, reflections and bounces: a UsdPreviewSurface at its
+ * defaults whose diffuseColor reads displayColor, or is a constant grey where the prims have none,
+ * and whose opacity reads displayOpacity only where they have it.
  **/
 bool
 authorDefaultSurface(const PXR_NS::UsdStageRefPtr& stage,
-                     const PXR_NS::UsdShadeMaterial& material)
+                     const PXR_NS::UsdShadeMaterial& material,
+                     const HoldoutVariant& variant)
 {
     const PXR_NS::SdfPath path = material.GetPath();
     PXR_NS::UsdShadeShader surface = defineShader(stage, path, "surface", "UsdPreviewSurface");
-    PXR_NS::UsdShadeShader color = defineShader(stage, path, "displayColor", "UsdPrimvarReader_float3");
-    PXR_NS::UsdShadeShader opacity = defineShader(stage, path, "displayOpacity", "UsdPrimvarReader_float");
-    PXR_NS::UsdShadeShader diffuse = defineShader(stage, path, "cyclesSurface", "cycles_diffuse_bsdf");
-    PXR_NS::UsdShadeShader objectInfo = defineShader(stage, path, "cyclesObjectInfo", "cycles_object_info");
-    if (!surface || !color || !opacity || !diffuse || !objectInfo) {
+    const PXR_NS::UsdShadeOutput surfaceOut = surface ? surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token) : PXR_NS::UsdShadeOutput();
+    if (!surfaceOut || !material.CreateSurfaceOutput().ConnectToSource(surfaceOut)) {
         return false;
     }
-    const bool readers = color.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayColor"))
-        && color.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float3).Set(PXR_NS::GfVec3f(0.5f, 0.5f, 0.5f))
-        && opacity.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayOpacity"))
-        && opacity.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float).Set(1.f);
+    const PXR_NS::UsdShadeInput diffuseColor = surface.CreateInput(PXR_NS::TfToken("diffuseColor"), PXR_NS::SdfValueTypeNames->Color3f);
+    if (!variant.readsColor) {
+        return diffuseColor.Set(PXR_NS::GfVec3f(NoMaterialFallback::kDiffuseGrey)) && (!variant.readsOpacity || connectOpacity(stage, path, surface));
+    }
+    PXR_NS::UsdShadeShader color = defineShader(stage, path, NoMaterialFallback::kDisplayColorReader, "UsdPrimvarReader_float3");
+    if (!color || !color.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String).Set(std::string("displayColor"))
+        || !color.CreateInput(PXR_NS::TfToken("fallback"), PXR_NS::SdfValueTypeNames->Float3).Set(PXR_NS::GfVec3f(NoMaterialFallback::kDiffuseGrey))) {
+        return false;
+    }
     const PXR_NS::UsdShadeOutput colorOut = color.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float3);
-    const PXR_NS::UsdShadeOutput opacityOut = opacity.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float);
-    const PXR_NS::UsdShadeOutput surfaceOut = surface.CreateOutput(PXR_NS::TfToken("surface"), PXR_NS::SdfValueTypeNames->Token);
-    const bool moonray = readers && colorOut && opacityOut && surfaceOut
-        && surface.CreateInput(PXR_NS::TfToken("roughness"), PXR_NS::SdfValueTypeNames->Float).Set(0.3f)
-        && surface.CreateInput(PXR_NS::TfToken("diffuseColor"), PXR_NS::SdfValueTypeNames->Color3f).ConnectToSource(colorOut)
-        && surface.CreateInput(PXR_NS::TfToken("opacity"), PXR_NS::SdfValueTypeNames->Float).ConnectToSource(opacityOut)
-        && material.CreateSurfaceOutput(PXR_NS::TfToken("moonray")).ConnectToSource(surfaceOut);
 
-    const PXR_NS::UsdShadeOutput objectColor = objectInfo.CreateOutput(PXR_NS::TfToken("color"), PXR_NS::SdfValueTypeNames->Color3f);
-    const PXR_NS::UsdShadeOutput bsdf = diffuse.CreateOutput(PXR_NS::TfToken("BSDF"), PXR_NS::SdfValueTypeNames->Token);
-    const bool cycles = objectColor && bsdf
-        && diffuse.CreateInput(PXR_NS::TfToken("color"), PXR_NS::SdfValueTypeNames->Color3f).ConnectToSource(objectColor)
-        && material.CreateSurfaceOutput(PXR_NS::TfToken("cycles")).ConnectToSource(bsdf);
-
-    return moonray && cycles;
+    return colorOut && diffuseColor.ConnectToSource(colorOut) && (!variant.readsOpacity || connectOpacity(stage, path, surface));
 } // authorDefaultSurface
 
 bool
@@ -763,7 +819,7 @@ authorHoldout(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterial::Define(stage, variant.path);
         bool authored = bool(material);
         if (authored && variant.original.IsEmpty()) {
-            authored = authorDefaultSurface(stage, material);
+            authored = authorDefaultSurface(stage, material, variant);
         } else if (authored) {
             // A specialize is the weakest arc, so the config authored here wins over the original's.
             authored = material.GetPrim().GetSpecializes().AddSpecialize(variant.original);

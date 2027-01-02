@@ -793,6 +793,14 @@ public:
     void setActiveEntryAndNotify(const ChoiceOption& opt, ValueChangedReasonEnum reason);
 
     /**
+     * @brief Choosing \p index when it is already the value but the active entry is another one,
+     * which the menu no longer lists at that index: makes the entry at \p index active and
+     * reports the value change, which setting the unchanged index would drop. Returns whether it
+     * did; otherwise the caller sets the index as usual.
+     **/
+    bool chooseEntryAtCurrentIndex(int index, ValueChangedReasonEnum reason);
+
+    /**
      * @brief When set, a name matches an entry only by an identical ID, without the looser
      * matching restoring a choice otherwise allows, so a name the menu lacks stays the unlisted
      * active entry. For menus of external names, such as OpenColorIO displays, where a similar
@@ -862,8 +870,9 @@ public:
 
     /**
      * @brief When set, the user picking the entry that is already selected still calls
-     * knobChanged, as a user edit. For a menu that stands for state it does not hold itself,
-     * such as whether the user chose its value at all.
+     * knobChanged, as a user edit, and setValueFromID() naming it does too, as an internal
+     * edit. For a menu that stands for state it does not hold itself, such as whether the user
+     * chose its value at all.
      **/
     void setNotifiesOnReselect(bool notifies)
     {
@@ -874,6 +883,13 @@ public:
     {
         return _notifiesOnReselect;
     }
+
+    /**
+     * @brief The entry already selected picked again: calls knobChanged with the reason and, for a
+     * knob that evaluates on change, asks for a render. Nothing the render reads has changed, so a
+     * render under way is left to finish rather than aborted as stale.
+     **/
+    void notifyReselect(ValueChangedReasonEnum reason);
 
     /// set the KnobChoice value from the label
     ValueChangedReturnCodeEnum setValueFromID(const std::string & value,
@@ -1253,6 +1269,21 @@ public:
         return _primPathHint;
     }
 
+    /**
+     * @brief The prim type the knob's picker lists, as a TfType name such as UsdGeomCamera: only
+     * prims of that type or one derived from it, with their ancestors to reach them. Empty lists
+     * every prim.
+     **/
+    void setPrimTypeFilter(const std::string& typeName)
+    {
+        _primTypeFilter = typeName;
+    }
+
+    const std::string& getPrimTypeFilter() const
+    {
+        return _primTypeFilter;
+    }
+
     // The field holds a geometry group pattern read against the detail on input geoGroupInput;
     // geoGroupTypeKnob, when set, names the choice knob whose option id picks the element class.
     void setGeoGroupHint(const std::string& geoGroupTypeKnob,
@@ -1343,6 +1374,7 @@ private:
     bool _isLabel;
     bool _isCustom;
     PrimPathHintEnum _primPathHint = ePrimPathHintNone;
+    std::string _primTypeFilter;
     bool _geoGroupHint = false;
     std::string _geoGroupTypeKnob;
     int _geoGroupInput = 0;

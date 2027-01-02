@@ -245,6 +245,17 @@ def class_name(w):
     return w.metaObject().className().split("::")[-1]
 
 
+def is_a(w, name):
+    """Whether w's class or one of its bases is name, without its namespace: QObject.inherits()
+    needs the namespaced name."""
+    meta = w.metaObject()
+    while meta is not None:
+        if meta.className().split("::")[-1] == name:
+            return True
+        meta = meta.superClass()
+    return False
+
+
 _menu_owners = {}
 
 

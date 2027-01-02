@@ -36,6 +36,9 @@
 #include <string>
 #include <utility>
 
+#include <QCoreApplication>
+#include <QThread>
+
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h" // PythonGILUnlocker
 #include "Engine/Curve.h"
@@ -2459,6 +2462,9 @@ ChoiceParam::set(int x)
     if (!knob) {
         return;
     }
+    if (knob->chooseEntryAtCurrentIndex(x, eValueChangedReasonNatronInternalEdited)) {
+        return;
+    }
     knob->setValue(x, ViewSpec::current(), 0);
 }
 
@@ -2518,6 +2524,9 @@ ChoiceParam::setValue(int value)
     }
     KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
+        return;
+    }
+    if (knob->chooseEntryAtCurrentIndex(value, eValueChangedReasonNatronInternalEdited)) {
         return;
     }
     knob->setValue(value, ViewSpec::current(), 0);
@@ -2611,7 +2620,13 @@ ChoiceParam::restoreDefaultValue()
     if (!knob) {
         return;
     }
+    const bool atDefault = knob->getValue() == knob->getDefaultValue(0);
     knob->resetToDefaultValueWithoutSecretNessAndEnabledNess(0);
+    // A reset that leaves the index alone changes nothing the node is told of, but a menu whose
+    // node tracks how its entry was chosen must still hear of it, as a reset from the panel does.
+    if (atDefault && knob->getNotifiesOnReselect() && (QThread::currentThread() == qApp->thread())) {
+        knob->notifyReselect(eValueChangedReasonRestoreDefault);
+    }
 }
 
 void

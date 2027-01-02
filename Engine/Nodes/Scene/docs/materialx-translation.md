@@ -290,6 +290,31 @@ Why the spike has no Storm appearance result. These are harness limits, not Mate
 
 A Storm look check belongs with M445 - USDOpenPBR Node's own UAT.
 
+## 8. UDIM files
+
+A texture file whose path holds `<UDIM>` names a set of tiles on disk, one per 1x1 square of texture space: tile 1001 covers u and v from 0 to 1, 1002 the square to its right, and 1011 the one above 1001. `UdimFileTiles` lists the tiles of such a path, resolving each tile's file. A set need not fill every tile: one covering 1001-1002 and 1011-1012 is as valid as one covering 1001-1004. Each delegate then lays the tiles out in its own way, in the live-texture filter (`LiveTextureSceneIndex`), which runs on the network after the MaterialX translation.
+
+**Relative paths.** A relative path is anchored as USD anchors an asset path: to the layer that authors it, or with no layer to the working directory, where the asset resolver looks for an unanchored path.
+
+**Listing cost.** Hydra filters a material again on every read of its network, so each filter keeps the tiles it listed for a path and lists them again only once the directory holding the tile files has changed, and while that directory's time is too recent to tell. A new tile inside a directory named by the token is seen once the material is removed. Each warning about a set is posted once, until what it says changes or its material goes.
+
+**Cycles.** Cycles loads only the tiles an image node lists, and hdCycles lists none for a file on disk. The filter sets the `tiles` parameter of every `cycles_image_texture` with a UDIM file to the tiles on disk, and that covers MaterialX `image` and `tiledimage` nodes, which the Cycles backend expands into `image_texture`. The expansion keeps the `<UDIM>` token and resolves the path through its tiles (`UsdShadeUdimUtils::ResolveUdimPath`). A UDIM file with no tile on disk still becomes an image node rather than the node's `default` input, so that the filter can give it the missing colour.
+
+**Storm.** Storm binds a UDIM file as a texture array, which the shader MaterialX generates for an image node samples as one texture, so that material would not compile. The filter expands each MaterialX UDIM image into one image node per tile, with the texture coordinates moved into that tile's square, and a chain of `ifequal` nodes keeps the tile the coordinates fall in. Each tile takes a texture unit, and a material has what the GPU gives a fragment shader (`GL_MAX_TEXTURE_IMAGE_UNITS`, read when Storm's GL context is set up, 16 until then) less the five Storm keeps. A material whose tiles would need more than that gets the missing colour and a warning. `UsdUVTexture` UDIM files go to Storm as authored, since Storm finds their tiles itself. A live `natron://` UDIM set read by a MaterialX image node is not expanded, so Storm cannot sample it.
+
+**MoonRay.** The MaterialX image shaders (`ND_image_*`, `ND_tiledimage_*` in materialx_shaders) see `<UDIM>` in their `file` input and read it through MoonRay's `UdimTexture`, but only in scalar mode: their vectorized shader returns the fatal colour for every UDIM file, and MoonRay picks vectorized by default. The filter therefore expands each MaterialX UDIM image per tile as it does for Storm, with MoonRay's own shaders for the nodes it adds. MoonRay's `ND_texcoord_vector2` returns v negated, so the coordinates it reads for an image with no `texcoord` connection are flipped back. The end of the `ifequal` chain is the image's `default` input, black unless authored, so that gaps and coordinates outside the set read as an image node with no file does. A `UsdUVTexture` or `ImageMap` UDIM file goes to MoonRay's image map as authored, which reads the tiles itself; an `ImageMap` is set to give its `default_color`, black unless authored, where it finds no tile.
+
+**Missing tiles.**
+
+| Case | Cycles | Storm | MoonRay |
+|---|---|---|---|
+| Gap between tiles | magenta (Cycles' kernel draws a tile it was not given in its missing-image colour), no warning | black (sampled as zero), no warning | the image's `default` input, black unless authored, no warning |
+| No tile on disk at all | whole texture magenta, warning | whole texture magenta, warning | whole texture magenta, warning |
+
+A gap is not an error, so it is not warned of: geometry laid out on a sparse set has no texture coordinates there. Only a set with no tile on disk at all, or a live tile that failed to render, shows the missing colour with a warning.
+
+**Reloading.** Each renderer keeps the textures it has loaded by their paths. The reload button of a file knob records a reload of its path (`FileStampRegistry::noteReload`): the live-texture filter then lists the set's tiles again and names each reloaded file by another spelling of the same path, one per reload (`dir/./file`, `dir//./file`, ...), and the renderers that are already running have the materials reading it dirtied, so each reads the file again as if its path had changed.
+
 ## Bundle and search paths
 
 The bundle provides:

@@ -32,6 +32,7 @@
 #include <string>
 #include <utility>
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
@@ -40,6 +41,8 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -406,6 +409,27 @@ blackbodyWeights()
     return weights;
 }
 
+// CIE XYZ D65 to linear Rec.709, row-major: the colour of a working space with no matrix.
+const double kXyzToRec709[9] = { 3.2404542, -1.5371385, -0.4985314,
+                                 -0.9692660, 1.8760108, 0.0415560,
+                                 0.0556434, -0.2040259, 1.0572252 };
+
+// A project with a config and a working space that authoring cannot convert into, so falls back
+// to Rec.709: no project or config is the long-standing Rec.709 case, which goes unreported.
+bool
+workingSpaceFallsBackToRec709(const KnobHolder* holder)
+{
+    const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    if (!cm || !cm->getConfig() || project->getWorkingColorSpace().empty()) {
+        return false;
+    }
+    double xyzToWorking[9];
+
+    return !USDVolumeMaterial::getXyzToWorking(holder, xyzToWorking);
+}
+
 std::array<double, 3>
 blackbodyXYZ(double kelvin)
 {
@@ -436,14 +460,51 @@ USDVolumeMaterial::getBlackbodyWeights(int index)
 }
 
 USDVolumeMaterial::RampColor
-USDVolumeMaterial::getBlackbodyEmission(double kelvin)
+USDVolumeMaterial::getBlackbodyEmissionRec709(double kelvin)
+{
+    return getBlackbodyEmission(kelvin, kXyzToRec709);
+}
+
+USDVolumeMaterial::RampColor
+USDVolumeMaterial::getBlackbodyEmission(double kelvin,
+                                        const double xyzToWorking[9])
 {
     const std::array<double, 3> xyz = blackbodyXYZ(kelvin);
-    const double r = 3.2404542 * xyz[0] - 1.5371385 * xyz[1] - 0.4985314 * xyz[2];
-    const double g = -0.9692660 * xyz[0] + 1.8760108 * xyz[1] + 0.0415560 * xyz[2];
-    const double b = 0.0556434 * xyz[0] - 0.2040259 * xyz[1] + 1.0572252 * xyz[2];
+    RampColor rgb;
+    for (int r = 0; r < 3; ++r) {
+        const double value = xyzToWorking[3 * r] * xyz[0] + xyzToWorking[3 * r + 1] * xyz[1] + xyzToWorking[3 * r + 2] * xyz[2];
+        rgb[r] = (float)(std::max)(value, 0.);
+    }
 
-    return { (float)(std::max)(r, 0.), (float)(std::max)(g, 0.), (float)(std::max)(b, 0.) };
+    return rgb;
+}
+
+bool
+USDVolumeMaterial::getXyzToWorking(const KnobHolder* holder,
+                                   double xyzToWorking[9])
+{
+    const AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    double m[9];
+    if (!cm || !cm->getWorkingToXYZ(m)) {
+        return false;
+    }
+    const double c0 = m[4] * m[8] - m[5] * m[7];
+    const double c1 = m[5] * m[6] - m[3] * m[8];
+    const double c2 = m[3] * m[7] - m[4] * m[6];
+    const double det = m[0] * c0 + m[1] * c1 + m[2] * c2;
+    if (!(std::fabs(det) > 0.) || !std::isfinite(det)) {
+        return false;
+    }
+    const double inverse[9] = { c0, m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+                                c1, m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+                                c2, m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3] };
+    for (int i = 0; i < 9; ++i) {
+        xyzToWorking[i] = inverse[i] / det;
+    }
+
+    return true;
 }
 
 double
@@ -536,10 +597,12 @@ USDVolumeMaterial::initializeKnobs()
                                 "brightness. Storm: the Planck spectrum summed in the shader. MoonRay: an OpenVdbMap of the "
                                 "bound volume's temperature grid through a RampMap tabulating the Planck colour into "
                                 "emission_color, which MoonRay multiplies by the field bound as emission. Emission Grid, "
-                                "Emission Color Field, Emission Strength and Emission Color do not apply. Unlike the "
-                                "other colours of this node, the Planck colour is not in the project working space: "
-                                "Storm and MoonRay give it in linear Rec.709, Cycles in the scene_linear space of its "
-                                "colour configuration, so the renderers agree only while that is linear Rec.709.")
+                                "Emission Color Field, Emission Strength and Emission Color do not apply. Like the "
+                                "other colours of this node, the Planck colour is in the project working space; a "
+                                "working space with no linear matrix to CIE XYZ, such as a log one, gives linear "
+                                "Rec.709 and a warning. Cycles converts it into the scene_linear space of the "
+                                "preferences' colour configuration, not the project's, so it matches the other "
+                                "renderers only while the two are the same space.")
                                  .arg(kStormRampStops));
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("grid", tr("Grid").toStdString(), ""));
@@ -684,6 +747,21 @@ USDVolumeMaterial::initializeKnobs()
     _scatterEmissionStrength = makeDoubleKnob(this, page, tr("Scatter Emission Strength"), kUSDVolumeMaterialParamScatterEmissionStrength,
                                               tr("How much light the scatter emission gives off, scaling the scatter field's values."),
                                               1., 0., DBL_MAX, 10.);
+
+    // The Planck colour is authored in the project working space: the project pushes its config
+    // and working space into these, which changes the node's hash and so re-authors the layer.
+    KnobStringPtr configFile = AppManager::createKnob<KnobString>(this, tr("Ocio Config File"));
+    configFile->setName("ocioConfigFile");
+    configFile->setAnimationEnabled(false);
+    configFile->setIsPersistent(false);
+    configFile->setSecret(true);
+    page->addKnob(configFile);
+    KnobStringPtr workingSpace = AppManager::createKnob<KnobString>(this, tr("Ocio Working Space"));
+    workingSpace->setName("ocioWorkingSpace");
+    workingSpace->setAnimationEnabled(false);
+    workingSpace->setIsPersistent(false);
+    workingSpace->setSecret(true);
+    page->addKnob(workingSpace);
 } // USDVolumeMaterial::initializeKnobs
 
 bool
@@ -741,6 +819,10 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     const std::string emissionColorField = emissionColorFieldKnob->getValue();
     const std::string temperatureField = temperatureFieldKnob->getValue();
     const bool normalize = normalizeKnob->getValue();
+    double xyzToWorking[9];
+    if (!getXyzToWorking(this, xyzToWorking)) {
+        std::copy(kXyzToRec709, kXyzToRec709 + 9, xyzToWorking);
+    }
     const std::string secondField = secondFieldKnob->getValue();
     const bool secondRamp = (secondModeKnob->getValue() == (int)eUSDVolumeMaterialSecondEmissionModeRamp);
     const std::string scatterField = scatterFieldKnob->getValue();
@@ -1171,10 +1253,10 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
                 return positions;
             };
-            const auto colorsAt = [&kelvinAt](double frame) {
+            const auto colorsAt = [&kelvinAt, &xyzToWorking](double frame) {
                 PXR_NS::VtVec3fArray colors(kMoonRayBlackbodyStops);
                 for (int i = 0; i < kMoonRayBlackbodyStops; ++i) {
-                    const RampColor rgb = getBlackbodyEmission(kelvinAt(frame, i));
+                    const RampColor rgb = getBlackbodyEmission(kelvinAt(frame, i), xyzToWorking);
                     colors[i] = PXR_NS::GfVec3f(rgb[0], rgb[1], rgb[2]);
                 }
 
@@ -1443,6 +1525,15 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
             return true;
         };
         const auto blackbodyOk = [&]() {
+            const char* const rowNames[3] = { kUSDVolumeMaterialStormBlackbodyXyzToWorkingR, kUSDVolumeMaterialStormBlackbodyXyzToWorkingG,
+                                              kUSDVolumeMaterialStormBlackbodyXyzToWorkingB };
+            for (int r = 0; r < 3; ++r) {
+                const PXR_NS::UsdShadeInput row = volume.CreateInput(PXR_NS::TfToken(rowNames[r]), PXR_NS::SdfValueTypeNames->Float3);
+                if (!row || !row.Set(PXR_NS::GfVec3f((float)xyzToWorking[3 * r], (float)xyzToWorking[3 * r + 1], (float)xyzToWorking[3 * r + 2]))) {
+                    return false;
+                }
+            }
+
             return setOn(volume, kUSDVolumeMaterialStormUseBlackbody)
                 && setConstant(volume, kUSDVolumeMaterialStormBlackbodyNormalize, normalize ? 1. : 0.)
                 && setFloat(volume, kUSDVolumeMaterialParamKelvinMin, kelvinMin)
@@ -1552,9 +1643,15 @@ USDVolumeMaterial::renderScene(const SceneRenderActionArgs& /*args*/,
     }
     const KnobChoicePtr mode = _emissionMode.lock();
     const KnobStringPtr temperatureField = _temperatureField.lock();
-    if (mode && temperatureField && (mode->getValue() == (int)eUSDVolumeMaterialEmissionModeBlackbody) && temperatureField->getValue().empty()) {
+    const bool blackbody = mode && (mode->getValue() == (int)eUSDVolumeMaterialEmissionModeBlackbody);
+    if (blackbody && temperatureField && temperatureField->getValue().empty()) {
         setPersistentMessage(eMessageTypeWarning,
                              tr("Emission Mode is Blackbody but Temperature Field is empty, so the volume gives off no light.").toStdString());
+    } else if (blackbody && workingSpaceFallsBackToRec709(this)) {
+        setPersistentMessage(eMessageTypeWarning,
+                             tr("The project working space has no linear matrix to CIE XYZ, so the blackbody colour is "
+                                "linear Rec.709.")
+                                 .toStdString());
     } else {
         clearPersistentMessage(false);
     }

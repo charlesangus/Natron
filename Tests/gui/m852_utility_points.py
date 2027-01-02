@@ -304,10 +304,7 @@ try:
 
     def load(name):
         param(read, "filename").setValue(stages[name])
-        ok = yield ("until", lambda: "/World/Cam" in options(param(settings, "camera")), POLL_TIMEOUT_S)
-        require(ok, "the settings' Camera menu lists /World/Cam (it lists %r; GeoToUSD says %r)"
-                % (options(param(settings, "camera")), str(to_usd.getPersistentMessage() or "")))
-        choose(param(settings, "camera"), "/World/Cam")
+        param(settings, "camera").set("/World/Cam")
         yield ("sleep", SETTLE_MS)
 
     def matrix(label, cells, viewed=()):

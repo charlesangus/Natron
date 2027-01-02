@@ -81,6 +81,15 @@ void setConfiguredBudgetMB(std::uint64_t megabytes);
 void noteCurrentGLContext();
 
 /**
+ * @brief Limits Storm's samplers to plain (isotropic) filtering, without overriding a value the
+ * user set in HGI_MAX_ANISOTROPY. For software GL renderers: llvmpipe returns NaN from an
+ * anisotropic sample whose coordinates do not change across the pixel, as on a mesh without st.
+ * OpenUSD reads the limit once, at the first sampler made, and setenv races with getenv on other
+ * threads, so call it only during startup, before other threads and any Storm engine exist.
+ **/
+void limitAnisotropyForSoftwareGL();
+
+/**
  * @brief Samples what the GPU behind the current GL context has free, for the automatic budget.
  *
  * Call it on Storm's thread, with its context current, before each render: textures a render

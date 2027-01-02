@@ -46,6 +46,7 @@
 
 #include "CyclesTestUtils.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/NoMaterialFallback.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/ScenePayload.h"
 
@@ -108,19 +109,19 @@ moonRayOrSkip()
     return false;
 }
 
-// A constant white latlong for the dome, as Storm lights nothing with a dome that has no texture.
-class WhiteEnvironment {
+// A constant latlong of value, white by default, for the textured dome cases.
+class ConstantEnvironment {
 public:
-    WhiteEnvironment()
+    explicit ConstantEnvironment(float value = 1.f)
     {
         static int counter = 0;
-        _dir = std::filesystem::temp_directory_path() / ("cycles_light_levels_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
+        _dir = std::filesystem::temp_directory_path() / ("light_levels_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
         std::filesystem::create_directories(_dir);
-        _path = (_dir / "white.exr").string();
+        _path = (_dir / "constant.exr").string();
 
         const int width = 64;
         const int height = 32;
-        const std::vector<float> pixels(width * height * 3, 1.f);
+        const std::vector<float> pixels(width * height * 3, value);
         std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(_path);
         if (!out) {
             ADD_FAILURE() << OIIO::geterror();
@@ -133,7 +134,7 @@ public:
         EXPECT_TRUE(out->close()) << out->geterror();
     }
 
-    ~WhiteEnvironment()
+    ~ConstantEnvironment()
     {
         std::error_code ignored;
         std::filesystem::remove_all(_dir, ignored);
@@ -149,18 +150,82 @@ private:
     std::string _path;
 };
 
-// A grey diffuse card at z = 0 facing +Z, far wider than the frame of a camera at z = 10 looking
-// down -Z, lit by light alone; a stage of metersPerUnit other than 1 scales the card, the clipping
-// range and the camera distance by 1 / metersPerUnit, so the same metres are in view. The surface has no specular (an IOR of 1 for Cycles, which takes
-// no specular colour), so each pixel is albedo / pi times the irradiance there.
+enum CardMaterial {
+    // The grey diffuse surface below.
+    eCardMaterialGrey,
+    // No material and no binding, so the renderer's fallback for unbound geometry shades the card.
+    eCardMaterialNone,
+    // A UsdPreviewSurface with only its diffuseColor authored, at the grey unbound geometry falls
+    // back to without displayColor.
+    eCardMaterialPreviewSurface,
+};
+
+enum CardShape {
+    eCardShapeMesh,
+    // An implicit Plane of the same extent, which some delegates turn into a mesh themselves.
+    eCardShapePlane,
+};
+
+// A card at z = 0 facing +Z, far wider than the frame of a camera at z = 10 looking down -Z, lit
+// by light alone; a stage of metersPerUnit other than 1 scales the card, the clipping range and the
+// camera distance by 1 / metersPerUnit, so the same metres are in view. With eCardMaterialGrey the
+// surface has no specular (an IOR of 1 for Cycles, which takes no specular colour), so each pixel is
+// albedo / pi times the irradiance there. A non-empty displayColor, a color3f such as
+// "(0.5, 0.25, 0.1)", is authored on the card as a constant primvar. With eCardShapePlane the
+// card is an implicit Plane rather than a mesh.
 inline std::string
-litCard(const std::string& light, double metersPerUnit)
+litCard(const std::string& light,
+        double metersPerUnit,
+        CardMaterial material = eCardMaterialGrey,
+        const std::string& displayColor = std::string(),
+        CardShape shape = eCardShapeMesh)
 {
     const double s = 1. / metersPerUnit;
     const std::string clip = std::to_string(0.1 * s) + ", " + std::to_string(1000. * s);
     const std::string eye = std::to_string(10. * s);
     const std::string half = std::to_string(50. * s);
     const std::string corner[4] = { "(-" + half + ", -" + half + ", 0)", "(" + half + ", -" + half + ", 0)", "(" + half + ", " + half + ", 0)", "(-" + half + ", " + half + ", 0)" };
+    const std::string color = displayColor.empty() ? std::string() : "        color3f[] primvars:displayColor = [" + displayColor + "] (interpolation = \"constant\")\n";
+    const std::string binding = (material == eCardMaterialNone) ? std::string() : "        rel material:binding = </World/Look>\n";
+    const std::string grey = std::to_string(NoMaterialFallback::kDiffuseGrey);
+    const std::string extent = std::to_string(100. * s);
+    const std::string card = (shape == eCardShapePlane)
+        ? "    def Plane \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+          "        uniform token axis = \"Z\"\n"
+          "        double width = "
+            + extent + "\n" + "        double length = " + extent + "\n"
+        : "    def Mesh \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+          "        uniform token subdivisionScheme = \"none\"\n"
+          "        int[] faceVertexCounts = [4]\n"
+          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+          "        point3f[] points = ["
+            + corner[0] + ", " + corner[1] + ", " + corner[2] + ", " + corner[3] + "]\n"
+            + "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n";
+    std::string look;
+    if (material == eCardMaterialGrey) {
+        look = "    def Material \"Look\" {\n"
+               "        token outputs:surface.connect = </World/Look/Surface.outputs:surface>\n"
+               "        def Shader \"Surface\" {\n"
+               "            uniform token info:id = \"UsdPreviewSurface\"\n"
+               "            color3f inputs:diffuseColor = (0.8, 0.8, 0.8)\n"
+               "            int inputs:useSpecularWorkflow = 1\n"
+               "            color3f inputs:specularColor = (0, 0, 0)\n"
+               "            float inputs:roughness = 1\n"
+               "            float inputs:ior = 1\n"
+               "            token outputs:surface\n"
+               "        }\n"
+               "    }\n";
+    } else if (material == eCardMaterialPreviewSurface) {
+        look = "    def Material \"Look\" {\n"
+               "        token outputs:surface.connect = </World/Look/Surface.outputs:surface>\n"
+               "        def Shader \"Surface\" {\n"
+               "            uniform token info:id = \"UsdPreviewSurface\"\n"
+               "            color3f inputs:diffuseColor = ("
+            + grey + ", " + grey + ", " + grey + ")\n"
+            + "            token outputs:surface\n"
+              "        }\n"
+              "    }\n";
+    }
 
     return "#usda 1.0\n"
            "(\n"
@@ -178,45 +243,22 @@ litCard(const std::string& light, double metersPerUnit)
         + "        double3 xformOp:translate = (0, 0, " + eye + ")\n"
         + "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
           "    }\n"
-          "    def Mesh \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-          "        uniform token subdivisionScheme = \"none\"\n"
-          "        int[] faceVertexCounts = [4]\n"
-          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
-          "        point3f[] points = ["
-        + corner[0] + ", " + corner[1] + ", " + corner[2] + ", " + corner[3] + "]\n"
-        + "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n"
-          "        rel material:binding = </World/Grey>\n"
-          "    }\n"
-          "    def Material \"Grey\" {\n"
-          "        token outputs:surface.connect = </World/Grey/Surface.outputs:surface>\n"
-          "        def Shader \"Surface\" {\n"
-          "            uniform token info:id = \"UsdPreviewSurface\"\n"
-          "            color3f inputs:diffuseColor = (0.8, 0.8, 0.8)\n"
-          "            int inputs:useSpecularWorkflow = 1\n"
-          "            color3f inputs:specularColor = (0, 0, 0)\n"
-          "            float inputs:roughness = 1\n"
-          "            float inputs:ior = 1\n"
-          "            token outputs:surface\n"
-          "        }\n"
-          "    }\n"
-        + light + "}\n";
+        + card + color + binding + "    }\n" + look + light + "}\n";
 }
 
-// The mean of the red, green and blue of every pixel of the card lit by light, rendered by
-// renderer with settings. False after a gtest failure.
+// The mean of the red, green and blue of every pixel of the card in layer, rendered by renderer
+// with settings under owner, and when channelMeans is not null the mean of each of the three. The
+// engine is kept for owner's next render; when freshEngine is not null it says whether this render
+// made it. False after a gtest failure.
 inline bool
-meanLevel(const std::string& renderer,
-          const std::string& light,
-          double metersPerUnit,
-          const std::map<std::string, PXR_NS::VtValue>& settings,
-          double* mean)
+layerLevel(const std::string& renderer,
+           const PXR_NS::SdfLayerRefPtr& layer,
+           const std::map<std::string, PXR_NS::VtValue>& settings,
+           const void* owner,
+           double* mean,
+           double* channelMeans = nullptr,
+           bool* freshEngine = nullptr)
 {
-    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
-    if (!layer->ImportFromString(litCard(light, metersPerUnit))) {
-        ADD_FAILURE() << "the lit card did not parse";
-
-        return false;
-    }
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
     if (!stage) {
         ADD_FAILURE() << "the lit card did not open";
@@ -224,9 +266,8 @@ meanLevel(const std::string& renderer,
         return false;
     }
 
-    static const int owner = 0;
     HydraRender::Request request;
-    request.owner = &owner;
+    request.owner = owner;
     request.scene = SceneOps::appendLayer(ScenePayload(), layer, 1);
     request.time = PXR_NS::UsdTimeCode(1.);
     request.width = kSize;
@@ -240,9 +281,7 @@ meanLevel(const std::string& renderer,
         return false;
     }
     HydraRender::Result result;
-    const bool rendered = HydraRender::render(request, &result, &error);
-    HydraRender::release(&owner);
-    if (!rendered) {
+    if (!HydraRender::render(request, &result, &error)) {
         ADD_FAILURE() << renderer << ": " << error;
 
         return false;
@@ -252,13 +291,50 @@ meanLevel(const std::string& renderer,
 
         return false;
     }
-    double sum = 0.;
+    double sums[3] = { 0., 0., 0. };
     for (std::size_t i = 0; i < result.rgba.size(); i += 4) {
-        sum += double(result.rgba[i]) + double(result.rgba[i + 1]) + double(result.rgba[i + 2]);
+        for (int c = 0; c < 3; ++c) {
+            sums[c] += double(result.rgba[i + c]);
+        }
     }
-    *mean = sum / (3. * kSize * kSize);
+    *mean = (sums[0] + sums[1] + sums[2]) / (3. * kSize * kSize);
+    if (channelMeans) {
+        for (int c = 0; c < 3; ++c) {
+            channelMeans[c] = sums[c] / (double(kSize) * kSize);
+        }
+    }
+    if (freshEngine) {
+        *freshEngine = result.trace.freshEngine;
+    }
 
     return true;
+}
+
+// layerLevel() of litCard()'s card lit by light, with material, displayColor and shape, on an
+// engine released afterwards.
+inline bool
+meanLevel(const std::string& renderer,
+          const std::string& light,
+          double metersPerUnit,
+          const std::map<std::string, PXR_NS::VtValue>& settings,
+          double* mean,
+          CardMaterial material = eCardMaterialGrey,
+          const std::string& displayColor = std::string(),
+          double* channelMeans = nullptr,
+          CardShape shape = eCardShapeMesh)
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    if (!layer->ImportFromString(litCard(light, metersPerUnit, material, displayColor, shape))) {
+        ADD_FAILURE() << "the lit card did not parse";
+
+        return false;
+    }
+
+    static const int owner = 0;
+    const bool rendered = layerLevel(renderer, layer, settings, &owner, mean, channelMeans);
+    HydraRender::release(&owner);
+
+    return rendered;
 }
 
 inline std::map<std::string, PXR_NS::VtValue>
@@ -310,6 +386,13 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
             + "        token inputs:texture:format = \"latlong\"\n"
               "        float inputs:intensity = "
             + intensity + "\n"
+            + "    }\n";
+    };
+
+    auto untexturedDome = [](const char* intensity) {
+        return "    def DomeLight \"Dome\" {\n"
+               "        float inputs:intensity = "
+            + std::string(intensity) + "\n"
             + "    }\n";
     };
 
@@ -379,6 +462,8 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     // Cycles shades a background light's direct light by the light's strength on top of its
     // shader's, so a dome strength other than 1 that reached both would be squared in it.
     cases.push_back({ "dome of intensity 2", dome("2"), 2. * kAlbedo, M_PI, true, false, metersPerUnit });
+    cases.push_back({ "untextured dome", untexturedDome("1"), kAlbedo, M_PI, true, false, metersPerUnit });
+    cases.push_back({ "untextured dome of intensity 2", untexturedDome("2"), 2. * kAlbedo, M_PI, true, false, metersPerUnit });
     cases.push_back({ "sphere", sphere, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "rect", rect, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "disk", disk, kAlbedo / M_PI, 1., true, false, metersPerUnit });

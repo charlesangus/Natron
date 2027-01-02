@@ -78,7 +78,7 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 
-    from guitest import OUT, check, class_name, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    from guitest import OUT, check, finish, is_a, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
@@ -157,7 +157,7 @@ try:
     def knob_label(panel, text):
         for w in panel.findChildren(QLabel):
             try:
-                if class_name(w) == "ClickableLabel" and w.text().replace("&", "").strip() == text:
+                if is_a(w, "ClickableLabel") and w.text().replace("&", "").strip() == text:
                     return hold(w)
             except RuntimeError:
                 continue

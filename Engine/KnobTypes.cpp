@@ -1165,6 +1165,26 @@ KnobChoice::setActiveEntryAndNotify(const ChoiceOption& opt,
     _keepActiveEntryOnValueChange = false;
 }
 
+bool
+KnobChoice::chooseEntryAtCurrentIndex(int index,
+                                      ValueChangedReasonEnum reason)
+{
+    if (index != getValue()) {
+        return false;
+    }
+    ChoiceOption entry;
+    {
+        QMutexLocker l(&_entriesMutex);
+        if (_currentEntry.id.empty() || (index < 0) || (index >= (int)_entries.size()) || _entries[index].disabled || (_entries[index].id == _currentEntry.id)) {
+            return false;
+        }
+        entry = _entries[index];
+    }
+    setActiveEntryAndNotify(entry, reason);
+
+    return true;
+}
+
 int
 KnobChoice::findEntry(const std::string& choice,
                       ChoiceOption* matchedEntry) const
@@ -1328,6 +1348,7 @@ KnobChoice::setValueFromID(const std::string & value,
 {
     int i;
     bool entryChanged;
+    bool idChanged;
     {
         QMutexLocker k(&_entriesMutex);
         const ChoiceOption previous = _currentEntry;
@@ -1338,19 +1359,60 @@ KnobChoice::setValueFromID(const std::string & value,
             return eValueChangedReturnCodeNothingChanged;
         }
         entryChanged = !sameChoiceOption(previous, _currentEntry);
+        idChanged = previous.id != _currentEntry.id;
     }
     // The hash is marked only once the index is stored: a render starting at the mark reads the
     // index, so a mark ahead of it would hash the new entry while rendering the old one. A changed
     // index is marked by setValue() after its store, and a queued one when it is dequeued.
     KnobHelper::ValueChangedReturnCodeEnum ret = eValueChangedReturnCodeNothingChanged;
     if (i >= 0) {
-        ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
+        if (!entryChanged && _notifiesOnReselect && (i == getValue()) && (QThread::currentThread() == qApp->thread())) {
+            notifyReselect(eValueChangedReasonNatronInternalEdited);
+        } else if (!entryChanged && _notifiesOnReselect && (i == getValue())) {
+            const KnobIWPtr weakThis = weak_from_this();
+            QMetaObject::invokeMethod(qApp, [weakThis]() {
+                const KnobIPtr knob = weakThis.lock();
+                KnobChoice* choice = dynamic_cast<KnobChoice*>( knob.get() );
+                if (choice) {
+                    choice->notifyReselect(eValueChangedReasonNatronInternalEdited);
+                } }, Qt::QueuedConnection);
+        } else {
+            ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
+        }
     }
     if (entryChanged && (ret == eValueChangedReturnCodeNothingChanged)) {
         invalidateContentHash();
+        // An entry the menu lost kept its index, which now lists this one: the index is unchanged,
+        // so setValue() reported nothing, yet another entry is chosen.
+        if (idChanged && (i >= 0)) {
+            (void)evaluateValueChange(dimension, getCurrentTime(), ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+            ret = eValueChangedReturnCodeNoKeyframeAdded;
+        }
     }
 
     return ret;
+}
+
+void
+KnobChoice::notifyReselect(ValueChangedReasonEnum reason)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    KnobHolder* holder = getHolder();
+    if (!holder) {
+        return;
+    }
+    const AppInstancePtr app = holder->getApp();
+    if (app && app->getProject() && app->getProject()->isLoadingProject()) {
+        return;
+    }
+    if (!isValueChangesBlocked()) {
+        (void)holder->onKnobValueChanged_public(this, reason, getCurrentTime(), ViewSpec(0), true);
+    }
+    // A forced set counts as an edit, which aborts the render under way as stale though it reads
+    // the same values, and can leave the viewer on that aborted render's empty result.
+    if (getEvaluateOnChange()) {
+        holder->onDoEvaluateOnMainThread(true, false);
+    }
 }
 
 void

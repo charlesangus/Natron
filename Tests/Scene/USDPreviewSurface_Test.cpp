@@ -417,6 +417,40 @@ TEST_F(USDPreviewSurfaceTest, AMissingTextureIsAuthoredWithAWarning)
     EXPECT_FALSE(material->hasPersistentMessage()) << warningOf(material);
 }
 
+// A renderer keeps a texture it loaded by its path, so reloading a texture renders again even with
+// its files unchanged, and a UDIM set's stamp covers its tiles, not the path holding the token.
+TEST_F(USDPreviewSurfaceTest, ReloadingATextureChangesTheHashEvenWithItsFilesUnchanged)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto write = [&dir](const char* name) {
+        QFile f(dir.filePath(QString::fromUtf8(name)));
+        EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate)) << name;
+        f.write("not read");
+    };
+    KnobFile* const knob = dynamic_cast<KnobFile*>(material->getKnobByName(kUSDPreviewSurfaceParamDiffuseTexture).get());
+    ASSERT_TRUE(knob != NULL);
+
+    write("plain.exr");
+    setString(material, kUSDPreviewSurfaceParamDiffuseTexture, dir.filePath(QString::fromUtf8("plain.exr")).toStdString());
+    const U64 plain = material->getHashValue();
+    knob->reloadFile();
+    EXPECT_NE(plain, material->getHashValue());
+
+    write("albedo.1001.exr");
+    setString(material, kUSDPreviewSurfaceParamDiffuseTexture, dir.filePath(QString::fromUtf8("albedo.<UDIM>.exr")).toStdString());
+    const U64 first = material->getHashValue();
+    knob->reloadFile();
+    const U64 reloaded = material->getHashValue();
+    EXPECT_NE(first, reloaded);
+
+    write("albedo.1012.exr");
+    knob->reloadFile();
+    EXPECT_NE(reloaded, material->getHashValue());
+}
+
 // A <UDIM> path resolves when any tile's file exists.
 TEST_F(USDPreviewSurfaceTest, AUdimTexturePathWarnsOnlyWhenNoTileResolves)
 {

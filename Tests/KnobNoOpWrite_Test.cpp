@@ -248,6 +248,65 @@ TEST_F(BaseTest, SameChoiceIsNoWrite)
     EXPECT_EQ(std::string("c"), knob->getActiveEntry().id);
 }
 
+// A menu that lost the active entry keeps its index, which now lists another entry. Choosing that
+// index again has to choose the listed entry, which setting the unchanged index alone drops.
+TEST_F(BaseTest, ChoosingTheCurrentIndexAfterItsEntryLeftTheMenuChoosesTheListedEntry)
+{
+    NodePtr node = createNode(_generatorPluginID);
+    ASSERT_TRUE(bool(node));
+    KnobChoicePtr knob = AppManager::createKnob<KnobChoice>(node->getEffectInstance().get(), std::string("shiftedChoice"), 1, false);
+    ASSERT_TRUE(bool(knob));
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("a", "A", ""));
+    options.push_back(ChoiceOption("b", "B", ""));
+    options.push_back(ChoiceOption("c", "C", ""));
+    knob->populateChoices(options);
+    knob->setValue(1);
+    ASSERT_EQ(std::string("b"), knob->getActiveEntry().id);
+
+    std::vector<ChoiceOption> shifted;
+    shifted.push_back(ChoiceOption("a", "A", ""));
+    shifted.push_back(ChoiceOption("c", "C", ""));
+    knob->populateChoices(shifted);
+    ASSERT_EQ(1, knob->getValue());
+    ASSERT_EQ(std::string("b"), knob->getActiveEntry().id);
+
+    EXPECT_FALSE(knob->chooseEntryAtCurrentIndex(0, eValueChangedReasonUserEdited));
+    EXPECT_EQ(std::string("b"), knob->getActiveEntry().id);
+
+    const U64 hash = knob->getContentHash();
+    EXPECT_TRUE(knob->chooseEntryAtCurrentIndex(1, eValueChangedReasonUserEdited));
+    EXPECT_EQ(1, knob->getValue());
+    EXPECT_EQ(std::string("c"), knob->getActiveEntry().id);
+    EXPECT_NE(hash, knob->getContentHash());
+    EXPECT_FALSE(knob->chooseEntryAtCurrentIndex(1, eValueChangedReasonUserEdited));
+}
+
+// Naming the entry the stale index now lists is a change too, though the index stays.
+TEST_F(BaseTest, NamingTheEntryAtAStaleIndexReportsTheChange)
+{
+    NodePtr node = createNode(_generatorPluginID);
+    ASSERT_TRUE(bool(node));
+    KnobChoicePtr knob = AppManager::createKnob<KnobChoice>(node->getEffectInstance().get(), std::string("shiftedById"), 1, false);
+    ASSERT_TRUE(bool(knob));
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("a", "A", ""));
+    options.push_back(ChoiceOption("b", "B", ""));
+    options.push_back(ChoiceOption("c", "C", ""));
+    knob->populateChoices(options);
+    knob->setValue(1);
+
+    std::vector<ChoiceOption> shifted;
+    shifted.push_back(ChoiceOption("a", "A", ""));
+    shifted.push_back(ChoiceOption("c", "C", ""));
+    knob->populateChoices(shifted);
+    ASSERT_EQ(std::string("b"), knob->getActiveEntry().id);
+
+    EXPECT_NE(KnobHelper::eValueChangedReturnCodeNothingChanged, knob->setValueFromID("c", 0));
+    EXPECT_EQ(1, knob->getValue());
+    EXPECT_EQ(std::string("c"), knob->getActiveEntry().id);
+}
+
 // A scene layer check can run inside a write's span on the writing thread. Waiting there could
 // never see the write end, so it must refuse at once rather than spin to its limit.
 TEST_F(BaseTest, AwaitNoneInFlightRefusesAtOnceUnderTheCallersOwnWrite)

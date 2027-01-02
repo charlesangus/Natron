@@ -38,7 +38,9 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The files live textures are served to render delegates from, in tmpfs so nothing reaches a
- * disk: /dev/shm/natron-<session>-<hash of the URI>.natron. A session holds an flock on
+ * disk: /dev/shm/natron-<session>-<hash of the URI>.natron, and for a UDIM tile
+ * /dev/shm/natron-<session>-<hash of the set's URI>.<tile>.natron, so a renderer that globs the
+ * name before <UDIM> finds that set's tiles and no other's. A session holds an flock on
  * /dev/shm/natron-<session>.lock for as long as its process lives. The kernel drops that lock however
  * the process ends and whatever its PID becomes, which is how a later session tells a crashed one from
  * a running one.
@@ -60,8 +62,11 @@ struct Export {
  *
  * aborted, when set, is called from those threads between blocks of rows and levels: once it returns
  * true the export stops, failing with ECANCELED.
+ *
+ * uri names a single texture when tile is 0, and the UDIM set holding tile otherwise.
  **/
 bool exportImage(const std::string& uri,
+                 int tile,
                  int width,
                  int height,
                  const float* pixels,
@@ -69,6 +74,26 @@ bool exportImage(const std::string& uri,
                  int* errorNumber,
                  std::string* what,
                  const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
+ * @brief As exportImage(), for an image an exported file already holds: hard-links existing, which
+ * must be byteSize long, under the name of uri and tile instead of writing it again. Each name is
+ * removed when its own export is released. False, leaving no new name, as exportImage().
+ **/
+bool linkExport(const std::string& existing,
+                const std::string& uri,
+                int tile,
+                std::size_t byteSize,
+                Export* result,
+                int* errorNumber,
+                std::string* what);
+
+/**
+ * @brief The path of a UDIM tile's file with kLiveTextureUdimToken in place of tile, which is what
+ * renderers substitute each tile number into; empty if path is not a file of tile.
+ **/
+std::string udimPattern(const std::string& path,
+                        int tile);
 
 /**
  * @brief Removes the files of sessions whose lock nobody holds. Returns how many it removed. Files

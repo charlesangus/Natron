@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "LightLevelsTestUtils.h"
 
 NATRON_NAMESPACE_USING
@@ -53,7 +54,7 @@ expectUsdLuxLevels(const char* delegate,
                    const std::string& renderer,
                    const std::map<std::string, PXR_NS::VtValue>& settings)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const double metersPerUnits[] = { 1., 0.01 };
     for (const double metersPerUnit : metersPerUnits) {
         for (const LightCase& c : lightCases(environment.path(), metersPerUnit)) {
@@ -77,7 +78,7 @@ expectParityOffRatios(const char* delegate,
                       const std::map<std::string, PXR_NS::VtValue>& off,
                       const std::map<std::string, double>& ratios)
 {
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     std::size_t checked = 0;
     for (const LightCase& c : lightCases(environment.path(), 1.)) {
         std::map<std::string, double>::const_iterator ratio = ratios.find(c.name);
@@ -105,6 +106,117 @@ parity(std::map<std::string, PXR_NS::VtValue> settings,
     settings["natron:matchLightLevels"] = PXR_NS::VtValue(on);
 
     return settings;
+}
+
+std::map<std::string, PXR_NS::VtValue>
+utilitySettings()
+{
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+
+    return settings;
+}
+
+const LightCase&
+domeCase(const std::vector<LightCase>& cases)
+{
+    for (const LightCase& c : cases) {
+        if (std::strcmp(c.name, "dome") == 0) {
+            return c;
+        }
+    }
+    ADD_FAILURE() << "lightCases() has no \"dome\" case";
+
+    return cases.front();
+}
+
+/*
+ * Under the white dome, expects renderer to shade the unbound card as it shades the card bound to
+ * a UsdPreviewSurface at the fallback grey, and, unless it is Natron Utility, as Natron Utility
+ * shades the unbound card.
+ */
+void
+expectUnboundLevels(const char* delegate,
+                    const std::string& renderer,
+                    const std::map<std::string, PXR_NS::VtValue>& settings)
+{
+    const ConstantEnvironment environment;
+    const std::vector<LightCase> cases = lightCases(environment.path());
+    const LightCase& dome = domeCase(cases);
+    double unbound = 0.;
+    double surface = 0.;
+    if (!meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &unbound, eCardMaterialNone)
+        || !meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &surface, eCardMaterialPreviewSurface)) {
+        HydraRender::releaseAllCpuEngines();
+
+        return;
+    }
+    ASSERT_GT(surface, 0.) << delegate;
+    std::printf("[          ] %s, unbound card: level %.4f, preview surface %.4f, ratio %.4f\n", delegate, unbound, surface, unbound / surface);
+    EXPECT_NEAR(surface, unbound, kTolerance * surface) << delegate;
+    if (renderer != kRenderDelegateUtilityId) {
+        double utility = 0.;
+        if (meanLevel(kRenderDelegateUtilityId, dome.light, dome.metersPerUnit, utilitySettings(), &utility, eCardMaterialNone)) {
+            ASSERT_GT(utility, 0.) << delegate;
+            std::printf("[          ] %s, unbound card: level %.4f, Natron Utility %.4f, ratio %.4f\n", delegate, unbound, utility, unbound / utility);
+            EXPECT_NEAR(utility, unbound, kTolerance * utility) << delegate;
+        }
+    }
+    HydraRender::releaseAllCpuEngines();
+}
+
+// Under the white dome, expects renderer to shade the unbound implicit Plane card as it shades the
+// mesh card bound to a UsdPreviewSurface at the fallback grey.
+void
+expectUnboundImplicitLevels(const char* delegate,
+                            const std::string& renderer,
+                            const std::map<std::string, PXR_NS::VtValue>& settings)
+{
+    const ConstantEnvironment environment;
+    const std::vector<LightCase> cases = lightCases(environment.path());
+    const LightCase& dome = domeCase(cases);
+    double unbound = 0.;
+    double surface = 0.;
+    if (!meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &unbound, eCardMaterialNone, std::string(), nullptr, eCardShapePlane)
+        || !meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &surface, eCardMaterialPreviewSurface)) {
+        HydraRender::releaseAllCpuEngines();
+
+        return;
+    }
+    ASSERT_GT(surface, 0.) << delegate;
+    std::printf("[          ] %s, unbound implicit plane: level %.4f, preview surface %.4f, ratio %.4f\n", delegate, unbound, surface, unbound / surface);
+    EXPECT_NEAR(surface, unbound, kTolerance * surface) << delegate;
+    HydraRender::releaseAllCpuEngines();
+}
+
+// Under the white dome, expects renderer to shade the unbound card's constant displayColor channel
+// by channel as Natron Utility does.
+void
+expectUnboundDisplayColor(const char* delegate,
+                          const std::string& renderer,
+                          const std::map<std::string, PXR_NS::VtValue>& settings)
+{
+    const ConstantEnvironment environment;
+    const std::vector<LightCase> cases = lightCases(environment.path());
+    const LightCase& dome = domeCase(cases);
+    const std::string color("(0.5, 0.25, 0.1)");
+    double level = 0.;
+    double channels[3] = { 0., 0., 0. };
+    double utilityLevel = 0.;
+    double utility[3] = { 0., 0., 0. };
+    if (!meanLevel(renderer, dome.light, dome.metersPerUnit, settings, &level, eCardMaterialNone, color, channels)
+        || !meanLevel(kRenderDelegateUtilityId, dome.light, dome.metersPerUnit, utilitySettings(), &utilityLevel, eCardMaterialNone, color, utility)) {
+        HydraRender::releaseAllCpuEngines();
+
+        return;
+    }
+    const char* names[3] = { "red", "green", "blue" };
+    for (int c = 0; c < 3; ++c) {
+        ASSERT_GT(utility[c], 0.) << delegate << ", " << names[c];
+        std::printf("[          ] %s, unbound card with displayColor %s: %s %.4f, Natron Utility %.4f, ratio %.4f\n", delegate, color.c_str(), names[c], channels[c], utility[c], channels[c] / utility[c]);
+        EXPECT_NEAR(utility[c], channels[c], kTolerance * utility[c]) << delegate << ", " << names[c];
+    }
+    HydraRender::releaseAllCpuEngines();
 }
 
 // Renders the card under owner at frame 1 with settings into *mean and whether the engine was made
@@ -187,7 +299,7 @@ TEST(DelegateLightLevels, StormNormalizeEditedOnTheLiveStageScalesTheLevelOnTheS
     if (!stormOrSkip()) {
         return;
     }
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path(), 1.);
     const LightCase* normalized = nullptr;
     for (const LightCase& c : cases) {
@@ -251,7 +363,7 @@ TEST(DelegateLightLevels, StormParityOffOnTheSameEngineScalesTheNormalizedSphere
     if (!stormOrSkip()) {
         return;
     }
-    const WhiteEnvironment environment;
+    const ConstantEnvironment environment;
     const std::vector<LightCase> cases = lightCases(environment.path(), 1.);
     const LightCase* normalized = nullptr;
     for (const LightCase& c : cases) {
@@ -285,4 +397,81 @@ TEST(DelegateLightLevels, StormParityOffOnTheSameEngineScalesTheNormalizedSphere
     EXPECT_NEAR(normalized->expected, matched, kTolerance * normalized->expected);
     EXPECT_NEAR(4. * normalized->expected, unmatched, kTolerance * 4. * normalized->expected);
     EXPECT_NEAR(normalized->expected, rematched, kTolerance * normalized->expected);
+}
+
+TEST(DelegateLightLevels, StormShadesUnboundGeometryAsTheFallbackSurface)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    expectUnboundLevels("Storm", kRenderDelegateStormId, std::map<std::string, PXR_NS::VtValue>());
+}
+
+TEST(DelegateLightLevels, CyclesShadesUnboundGeometryAsTheFallbackSurface)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectUnboundLevels("Cycles", kRenderDelegateCyclesId, cyclesSettings(true));
+}
+
+TEST(DelegateLightLevels, MoonRayShadesUnboundGeometryAsTheFallbackSurface)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectUnboundLevels("MoonRay", kMoonRayRendererId, moonRaySettings());
+}
+
+TEST(DelegateLightLevels, StormShadesUnboundImplicitShapesAsTheFallbackSurface)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    expectUnboundImplicitLevels("Storm", kRenderDelegateStormId, std::map<std::string, PXR_NS::VtValue>());
+}
+
+TEST(DelegateLightLevels, CyclesShadesUnboundImplicitShapesAsTheFallbackSurface)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectUnboundImplicitLevels("Cycles", kRenderDelegateCyclesId, cyclesSettings(true));
+}
+
+TEST(DelegateLightLevels, MoonRayShadesUnboundImplicitShapesAsTheFallbackSurface)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectUnboundImplicitLevels("MoonRay", kMoonRayRendererId, moonRaySettings());
+}
+
+TEST(DelegateLightLevels, NatronUtilityShadesUnboundGeometryAsTheFallbackSurface)
+{
+    expectUnboundLevels("Natron Utility", kRenderDelegateUtilityId, utilitySettings());
+}
+
+TEST(DelegateLightLevels, StormShadesUnboundDisplayColorAsNatronUtility)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    expectUnboundDisplayColor("Storm", kRenderDelegateStormId, std::map<std::string, PXR_NS::VtValue>());
+}
+
+TEST(DelegateLightLevels, CyclesShadesUnboundDisplayColorAsNatronUtility)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectUnboundDisplayColor("Cycles", kRenderDelegateCyclesId, cyclesSettings(true));
+}
+
+TEST(DelegateLightLevels, MoonRayShadesUnboundDisplayColorAsNatronUtility)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectUnboundDisplayColor("MoonRay", kMoonRayRendererId, moonRaySettings());
 }

@@ -339,10 +339,7 @@ try:
 
     def load(path):
         read.getParam("filename").setValue(path)
-        ok = yield ("until", lambda: settings.getParam("camera") is not None
-                    and "/World/Cam" in options(settings.getParam("camera")), POLL_TIMEOUT_S)
-        require(ok, "the settings' Camera menu lists /World/Cam for %s" % os.path.basename(path))
-        choose(settings.getParam("camera"), "/World/Cam")
+        settings.getParam("camera").set("/World/Cam")
         yield ("sleep", SETTLE_MS)
 
     def fell_back():

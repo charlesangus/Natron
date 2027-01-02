@@ -570,10 +570,7 @@ try:
         full_frame.set(True)
 
         rig, settings, render = build()
-        camera = settings.getParam("camera")
-        ok = yield ("until", lambda: "/World/Cam" in [str(o) for o in camera.getOptions()], 60.0)
-        require(ok, "the settings' Camera menu lists /World/Cam")
-        camera.set("/World/Cam")
+        settings.getParam("camera").set("/World/Cam")
         settings.getParam("defaultRenderer").set(UTILITY_ID)
         settings.getParam("NatronParamFormatSize").set(SIZE[0], SIZE[1])
         knobs = utility_knobs(settings)

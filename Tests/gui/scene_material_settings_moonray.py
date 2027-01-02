@@ -302,10 +302,7 @@ try:
         if settings is not None:
             require(settings.connectInput(0, last), "connect USDRenderSettings to the settings nodes")
             last = settings
-            ok = yield ("until", lambda: BALL_CAMERA in options(settings.getParam("camera")), POLL_TIMEOUT_S)
-            require(ok, "the Camera menu lists %s (%r)" % (BALL_CAMERA, options(settings.getParam("camera"))))
-            cameras = options(settings.getParam("camera"))
-            settings.getParam("camera").set(cameras.index(BALL_CAMERA))
+            settings.getParam("camera").set(BALL_CAMERA)
         require(render.connectInput(0, last), "connect USDRender to the graph")
         require(viewer.connectInput(0, render), "connect the Viewer to USDRender")
 

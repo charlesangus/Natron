@@ -79,9 +79,11 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/OutputSchedulerThread.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -203,17 +205,12 @@ TEST_F(USDRenderSettingsTest, AuthorsTheStandardAttributes)
     NodePtr cam = camera("/World/Cam");
     NodePtr node = settings(cam);
     ASSERT_TRUE(bool(node));
-    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
-    ASSERT_TRUE(effect != nullptr);
-    {
-        const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
-        job->wait();
-        EXPECT_TRUE(effect->applyCameraMenu(job));
-    }
-    KnobChoice* cameraKnob = knob<KnobChoice>(node, kUSDRenderSettingsParamCamera);
+    KnobString* cameraKnob = knob<KnobString>(node, kUSDRenderSettingsParamCamera);
     ASSERT_TRUE(cameraKnob != nullptr);
-    (void)cameraKnob->setValueFromID("/World/Cam", 0);
-    ASSERT_EQ(std::string("/World/Cam"), cameraKnob->getActiveEntry().id);
+    EXPECT_EQ(KnobString::ePrimPathHintPath, cameraKnob->getPrimPathHint());
+    EXPECT_EQ(std::string("UsdGeomCamera"), cameraKnob->getPrimTypeFilter());
+    EXPECT_EQ(std::string(), cameraKnob->getValue());
+    cameraKnob->setValue(std::string("/World/Cam"));
     KnobInt* size = knob<KnobInt>(node, kNatronParamFormatSize);
     KnobDouble* par = knob<KnobDouble>(node, kNatronParamFormatPar);
     KnobChoice* policy = knob<KnobChoice>(node, kUSDRenderSettingsParamConformPolicy);
@@ -1416,14 +1413,13 @@ authorsAShutter(const NodePtr& node)
     return false;
 }
 
-// Chooses path on the node's Camera menu without waiting for the menu to list the input's cameras.
 void
 chooseCamera(const NodePtr& node,
              const char* path)
 {
-    KnobChoice* camera = knob<KnobChoice>(node, kUSDRenderSettingsParamCamera);
+    KnobString* camera = knob<KnobString>(node, kUSDRenderSettingsParamCamera);
     ASSERT_TRUE(camera != nullptr);
-    camera->setActiveEntry(ChoiceOption(path, path, ""));
+    camera->setValue(std::string(path));
 }
 } // anon namespace
 
@@ -1502,17 +1498,7 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideGoesOntoTheChosenCamera)
     ASSERT_TRUE(merge->connectInput(second, 1));
     NodePtr node = settings(merge);
     ASSERT_TRUE(bool(node));
-    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
-    ASSERT_TRUE(effect != nullptr);
-    {
-        const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
-        job->wait();
-        EXPECT_TRUE(effect->applyCameraMenu(job));
-    }
-    KnobChoice* cameraKnob = knob<KnobChoice>(node, kUSDRenderSettingsParamCamera);
-    ASSERT_TRUE(cameraKnob != nullptr);
-    (void)cameraKnob->setValueFromID("/World/B", 0);
-    ASSERT_EQ(std::string("/World/B"), cameraKnob->getActiveEntry().id);
+    chooseCamera(node, "/World/B");
     knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
     knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
     knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(1.);
@@ -1574,9 +1560,9 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraAuthorsNothing)
     EXPECT_FALSE(node->hasPersistentMessage());
 }
 
-// With Make Active on, a camera in the input but none chosen, the override authors nothing: a
-// USDRender fails on the prim's missing camera, so the input's first camera is not the render camera.
-TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraChosenAuthorsNothing)
+// With Make Active on and no camera chosen, the override lands on the camera the node picks, which
+// is the input's first one, since no other active prim names a camera.
+TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraChosenGoesOntoThePickedCamera)
 {
     NodePtr cam = camera("/World/A");
     NodePtr node = settings(cam);
@@ -1593,8 +1579,13 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideWithNoCameraChosenAuthorsNothing
         const UsdStageRefPtr stage = stageOf(node, &lease);
         ASSERT_TRUE(bool(stage));
         ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
-        EXPECT_DOUBLE_EQ(-0.25, open) << "the input's first camera took the override";
-        EXPECT_DOUBLE_EQ(0.25, close) << "the input's first camera took the override";
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        const UsdRenderSettings prim(stage->GetPrimAtPath(SdfPath(kUSDRenderSettingsDefaultPrimPath)));
+        ASSERT_TRUE(bool(prim));
+        SdfPathVector targets;
+        ASSERT_TRUE(prim.GetCameraRel().GetTargets(&targets));
+        EXPECT_EQ(SdfPathVector(1, SdfPath("/World/A")), targets);
     }
 }
 
@@ -1633,4 +1624,616 @@ TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideFollowsTheInput
         EXPECT_FALSE(stale && stale.GetAttribute(TfToken("shutter:close"))) << "the override stayed on the old camera";
     }
     EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// With Make Active off and no camera chosen, a USDRender renders through the camera of the
+// settings prim upstream made active, so the override lands there and not on the input's first
+// camera; re-pointing that prim's camera moves the override with it.
+TEST_F(USDRenderSettingsTest, WithMakeActiveOffTheShutterOverrideFollowsTheActivePrimsCamera)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr upstream = settings(merge, "/Render/Upstream");
+    ASSERT_TRUE(bool(upstream));
+    knob<KnobBool>(upstream, kUSDRenderSettingsParamMakeActive)->setValue(true);
+    chooseCamera(upstream, "/World/B");
+    NodePtr node = settings(upstream);
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the input's first camera took the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the input's first camera took the override";
+    }
+
+    chooseCamera(upstream, "/World/A");
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the override stayed on the old camera";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the override stayed on the old camera";
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// With Make Active off, the active prim's camera is the one USDRender renders through, so an empty
+// Camera picks it over the input's first camera for the override. A camera path the user sets wins.
+TEST_F(USDRenderSettingsTest, WithMakeActiveOffAnEmptyCameraPicksTheActivePrimsCamera)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr upstream = settings(merge, "/Render/Upstream");
+    ASSERT_TRUE(bool(upstream));
+    knob<KnobBool>(upstream, kUSDRenderSettingsParamMakeActive)->setValue(true);
+    chooseCamera(upstream, "/World/B");
+    NodePtr node = settings(upstream);
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    KnobString* cameraKnob = knob<KnobString>(node, kUSDRenderSettingsParamCamera);
+    ASSERT_TRUE(cameraKnob != nullptr);
+    ASSERT_EQ(std::string(), cameraKnob->getValue());
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    double open = 1.;
+    double close = 1.;
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the input's first camera took the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the input's first camera took the override";
+    }
+
+    cameraKnob->setValue(std::string("/World/A"));
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage));
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close));
+        EXPECT_DOUBLE_EQ(0., open);
+        EXPECT_DOUBLE_EQ(0.5, close);
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close));
+        EXPECT_DOUBLE_EQ(-0.25, open) << "the chosen camera did not take the override";
+        EXPECT_DOUBLE_EQ(0.25, close) << "the chosen camera did not take the override";
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// An active settings prim that leaves its camera to the node, which picks the first, or names one
+// the input lacks, leaves the override on the input's first camera.
+TEST_F(USDRenderSettingsTest, WithAnActivePrimNamingNoInputCameraTheShutterOverrideGoesOntoTheFirstCamera)
+{
+    NodePtr first = camera("/World/A");
+    NodePtr second = camera("/World/B");
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(first && second && merge);
+    ASSERT_TRUE(merge->connectInput(first, 0));
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    NodePtr upstream = settings(merge, "/Render/Upstream");
+    ASSERT_TRUE(bool(upstream));
+    knob<KnobBool>(upstream, kUSDRenderSettingsParamMakeActive)->setValue(true);
+    NodePtr node = settings(upstream);
+    ASSERT_TRUE(bool(node));
+    knob<KnobBool>(node, kUSDRenderSettingsParamMakeActive)->setValue(false);
+    knob<KnobBool>(node, kUSDRenderSettingsParamOverrideShutter)->setValue(true);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterOpen)->setValue(0.);
+    knob<KnobDouble>(node, kUSDRenderSettingsParamShutterClose)->setValue(0.5);
+
+    const char* const named[] = { "", "/World/Missing" };
+    for (const char* path : named) {
+        if (*path) {
+            chooseCamera(upstream, path);
+        }
+        double open = 1.;
+        double close = 1.;
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        ASSERT_TRUE(bool(stage)) << path;
+        ASSERT_TRUE(shutterOf(stage, "/World/A", &open, &close)) << path;
+        EXPECT_DOUBLE_EQ(0., open) << path;
+        EXPECT_DOUBLE_EQ(0.5, close) << path;
+        ASSERT_TRUE(shutterOf(stage, "/World/B", &open, &close)) << path;
+        EXPECT_DOUBLE_EQ(-0.25, open) << path;
+        EXPECT_DOUBLE_EQ(0.25, close) << path;
+        EXPECT_FALSE(bool(stage->GetPrimAtPath(SdfPath("/World/Missing")))) << path;
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+// A camera added, replaced or lost upstream reaches the settings node through the render the
+// topology change asks for: the node picks, or checks, the camera as it renders.
+class USDRenderSettingsCameraTopologyTest
+    : public USDRenderSettingsTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        QObject::disconnect(_counter);
+        USDRenderSettingsTest::TearDown();
+    }
+
+    bool build()
+    {
+        NodePtr sphere = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSPHERE));
+        _merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        if (!sphere || !_merge || !_merge->connectInput(sphere, 0)) {
+            ADD_FAILURE() << "could not build the scene";
+
+            return false;
+        }
+        _settings = settings(_merge);
+        _cameraKnob = knob<KnobString>(_settings, kUSDRenderSettingsParamCamera);
+        if (!_cameraKnob || !RenderSettingsTestUtils::configure(_settings, "", 16, 16)) {
+            return false;
+        }
+        _render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!_render || !_render->connectInput(_settings, 0)) {
+            ADD_FAILURE() << "could not build USDRender";
+
+            return false;
+        }
+        CreateNodeArgs viewerArgs(PLUGINID_NATRON_VIEWER, getApp()->getProject());
+        viewerArgs.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        _viewerNode = getApp()->createNode(viewerArgs);
+        ViewerInstance* viewer = _viewerNode ? _viewerNode->isEffectViewer() : nullptr;
+        if (!viewer || !_viewerNode->connectInput(_render, 0)) {
+            ADD_FAILURE() << "could not build the viewer";
+
+            return false;
+        }
+        const RenderEnginePtr engine = viewer->getRenderEngine();
+        if (!engine) {
+            ADD_FAILURE() << "the viewer has no render engine";
+
+            return false;
+        }
+        _counter = QObject::connect(engine.get(), &RenderEngine::currentFrameRenderRequestPosted, [this]() {
+            ++_requests;
+        });
+        QCoreApplication::processEvents();
+
+        return true;
+    }
+
+    // A render as the viewer makes it, once one was asked for; false when the render failed.
+    bool render(std::string* error)
+    {
+        std::list<ImageLayerDesc> rgba;
+        rgba.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        appPTR->clearAllCaches();
+        const bool ok = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, 16, 16), rgba, &planes, error, false);
+        QCoreApplication::processEvents();
+
+        return ok;
+    }
+
+    std::string message() const
+    {
+        QString text;
+        int type = 0;
+        _render->getPersistentMessage(&text, &type, false);
+
+        return text.toStdString();
+    }
+
+    bool namesNoCamera() const
+    {
+        return _render->hasPersistentMessage() && (message().find("names no camera") != std::string::npos);
+    }
+
+    bool rendersCleanly(std::string* error)
+    {
+        (void)render(error);
+
+        return !_render->hasPersistentMessage() || ((message().find("names no camera") == std::string::npos) && (message().find("No camera at") == std::string::npos));
+    }
+
+    // The camera the node's prim names, empty when it names none.
+    static std::string authoredCamera(const NodePtr& node)
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        const UsdRenderSettings prim(stage ? stage->GetPrimAtPath(SdfPath(kUSDRenderSettingsDefaultPrimPath)) : UsdPrim());
+        SdfPathVector targets;
+        if (!prim || !prim.GetCameraRel().GetTargets(&targets) || targets.empty()) {
+            return std::string();
+        }
+
+        return targets.front().GetString();
+    }
+
+    std::string authoredCamera() const
+    {
+        return authoredCamera(_settings);
+    }
+
+    // Takes cam out of the merge's scene, by disabling it or by disconnecting it from slot.
+    void takeAway(const NodePtr& cam,
+                  int slot,
+                  bool disable)
+    {
+        if (disable) {
+            cam->setNodeDisabled(true);
+        } else {
+            (void)_merge->disconnectInput(slot);
+        }
+        QCoreApplication::processEvents();
+    }
+
+    void giveBack(const NodePtr& cam,
+                  int slot,
+                  bool disable)
+    {
+        if (disable) {
+            cam->setNodeDisabled(false);
+        } else {
+            EXPECT_TRUE(_merge->connectInput(cam, slot));
+        }
+        QCoreApplication::processEvents();
+    }
+
+    // What a script's param.set(path) does.
+    void pickFromPython(const std::string& path)
+    {
+        const std::string script = "param = " + getApp()->getAppIDString() + ".getNode(\"" + _settings->getScriptName() + "\").getParam(\"" + kUSDRenderSettingsParamCamera + "\")\n" + "param.set(\"" + path + "\")\n";
+        std::string error, output;
+        EXPECT_TRUE(interpretPythonScript(script, &error, &output)) << error;
+        QCoreApplication::processEvents();
+    }
+
+    void pick(const std::string& path)
+    {
+        _cameraKnob->setValue(path);
+        QCoreApplication::processEvents();
+    }
+
+    NodePtr _merge;
+    NodePtr _settings;
+    NodePtr _render;
+    NodePtr _viewerNode;
+    KnobString* _cameraKnob = nullptr;
+    QMetaObject::Connection _counter;
+    int _requests = 0;
+};
+
+TEST_F(USDRenderSettingsCameraTopologyTest, ACameraAddedUpstreamRendersAgainAndClearsTheNoCameraError)
+{
+    ASSERT_TRUE(build());
+    std::string error;
+    EXPECT_FALSE(render(&error));
+    ASSERT_TRUE(namesNoCamera()) << message();
+    EXPECT_EQ(std::string(), authoredCamera());
+
+    NodePtr cam = camera("/Cam");
+    ASSERT_TRUE(cam != nullptr);
+    _requests = 0;
+    ASSERT_TRUE(_merge->connectInput(cam, 1));
+    QCoreApplication::processEvents();
+    EXPECT_GT(_requests, 0) << "adding a camera asked for no render";
+    EXPECT_EQ(std::string(), _cameraKnob->getValue());
+    EXPECT_EQ(std::string("/Cam"), authoredCamera());
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+}
+
+TEST_F(USDRenderSettingsCameraTopologyTest, ACameraReplacedUpstreamRendersAgainThroughTheNewCamera)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/CamA");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    EXPECT_EQ(std::string("/CamA"), authoredCamera());
+
+    NodePtr second = camera("/CamB");
+    ASSERT_TRUE(second != nullptr);
+    _requests = 0;
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    QCoreApplication::processEvents();
+    EXPECT_GT(_requests, 0) << "replacing the camera asked for no render";
+    EXPECT_EQ(std::string("/CamB"), authoredCamera());
+    std::string error;
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+}
+
+// Each pick of another camera, from C++ or from a script, asks for one render through it.
+TEST_F(USDRenderSettingsCameraTopologyTest, PickingACameraRendersOnceThroughIt)
+{
+    ASSERT_TRUE(build());
+    const NodePtr camA = camera("/CamA");
+    const NodePtr camB = camera("/CamB");
+    ASSERT_TRUE(camA && camB && _merge->connectInput(camA, 1) && _merge->connectInput(camB, 2));
+    QCoreApplication::processEvents();
+    std::string error;
+
+    const char* const paths[] = { "/CamB", "/CamA", "/CamB", "/CamA" };
+    for (int i = 0; i < 4; ++i) {
+        const bool byScript = (i % 2) == 1;
+        SCOPED_TRACE(std::string(paths[i]) + (byScript ? " from a script" : " from C++"));
+        _requests = 0;
+        if (byScript) {
+            pickFromPython(paths[i]);
+        } else {
+            pick(paths[i]);
+        }
+        EXPECT_EQ(std::string(paths[i]), _cameraKnob->getValue());
+        EXPECT_EQ(1, _requests) << "picking the camera did not ask for exactly one render";
+        EXPECT_EQ(std::string(paths[i]), authoredCamera());
+        EXPECT_TRUE(rendersCleanly(&error)) << message();
+    }
+}
+
+// With Camera empty the node's pick follows the scene: once the scene loses it, the render goes
+// through the new first camera.
+TEST_F(USDRenderSettingsCameraTopologyTest, AnAutomaticallyPickedCameraFollowsTheSceneWhenItIsReplaced)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    EXPECT_EQ(std::string("/Cam"), authoredCamera());
+    std::string error;
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    QCoreApplication::processEvents();
+    EXPECT_EQ(std::string(), _cameraKnob->getValue());
+    EXPECT_EQ(std::string("/Cam2"), authoredCamera());
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+}
+
+// A camera path somebody set stays set when the scene loses that camera, and the render's error
+// names it; once the scene has it again, the render goes through it.
+TEST_F(USDRenderSettingsCameraTopologyTest, AChosenCameraStaysChosenWhenTheSceneLosesIt)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    pick("/Cam");
+    std::string error;
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    QCoreApplication::processEvents();
+    EXPECT_EQ(std::string("/Cam"), _cameraKnob->getValue());
+    EXPECT_EQ(std::string("/Cam"), authoredCamera());
+    (void)render(&error);
+    EXPECT_NE(std::string::npos, message().find("No camera at /Cam ")) << message();
+
+    _requests = 0;
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(first, 1));
+    QCoreApplication::processEvents();
+    EXPECT_GT(_requests, 0) << "the camera coming back asked for no render";
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+}
+
+// Reset, or cleared, the Camera goes back to the node's pick.
+TEST_F(USDRenderSettingsCameraTopologyTest, ResettingAChosenCameraHandsThePickBackToTheNode)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    pick("/Cam");
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)_merge->disconnectInput(1);
+    ASSERT_TRUE(_merge->connectInput(second, 1));
+    QCoreApplication::processEvents();
+    ASSERT_EQ(std::string("/Cam"), authoredCamera());
+
+    const std::string param = "param = " + getApp()->getAppIDString() + ".getNode(\"" + _settings->getScriptName() + "\").getParam(\"" + kUSDRenderSettingsParamCamera + "\")\n";
+    const std::string script = param + "param.restoreDefaultValue()\n";
+    std::string error, output;
+    _requests = 0;
+    ASSERT_TRUE(interpretPythonScript(script, &error, &output)) << error;
+    QCoreApplication::processEvents();
+    EXPECT_EQ(std::string(), _cameraKnob->getValue());
+    EXPECT_EQ(1, _requests) << "resetting the camera did not ask for exactly one render";
+    EXPECT_EQ(std::string("/Cam2"), authoredCamera());
+    EXPECT_TRUE(rendersCleanly(&error)) << message();
+
+    pick("/Cam");
+    ASSERT_EQ(std::string("/Cam"), authoredCamera());
+    pick("");
+    EXPECT_EQ(std::string("/Cam2"), authoredCamera());
+}
+
+// Enough rounds that each way of losing a camera meets both cameras.
+static const int kCameraLossRounds = 8;
+
+// With Camera empty, losing the picked camera, by disconnecting or disabling it, moves the pick to
+// the other camera, and losing the other camera leaves it alone.
+TEST_F(USDRenderSettingsCameraTopologyTest, AnAutomaticPickFallsBackToTheOtherCameraWhenItsCameraIsDeletedOrDisabled)
+{
+    ASSERT_TRUE(build());
+    const NodePtr camA = camera("/CamA");
+    const NodePtr camB = camera("/CamB");
+    ASSERT_TRUE(camA && camB && _merge->connectInput(camA, 1) && _merge->connectInput(camB, 2));
+    QCoreApplication::processEvents();
+    const std::string first = authoredCamera();
+    ASSERT_TRUE((first == "/CamA") || (first == "/CamB")) << first;
+    const std::string second = (first == "/CamA") ? "/CamB" : "/CamA";
+    std::string error;
+
+    for (int round = 0; round < kCameraLossRounds; ++round) {
+        const bool disable = (round % 2) == 1;
+        const bool losePicked = ((round / 2) % 2) == 0;
+        const std::string lost = losePicked ? first : second;
+        const bool lostA = lost == "/CamA";
+        SCOPED_TRACE("round " + std::to_string(round) + (disable ? ", disabled " : ", deleted ") + lost);
+        ASSERT_EQ(first, authoredCamera());
+
+        _requests = 0;
+        takeAway(lostA ? camA : camB, lostA ? 1 : 2, disable);
+        EXPECT_GT(_requests, 0) << "losing a camera asked for no render";
+        EXPECT_EQ(losePicked ? second : first, authoredCamera());
+        EXPECT_TRUE(rendersCleanly(&error)) << message();
+
+        giveBack(lostA ? camA : camB, lostA ? 1 : 2, disable);
+        EXPECT_EQ(std::string(), _cameraKnob->getValue());
+    }
+}
+
+// A second camera the user chose stays chosen, and renders, when the first is deleted or disabled.
+TEST_F(USDRenderSettingsCameraTopologyTest, AChosenSecondCameraStaysWhenTheFirstIsDeletedOrDisabled)
+{
+    ASSERT_TRUE(build());
+    const NodePtr camA = camera("/CamA");
+    const NodePtr camB = camera("/CamB");
+    ASSERT_TRUE(camA && camB && _merge->connectInput(camA, 1) && _merge->connectInput(camB, 2));
+    QCoreApplication::processEvents();
+    const std::string first = authoredCamera();
+    const std::string second = (first == "/CamA") ? "/CamB" : "/CamA";
+    const bool lostA = first == "/CamA";
+    pick(second);
+    std::string error;
+
+    for (int round = 0; round < kCameraLossRounds; ++round) {
+        const bool disable = (round % 2) == 1;
+        SCOPED_TRACE("round " + std::to_string(round) + (disable ? ", disabled " : ", deleted ") + first);
+        takeAway(lostA ? camA : camB, lostA ? 1 : 2, disable);
+        EXPECT_EQ(second, _cameraKnob->getValue());
+        EXPECT_EQ(second, authoredCamera());
+        EXPECT_TRUE(rendersCleanly(&error)) << message();
+
+        giveBack(lostA ? camA : camB, lostA ? 1 : 2, disable);
+        EXPECT_EQ(second, authoredCamera());
+    }
+}
+
+// A chosen camera the scene loses stays chosen, and then picking the other camera, by name or
+// from a script, renders through it once.
+TEST_F(USDRenderSettingsCameraTopologyTest, ChoosingTheOtherCameraAfterTheChosenOneIsDeletedOrDisabledRendersThroughIt)
+{
+    ASSERT_TRUE(build());
+    const NodePtr camA = camera("/CamA");
+    const NodePtr camB = camera("/CamB");
+    ASSERT_TRUE(camA && camB && _merge->connectInput(camA, 1) && _merge->connectInput(camB, 2));
+    QCoreApplication::processEvents();
+    std::string error;
+
+    for (int round = 0; round < kCameraLossRounds; ++round) {
+        const bool disable = (round % 2) == 1;
+        const bool byScript = ((round / 2) % 2) == 0;
+        const std::string chosen = ((round / 4) % 2) == 0 ? "/CamA" : "/CamB";
+        const std::string other = (chosen == "/CamA") ? "/CamB" : "/CamA";
+        const bool lostA = chosen == "/CamA";
+        SCOPED_TRACE("round " + std::to_string(round) + (disable ? ", disabled " : ", deleted ") + chosen + (byScript ? ", other picked from a script" : ", other picked by name"));
+        pick(chosen);
+        ASSERT_EQ(chosen, authoredCamera());
+
+        takeAway(lostA ? camA : camB, lostA ? 1 : 2, disable);
+        EXPECT_EQ(chosen, _cameraKnob->getValue());
+        EXPECT_EQ(chosen, authoredCamera());
+        (void)render(&error);
+        EXPECT_NE(std::string::npos, message().find("No camera at " + chosen + " ")) << message();
+
+        _requests = 0;
+        if (byScript) {
+            pickFromPython(other);
+        } else {
+            pick(other);
+        }
+        EXPECT_EQ(other, _cameraKnob->getValue()) << "picking the other camera was dropped";
+        EXPECT_EQ(1, _requests) << "picking the other camera did not ask for exactly one render";
+        EXPECT_EQ(other, authoredCamera());
+        EXPECT_TRUE(rendersCleanly(&error)) << message();
+
+        giveBack(lostA ? camA : camB, lostA ? 1 : 2, disable);
+        EXPECT_EQ(other, authoredCamera());
+    }
+}
+
+// A chosen camera path is saved and an empty one stays empty: after a reload, the chosen camera
+// still stays when the scene loses it, and the empty one still follows the scene.
+TEST_F(USDRenderSettingsCameraTopologyTest, SaveAndLoadKeepWhetherTheCameraWasChosen)
+{
+    ASSERT_TRUE(build());
+    NodePtr first = camera("/Cam");
+    ASSERT_TRUE(first && _merge->connectInput(first, 1));
+    pick("/Cam");
+
+    NodePtr picked = settings(_merge);
+    ASSERT_TRUE(bool(picked));
+    ASSERT_EQ(std::string("/Cam"), authoredCamera(picked));
+
+    const std::string chosenName = _settings->getScriptName();
+    const std::string pickedName = picked->getScriptName();
+    const std::string mergeName = _merge->getScriptName();
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("render-settings-camera.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+
+    QObject::disconnect(_counter);
+    first.reset();
+    picked.reset();
+    _merge.reset();
+    _settings.reset();
+    _render.reset();
+    _viewerNode.reset();
+    _cameraKnob = nullptr;
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+    QCoreApplication::processEvents();
+
+    NodePtr chosen = project->getNodeByName(chosenName);
+    NodePtr pickedLoaded = project->getNodeByName(pickedName);
+    NodePtr merge = project->getNodeByName(mergeName);
+    ASSERT_TRUE(chosen && pickedLoaded && merge);
+    KnobString* chosenCamera = knob<KnobString>(chosen, kUSDRenderSettingsParamCamera);
+    KnobString* pickedCamera = knob<KnobString>(pickedLoaded, kUSDRenderSettingsParamCamera);
+    ASSERT_TRUE(chosenCamera && pickedCamera);
+    EXPECT_EQ(std::string("/Cam"), chosenCamera->getValue());
+    EXPECT_EQ(std::string(), pickedCamera->getValue());
+    EXPECT_EQ(std::string("/Cam"), authoredCamera(chosen));
+    EXPECT_EQ(std::string("/Cam"), authoredCamera(pickedLoaded));
+
+    NodePtr second = camera("/Cam2");
+    ASSERT_TRUE(second != nullptr);
+    (void)merge->disconnectInput(1);
+    ASSERT_TRUE(merge->connectInput(second, 1));
+    QCoreApplication::processEvents();
+    EXPECT_EQ(std::string("/Cam"), authoredCamera(chosen));
+    EXPECT_EQ(std::string("/Cam2"), authoredCamera(pickedLoaded));
 }

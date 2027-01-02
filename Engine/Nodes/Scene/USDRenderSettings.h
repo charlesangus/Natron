@@ -28,7 +28,6 @@
 
 #include "Global/Macros.h"
 
-#include <atomic>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -77,10 +76,10 @@ struct SceneLayerEdit;
  * page per installed renderer that renderer's settings, as attributes in its namespace. Make
  * Active makes it the stage's renderSettingsPrimPath, the prim a USDRender uses unless told
  * otherwise. Every attribute of the schema is uniform, so each is authored as a default value.
- * Override Shutter, and Disable Motion Blur, author the shutter onto the camera a USDRender renders
- * through: the Camera knob's; with none chosen and Make Active off, the input's first camera, the
- * one USDRender falls back to; with none chosen and Make Active on, no camera, since USDRender then
- * fails on the prim's missing camera.
+ * The Camera knob names the prim's camera by path. Left empty, the node picks one as it renders:
+ * the camera of the render settings prim the input makes active, else the input's first camera; a
+ * path the input lacks is authored all the same, so USDRender fails naming it.
+ * Override Shutter, and Disable Motion Blur, author the shutter onto that same camera.
  * The AOVs page lists each renderer's AOVs and a table of custom ones; the picks are authored as
  * RenderVars of a RenderProduct under the prim.
  **/
@@ -117,24 +116,6 @@ public:
     explicit USDRenderSettings(NodePtr node);
     virtual ~USDRenderSettings();
 
-    /**
-     * @brief Starts listing every camera of the input scene at the current frame for the camera
-     * menu, which keeps the chosen one even when the scene no longer has it.
-     * The menu keeps its entries until applyCameraMenu() fills it with the job's result, which
-     * the job queues to the main thread when it ends; a later refresh supersedes it. The search
-     * runs on a worker, on the load set of the viewer showing the node (nothing loaded when none
-     * does), and the menu ends with a row counting the unloaded branches not searched, when
-     * there are some. Returns at once. Main thread only; the node calls it itself, queued,
-     * whenever an input or anything upstream changes.
-     **/
-    std::shared_ptr<SceneMenuJob> refreshCameraMenu();
-
-    /**
-     * @brief Fills the camera menu from job, unless a later refresh superseded it or it is not
-     * done. Returns whether it did. Main thread.
-     **/
-    bool applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job);
-
     // Adds to serialization, as Node::toSerialization() ends, the saved knobs this node has no knob for.
     void appendUnmatchedKnobs(Serialization::NodeSerialization* serialization) const;
 
@@ -146,7 +127,6 @@ public:
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
@@ -155,8 +135,6 @@ private:
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL;
-    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
-    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
     // The renderer tabs' knobs are hashed under their namespaces, scoped to the prim path.
     virtual bool getHashNamespaceScope(std::string* path,
                                        std::string* defaultRenderer,
@@ -165,23 +143,22 @@ private:
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    void scheduleCameraMenuRefresh();
-    // The Camera knob's path, empty when it names none.
+    // The Camera knob's path, empty when the node picks the camera itself.
     std::string getChosenCameraPath() const;
     // Whether the node authors a shutter onto the render camera.
     bool authorsShutter() const;
     void refreshShutterKnobs();
     // Keeps a loaded default renderer that is not installed as an entry of its own, so the project keeps it.
     void keepLoadedRenderer();
-    // Authors the prim at primPath on edit's layer from the knobs, and the shutter onto the Camera
-    // knob's camera, else onto inputCamera, when there is one.
-    bool authorLayer(const SceneLayerEdit& edit, const std::string& primPath, const std::string& inputCamera, std::string* errorMessage) const;
+    // Authors the prim at primPath on edit's layer from the knobs, naming the Camera knob's camera,
+    // else pickedCamera, and the shutter onto that camera, when there is one.
+    bool authorLayer(const SceneLayerEdit& edit, const std::string& primPath, const std::string& pickedCamera, std::string* errorMessage) const;
 
     // A renderer's page exists only where its delegate loads: a project opened elsewhere must keep
     // that renderer's settings when saved again. Set before the node can be saved, and not after.
     std::list<Serialization::KnobSerialization> _unmatchedKnobs;
     KnobStringWPtr _primPath;
-    KnobChoiceWPtr _camera;
+    KnobStringWPtr _camera;
     KnobIntWPtr _formatSize;
     KnobDoubleWPtr _formatPar;
     KnobChoiceWPtr _conformPolicy;
@@ -201,11 +178,9 @@ private:
     };
     std::vector<AovTick> _aovTicks;
     KnobRenderVarsWPtr _customAovs;
-    std::atomic<bool> _cameraMenuRefreshPending;
-    SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;
-    // The input's first camera, kept for the content hash and load set it was found on, so the
-    // stage is composed and walked only when one of them changes.
+    // The camera the node picks with none named on the Camera knob, kept for the content hash and
+    // load set it was found on, so the stage is composed and walked only when one of them changes.
     struct InputCameraMemo {
         bool valid = false;
         U64 contentHash = 0;

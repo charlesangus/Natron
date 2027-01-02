@@ -2,7 +2,7 @@
 
 Graph: a GeoPrimitive grid 20 units square, raised into hills by GeoMountain and made a mesh by
 GeoToUSD, feeds USDScatterInstances' Scene input; a USDCube feeds its Prototypes input. The node
-scatters Scatter Count instances of the cube over the terrain (Prim Pattern //*), at Scale 0.4 with
+scatters Scatter Count instances of the cube over the terrain (Prim Pattern //*), at Scale 0.8 with
 Surface Blend 1, so each cube tilts with the slope under it, and the Viewer shows it.
 
 The view draws shaded, with no grid, framed with A. With the node on and disabled the
@@ -28,8 +28,10 @@ HUD_MARGIN = 28
 SAMPLE_STEP = 4
 # A sample counts as changed when its grey level moves by more than this.
 CHANGED_LEVELS = 24
+# The terrain fills a small part of the framed view: the instances change about 2.5% of it, and
+# Scatter Count 300 against 30 about as much, while an undrawn instancer changes nothing.
 ON_FLOOR = 1.0
-COUNT_FLOOR = 0.5
+COUNT_FLOOR = 1.0
 
 GRID_SHAPE = 1
 GRID_DIVISIONS = 40
@@ -77,7 +79,7 @@ try:
     connect(scatter, 1, cube, "connect the cube into the Prototypes input")
     scatter.getParam("primPattern").setValue("//*")
     scatter.getParam("scatterCount").setValue(300)
-    scatter.getParam("scale").setValue(0.4)
+    scatter.getParam("scale").setValue(0.8)
     scatter.getParam("surfaceBlend").setValue(1.0)
 
     viewer = app.getNode("Viewer1")
@@ -170,7 +172,7 @@ try:
         check(ok, "the view draws the scatter again with the node on")
         on = captioned_shot("m793-scatter-instances",
                             "USDScatterInstances: 300 cubes from the Prototypes input scattered over a 20-unit "
-                            "hilly terrain, scaled 0.4 and tilted with its slopes, drawn shaded")
+                            "hilly terrain, scaled 0.8 and tilted with its slopes, drawn shaded")
         on_change = changed_percent(on, off)
         report("NOTE node on against disabled: %r%% of samples change" % (on_change,))
         check(on_change is not None and on_change > ON_FLOOR, "the instances are drawn (%r%%)" % (on_change,))

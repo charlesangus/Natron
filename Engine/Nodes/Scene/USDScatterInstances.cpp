@@ -787,7 +787,8 @@ instancesExtent(const PXR_NS::UsdStageRefPtr& stage,
         const Vec3 centre = b.GetMidpoint();
         const Vec3 half = b.GetSize() * 0.5;
         PXR_NS::GfMatrix4d rotation(1.);
-        rotation.SetRotate(PXR_NS::GfQuatd(orientations[i]));
+        // A half quaternion is off unit length by up to ~1e-3, and SetRotate assumes a unit one.
+        rotation.SetRotate(PXR_NS::GfQuatd(orientations[i]).GetNormalized());
         Vec3 c(positions[i]);
         Vec3 h(0., 0., 0.);
         for (int a = 0; a < 3; ++a) {
@@ -1794,7 +1795,8 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
                 const PXR_NS::GfMatrix4d delta = deltas.empty() ? PXR_NS::GfMatrix4d(1.) : deltas[source];
                 position = PXR_NS::GfVec3f(delta.Transform(Vec3(result.positions[0][i])));
                 PXR_NS::GfMatrix4d rotation(1.);
-                rotation.SetRotate(PXR_NS::GfQuatd(result.orientations[0][i]));
+                // A half quaternion is off unit length by up to ~1e-3, and SetRotate assumes a unit one.
+                rotation.SetRotate(PXR_NS::GfQuatd(result.orientations[0][i]).GetNormalized());
                 PXR_NS::GfMatrix4d turn = delta.RemoveScaleShear();
                 turn.SetTranslateOnly(Vec3(0., 0., 0.));
                 orientation = PXR_NS::GfQuath((rotation * turn).ExtractRotationQuat().GetNormalized());

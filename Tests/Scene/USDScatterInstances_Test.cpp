@@ -503,8 +503,10 @@ TEST_F(USDScatterInstancesTest, ScatterCountPointsLieOnThePlane)
     ASSERT_EQ(2u, instances.extent.size());
     EXPECT_NEAR(-kDotRadius, instances.extent[0][1], 1e-4);
     EXPECT_NEAR(kDotRadius, instances.extent[1][1], 1e-4);
-    EXPECT_GE(instances.extent[0][0], -1. - kDotRadius - 1e-4);
-    EXPECT_LE(instances.extent[1][0], 1. + kDotRadius + 1e-4);
+    // The default spin turns each dot's bound box about Y, which widens it in X by up to sqrt(2).
+    const double spunRadius = kDotRadius * std::sqrt(2.);
+    EXPECT_GE(instances.extent[0][0], -1. - spunRadius - 1e-4);
+    EXPECT_LE(instances.extent[1][0], 1. + spunRadius + 1e-4);
     EXPECT_LT(instances.extent[0][0], -0.9);
     EXPECT_GT(instances.extent[1][0], 0.9);
 }

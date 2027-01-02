@@ -10,7 +10,7 @@ After the first edit, editing any node inside an active Viewer Process group (M1
 
 ## Phase 1224.1: Fix
 
-- [ ] M1224.P1.T1 — Viewer hash follows edits inside the process group
+- [x] M1224.P1.T1 — Viewer hash follows edits inside the process group
   - files: Engine/Node.cpp, Tests/ViewerProcess_Test.cpp
   - approach: apply the one-line `getHashDependents` change from 80208b7b53; add a generic test (a Grade or similar inside the group) asserting the viewer's hash changes after the first edit and again after a second edit made once the viewer has hashed the first.
   - verify: `ctest -R ViewerProcess` passes in PR CI; the new test fails without the Node.cpp change.
@@ -21,3 +21,4 @@ After the first edit, editing any node inside an active Viewer Process group (M1
 ## Decisions
 
 - 2027-01-02 — Separate PR to main rather than shipping with F64 (user).
+- 2027-01-02 — Implemented at 4f5861e5d0 (test compiles in natron-dev); review clean (Claude sonnet); PR #962 ready, PR CI 53239686133.

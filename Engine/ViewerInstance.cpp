@@ -86,6 +86,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -5374,9 +5375,34 @@ ViewerInstance::getAppliedGeometryPaintPreview() const
     return _imp->geometryPaintPreviewApplied.lock();
 }
 
+bool
+ViewerInstance::refreshGeometryPaintPreviewIfGraphMoved()
+{
+    if (!getGeometryPaintPreview()) {
+        return false;
+    }
+    if (LoopEnd::getGraphGeneration() == _imp->geometryPaintPreviewCheckedGeneration) {
+        return false;
+    }
+    refreshGeometryPaintPreview();
+
+    return true;
+}
+
+void
+ViewerInstance::onCurrentFrameRenderRequested()
+{
+    // Every input change upstream of this viewer re-renders it, so this is where a rewiring
+    // further upstream than the preview's own inputs is caught.
+    if (qApp && (QThread::currentThread() == qApp->thread())) {
+        refreshGeometryPaintPreviewIfGraphMoved();
+    }
+}
+
 void
 ViewerInstance::refreshGeometryPaintPreview()
 {
+    _imp->geometryPaintPreviewCheckedGeneration = LoopEnd::getGraphGeneration();
     const NodePtr self = getNode();
     const NodePtr requested = getGeometryPaintPreview();
     NodePtr applied;

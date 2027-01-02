@@ -473,6 +473,100 @@ TEST_F(GeoTransformHandlesTest, OwnerIsTheNearestGeoTransformGroupingTheSelectio
     EXPECT_FALSE(bool(findGeoHandleOwner(b, &detail, primitive(0))));
 }
 
+TEST_F(GeoTransformHandlesTest, ASelectedPrimitiveUpstreamOffersItsScaleBoxesAndTheirDragSizesIt)
+{
+    NodePtr primitive = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr viewed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(primitive && viewed);
+    ASSERT_TRUE(viewed->connectInput(primitive, 0));
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(primitive->getKnobByName(kGeoPrimitiveParamType));
+    KnobDoublePtr size = doubleKnob(primitive, kGeoPrimitiveParamCubeSize);
+    ASSERT_TRUE(type && size);
+    type->setValue((int)eGeoShapeCube);
+    set3(size, 1.5, 1., 1.);
+
+    ASSERT_EQ(primitive, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0.));
+    EXPECT_EQ(primitive, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolScale));
+    // With no part for the tool, the drag goes to the targeted components, as for an unselected node.
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolTranslate)));
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { primitive }, 0., SceneTransform::eToolRotate)));
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(primitive, 0., &handle));
+    for (int part = kScaleX; part < kScaleX + 3; ++part) {
+        EXPECT_FALSE(handle.bindings[std::size_t(part)].empty()) << "part " << part;
+    }
+    ASSERT_TRUE(drag(primitive, 0., kScaleX, 2.));
+    EXPECT_DOUBLE_EQ(3., size->getValue(0));
+    EXPECT_DOUBLE_EQ(1., doubleKnob(viewed, kGeoTransformParamScale)->getValue(0));
+}
+
+TEST_F(GeoTransformHandlesTest, ASelectedGeoTransformUpstreamMovesItselfNotTheNearerOne)
+{
+    NodePtr source = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr farther = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr nearer = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(source && farther && nearer);
+    ASSERT_TRUE(farther->connectInput(source, 0));
+    ASSERT_TRUE(nearer->connectInput(farther, 0));
+    ASSERT_EQ(nearer, findGeoHandleOwner(nearer, nullptr, GeoComponentSelection()));
+
+    const NodePtr selected = findSelectedGeoHandleNode(nearer, std::vector<NodePtr> { farther }, 0.);
+    ASSERT_EQ(farther, selected);
+    ASSERT_TRUE(drag(selected, 0., kTranslateX, 0.5));
+    EXPECT_DOUBLE_EQ(0.5, doubleKnob(farther, kGeoTransformParamTranslate)->getValue(0));
+    EXPECT_DOUBLE_EQ(0., doubleKnob(nearer, kGeoTransformParamTranslate)->getValue(0));
+
+    // Of several selected, the last one moves.
+    EXPECT_EQ(nearer, findSelectedGeoHandleNode(nearer, std::vector<NodePtr> { farther, nearer }, 0.));
+    EXPECT_EQ(farther, findSelectedGeoHandleNode(nearer, std::vector<NodePtr> { nearer, farther }, 0.));
+}
+
+TEST_F(GeoTransformHandlesTest, ASelectedNodeNotUpstreamOrDisabledMovesNothing)
+{
+    NodePtr source = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr viewed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr elsewhere = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(source && viewed && elsewhere);
+    ASSERT_TRUE(viewed->connectInput(source, 0));
+    ASSERT_TRUE(elsewhere->connectInput(source, 0));
+
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { elsewhere }, 0.)));
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr>(), 0.)));
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(NodePtr(), std::vector<NodePtr> { viewed }, 0.)));
+    EXPECT_EQ(viewed, findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { viewed, elsewhere }, 0.));
+    viewed->setNodeDisabled(true);
+    EXPECT_FALSE(bool(findSelectedGeoHandleNode(viewed, std::vector<NodePtr> { viewed }, 0.)));
+}
+
+TEST_F(GeoTransformHandlesTest, ANodeFeedingADisabledMergesOtherInputMovesNothing)
+{
+    NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr right = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr passed = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr dropped = create(PLUGINID_NATRON_GEOTRANSFORM);
+    NodePtr merge = create(PLUGINID_NATRON_GEOMERGE);
+    ASSERT_TRUE(left && right && passed && dropped && merge);
+    ASSERT_TRUE(passed->connectInput(left, 0));
+    ASSERT_TRUE(dropped->connectInput(right, 0));
+    ASSERT_TRUE(merge->connectInput(passed, 0));
+    ASSERT_TRUE(merge->connectInput(dropped, 1));
+    EXPECT_EQ(dropped, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { dropped }, 0.));
+    EXPECT_EQ(passed, findSelectedGeoHandleNode(merge, std::vector<NodePtr> { passed }, 0.));
+
+    // The pass-through input of a variadic merge follows its connections, so ask it once wired.
+    merge->setNodeDisabled(true);
+    const NodePtr throughNode = merge->getDisabledInputNode();
+    EXPECT_TRUE((throughNode == passed) || (throughNode == dropped) || !throughNode);
+    for (const NodePtr& candidate : { passed, dropped }) {
+        const NodePtr found = findSelectedGeoHandleNode(merge, std::vector<NodePtr> { candidate }, 0.);
+        if (candidate == throughNode) {
+            EXPECT_EQ(candidate, found);
+        } else {
+            EXPECT_FALSE(bool(found));
+        }
+    }
+}
+
 TEST_F(GeoTransformHandlesTest, OwnerSearchStopsAtAMergeOfTwoBranches)
 {
     NodePtr left = create(PLUGINID_NATRON_GEOPRIMITIVE);
@@ -848,4 +942,195 @@ TEST_F(GeoTransformHandlesTest, ArrowsInTheSelectionFrameMoveAlongItsNormal)
     expectNear(n, { turned[0] * n[0] + turned[1] * n[1] + turned[2] * n[2], turned[4] * n[0] + turned[5] * n[1] + turned[6] * n[2], turned[8] * n[0] + turned[9] * n[1] + turned[10] * n[2] }, "the normal, turned about itself");
 
     expectNear({ 1., 0., 0. }, geoHandleInSpace(handle, eGeoHandleSpaceWorld).axes[0], "World X");
+}
+
+namespace {
+
+bool
+dragPreview(const NodePtr& node,
+            double time,
+            const std::vector<GeoHandleKnobValue>& values,
+            std::array<double, 16>* delta)
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get());
+
+    return native && native->getGeoDragPreview(time, values, delta);
+}
+
+// A point moved by a delta in GfMatrix4d's layout: a row vector times the matrix.
+std::array<double, 3>
+previewPoint(const std::array<double, 16>& delta,
+             const std::array<double, 3>& p)
+{
+    std::array<double, 3> out;
+    for (int c = 0; c < 3; ++c) {
+        out[std::size_t(c)] = p[0] * delta[std::size_t(c)] + p[1] * delta[std::size_t(4 + c)] + p[2] * delta[std::size_t(8 + c)] + delta[std::size_t(12 + c)];
+    }
+
+    return out;
+}
+
+std::vector<std::array<double, 3>>
+cookedCube(const GeoTransformParams& params)
+{
+    GeoShapeParams shape;
+    shape.shape = eGeoShapeCube;
+    shape.cubeSubdivisions = { 2, 2, 2 };
+    GeoDetailBuilder builder;
+    buildGeoShape(shape, builder);
+    std::string error;
+    EXPECT_TRUE(GeoTransform::apply(builder, params, &error)) << error;
+    const GeoDetail detail = builder.finish();
+    std::vector<std::array<double, 3>> points;
+    for (std::size_t i = 0; i < detail.pointCount(); ++i) {
+        points.push_back(detail.pointPosition(GeoOffset(i)));
+    }
+
+    return points;
+}
+
+std::vector<GeoHandleKnobValue>
+knobValues(const NodePtr& node,
+           const GeoTransformParams& params)
+{
+    std::vector<GeoHandleKnobValue> values;
+    const auto add = [&](const char* name, int dimension, double value) {
+        GeoHandleKnobValue v;
+        v.knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        v.dimension = dimension;
+        v.value = value;
+        values.push_back(v);
+    };
+    for (int d = 0; d < 3; ++d) {
+        add(kGeoTransformParamTranslate, d, params.translate[std::size_t(d)]);
+        add(kGeoTransformParamRotate, d, params.rotate[std::size_t(d)]);
+        add(kGeoTransformParamScale, d, params.scale[std::size_t(d)]);
+        add(kGeoTransformParamPivot, d, params.pivot[std::size_t(d)]);
+    }
+    add(kGeoTransformParamUniformScale, 0, params.uniformScale);
+
+    return values;
+}
+
+void
+setKnobs(const NodePtr& node,
+         const GeoTransformParams& params)
+{
+    for (const GeoHandleKnobValue& v : knobValues(node, params)) {
+        ASSERT_TRUE(v.knob != nullptr);
+        v.knob->setValue(v.value, ViewSpec::all(), v.dimension);
+    }
+    const KnobChoicePtr order = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoTransformParamRotateOrder));
+    const KnobBoolPtr invert = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kGeoTransformParamInvertTransform));
+    ASSERT_TRUE(order != nullptr);
+    ASSERT_TRUE(invert != nullptr);
+    order->setValue((int)params.rotateOrder, ViewSpec::all(), 0);
+    invert->setValue(params.invert, ViewSpec::all(), 0);
+}
+
+} // namespace
+
+TEST_F(GeoTransformHandlesTest, DragPreviewAnswersOnlyForAnUngroupedEnabledTransform)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(node != nullptr);
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr scale = doubleKnob(node, kGeoTransformParamScale);
+    ASSERT_TRUE(translate != nullptr);
+    ASSERT_TRUE(scale != nullptr);
+    std::array<double, 16> delta;
+    std::vector<GeoHandleKnobValue> values(1);
+    values[0].knob = translate;
+    values[0].dimension = 0;
+    values[0].value = 2.;
+    EXPECT_TRUE(dragPreview(node, 0., {}, &delta));
+    ASSERT_TRUE(dragPreview(node, 0., values, &delta));
+    EXPECT_NEAR(delta[12], 2., 1e-12);
+
+    KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoTransformParamGroup));
+    ASSERT_TRUE(group != nullptr);
+    group->setValue(std::string("  "), ViewSpec::all(), 0);
+    EXPECT_TRUE(dragPreview(node, 0., values, &delta));
+    group->setValue(std::string("0-3"), ViewSpec::all(), 0);
+    EXPECT_FALSE(dragPreview(node, 0., values, &delta));
+    EXPECT_FALSE(dragPreview(node, 0., {}, &delta));
+    group->setValue(std::string(), ViewSpec::all(), 0);
+
+    KnobBoolPtr disabled = node->getDisabledKnob();
+    ASSERT_TRUE(disabled != nullptr);
+    disabled->setValue(true, ViewSpec::all(), 0);
+    EXPECT_FALSE(dragPreview(node, 0., values, &delta));
+    disabled->setValue(false, ViewSpec::all(), 0);
+    EXPECT_TRUE(dragPreview(node, 0., values, &delta));
+
+    scale->setValue(0., ViewSpec::all(), 1);
+    EXPECT_FALSE(dragPreview(node, 0., values, &delta));
+    scale->setValue(1., ViewSpec::all(), 1);
+
+    NodePtr other = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(other != nullptr);
+    std::vector<GeoHandleKnobValue> foreign = values;
+    foreign[0].knob = doubleKnob(other, kGeoTransformParamTranslate);
+    EXPECT_FALSE(dragPreview(node, 0., foreign, &delta));
+    EXPECT_TRUE(dragPreview(node, 0., values, &delta));
+}
+
+TEST_F(GeoTransformHandlesTest, DragPreviewMovesTheCookedPointsOntoTheDraggedCook)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(node != nullptr);
+    for (const bool invert : { false, true }) {
+        GeoTransformParams a;
+        a.translate = { 1., -2., 0.5 };
+        a.rotate = { 20., -35., 70. };
+        a.scale = { 2., 0.5, 1.5 };
+        a.uniformScale = 1.25;
+        a.pivot = { 0.3, -0.4, 0.2 };
+        a.rotateOrder = eGeoRotateOrderZXY;
+        a.invert = invert;
+        GeoTransformParams b = a;
+        b.translate = { -0.5, 3., 1. };
+        b.rotate = { -10., 50., 15. };
+        b.scale = { 0.75, 1.5, 3. };
+        b.uniformScale = 0.8;
+        b.pivot = { -0.2, 0.6, 1. };
+        setKnobs(node, a);
+
+        std::array<double, 16> delta;
+        ASSERT_TRUE(dragPreview(node, 0., knobValues(node, b), &delta)) << "invert " << invert;
+        const std::vector<std::array<double, 3>> cookA = cookedCube(a);
+        const std::vector<std::array<double, 3>> cookB = cookedCube(b);
+        ASSERT_EQ(cookA.size(), cookB.size());
+        ASSERT_FALSE(cookA.empty());
+        for (std::size_t i = 0; i < cookA.size(); ++i) {
+            const std::array<double, 3> moved = previewPoint(delta, cookA[i]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                EXPECT_NEAR(moved[k], cookB[i][k], 1e-5 * std::max(1., std::abs(cookB[i][k]))) << "invert " << invert << " point " << i << " axis " << k;
+            }
+        }
+    }
+}
+
+TEST_F(GeoTransformHandlesTest, APivotMoveDragPreviewsTheIdentity)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(node != nullptr);
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    KnobDoublePtr scale = doubleKnob(node, kGeoTransformParamScale);
+    ASSERT_TRUE(translate && rotate && scale);
+    set3(translate, 1., 0., 2.);
+    set3(rotate, 10., 0., 90.);
+    set3(scale, 2., 1., 0.5);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    std::vector<GeoHandleKnobValue> values;
+    ASSERT_TRUE(computeGeoHandleValues(handle, kTranslateX, true, 1.5, 0., &values));
+    std::array<double, 16> delta;
+    ASSERT_TRUE(dragPreview(node, 0., values, &delta));
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(delta[std::size_t(r * 4 + c)], r == c ? 1. : 0., 1e-9) << "row " << r << " column " << c;
+        }
+    }
 }

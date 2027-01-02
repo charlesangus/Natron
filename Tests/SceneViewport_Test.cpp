@@ -58,14 +58,17 @@
 #include "Gui/SelectionEngine.h"
 #include "Tests/TestWatchdog.h"
 
+#include <QAction>
 #include <QColor>
 #include <QImage>
+#include <QList>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QPoint>
 #include <QSettings>
 #include <QSurfaceFormat>
+#include <QVariant>
 
 #include "Engine/AppManager.h"
 #include "Engine/GeoDetail.h"
@@ -683,6 +686,51 @@ TEST_F(SceneViewportStorm, PicksThePrimDrawnAtAPixel)
     const Rgb back = pixel(cleared, 128, 128);
     EXPECT_LE(std::abs(back.r - before.r) + std::abs(back.g - before.g) + std::abs(back.b - before.b), 6)
         << "clearing the selection left the highlight: " << before << " -> " << back;
+}
+
+// A pick runs on the render thread after the pointer's view was taken on the main thread, so it
+// must pick what was under the pixel then, whatever the camera did since.
+TEST_F(SceneViewportStorm, APreparedPickKeepsTheViewItWasPreparedFor)
+{
+    if (_skip) {
+        return;
+    }
+    (void)render();
+    ScenePickRequest request;
+    ASSERT_TRUE(_renderer.preparePick(128, 128, kSize, kSize, &request));
+
+    // Far above the box, which leaves the frame.
+    SceneViewportRenderer::FreeCamera away = _renderer.getFreeCamera();
+    away.pivot[1] = 50.;
+    _renderer.setFreeCamera(away);
+    EXPECT_EQ(std::string(), _renderer.pick(128, 128, kSize, kSize)) << "the camera did not move off the box";
+
+    bool busy = false;
+    EXPECT_EQ(std::string("/World/Box"), _renderer.pickPrepared(request, &busy));
+    EXPECT_FALSE(busy);
+}
+
+TEST_F(SceneViewportStorm, APreparedComponentPickKeepsItsView)
+{
+    if (_skip) {
+        return;
+    }
+    (void)render();
+    const auto hitsBox = [](const std::vector<GeoViewerLayer::ComponentHit>& hits) {
+        return std::any_of(hits.begin(), hits.end(), [](const GeoViewerLayer::ComponentHit& hit) { return hit.primPath == "/World/Box"; });
+    };
+    ASSERT_TRUE(hitsBox(_renderer.pickComponents(eGeoComponentPrimitives, 128, 128, 128, 128, kSize, kSize, true))) << "no face of the box at the centre";
+    ScenePickRequest request;
+    ASSERT_TRUE(_renderer.preparePickComponents(eGeoComponentPrimitives, 128, 128, 128, 128, kSize, kSize, true, &request));
+
+    SceneViewportRenderer::FreeCamera away = _renderer.getFreeCamera();
+    away.pivot[1] = 50.;
+    _renderer.setFreeCamera(away);
+    EXPECT_FALSE(hitsBox(_renderer.pickComponents(eGeoComponentPrimitives, 128, 128, 128, 128, kSize, kSize, true))) << "the camera did not move off the box";
+
+    bool busy = false;
+    EXPECT_TRUE(hitsBox(_renderer.pickComponentsPrepared(request, &busy)));
+    EXPECT_FALSE(busy);
 }
 
 // The projection's material is translucent, drawn in Storm's blended pass, which writes no prim
@@ -1384,7 +1432,7 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
         return;
     }
     EXPECT_EQ(SceneViewportRenderer::eLightingModeAuto, _renderer.getLightingMode()) << "a new view lights with Auto";
-    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "a new view draws every purpose";
+    EXPECT_TRUE(_renderer.getShowProxy() && !_renderer.getShowRender() && !_renderer.getShowGuidePurpose()) << "a new view draws the proxy purpose only";
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
 
     const Rgb byDefault = pixel(render(), 128, 128);
@@ -1409,6 +1457,107 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
     const Rgb offAgain = pixel(render(), 128, 128);
     EXPECT_TRUE((offAgain.r < 40) && (offAgain.g < 40) && (offAgain.b < 40)) << "shaded box, scene lights again: " << offAgain;
     EXPECT_EQ(U64(1), _renderer.getEngineCount()) << "changing the lighting keeps the engine";
+}
+
+// Render and guide prims stay hidden until asked for, and a view told to draw every purpose, as a
+// saved all-on view would be, draws all three.
+TEST_F(SceneViewportStorm, NewViewDrawsProxyPurposeOnly)
+{
+    if (_skip) {
+        return;
+    }
+    EXPECT_TRUE(_renderer.getShowProxy());
+    EXPECT_FALSE(_renderer.getShowRender());
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    _renderer.setShowProxy(true);
+    _renderer.setShowRender(true);
+    _renderer.setShowGuidePurpose(true);
+    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "the renderer draws every purpose once told to";
+
+    SceneViewport view;
+    const SceneViewportRenderer& renderer = view.getRenderer();
+    EXPECT_TRUE(renderer.getShowProxy() && !renderer.getShowRender() && !renderer.getShowGuidePurpose()) << "a new view draws the proxy purpose only";
+    const QVariantList published = view.property("natronScenePurposes").toList();
+    ASSERT_EQ(3, published.size());
+    EXPECT_TRUE(published[0].toBool());
+    EXPECT_FALSE(published[1].toBool());
+    EXPECT_FALSE(published[2].toBool());
+    const QList<QAction*>& actions = view.getPurposeActions();
+    ASSERT_EQ(3, actions.size());
+    EXPECT_TRUE(actions[0]->isChecked()) << "the Proxy menu item starts checked";
+    EXPECT_FALSE(actions[1]->isChecked()) << "the Render menu item starts unchecked";
+    EXPECT_FALSE(actions[2]->isChecked()) << "the Guide menu item starts unchecked";
+
+    view.setShowPurposes(true, true, true);
+    EXPECT_TRUE(renderer.getShowProxy() && renderer.getShowRender() && renderer.getShowGuidePurpose()) << "a view told to draw every purpose draws all three";
+    const QVariantList all = view.property("natronScenePurposes").toList();
+    ASSERT_EQ(3, all.size());
+    EXPECT_TRUE(all[0].toBool() && all[1].toBool() && all[2].toBool());
+    EXPECT_TRUE(actions[0]->isChecked() && actions[1]->isChecked() && actions[2]->isChecked()) << "the menu follows";
+}
+
+namespace {
+
+class GuideAskingEditor
+    : public SceneStageEditor {
+public:
+    explicit GuideAskingEditor(bool asksForGuides)
+        : _asksForGuides(asksForGuides)
+    {
+    }
+
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* /*error*/) override
+    {
+        return payload;
+    }
+
+    bool editStage(SceneStage& /*stage*/,
+                   bool* /*renderChanged*/) override
+    {
+        return false;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return false;
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return _asksForGuides;
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* /*sceneIndex*/) override
+    {
+    }
+
+private:
+    bool _asksForGuides;
+};
+
+} // namespace
+
+// renderParams() and renderProgressive() both draw guide prims on this one answer.
+TEST_F(SceneViewportStorm, GuidePrimsDrawWhenTheViewOrTheStageEditorAsksForThem)
+{
+    if (_skip) {
+        return;
+    }
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    EXPECT_FALSE(_renderer.drawsGuidePurpose()) << "no toggle and no editor: guides are off";
+
+    _renderer.setStageEditor(std::make_shared<GuideAskingEditor>(false));
+    EXPECT_FALSE(_renderer.drawsGuidePurpose()) << "an editor that adds no guides leaves them off";
+
+    _renderer.setStageEditor(std::make_shared<GuideAskingEditor>(true));
+    EXPECT_FALSE(_renderer.getShowGuidePurpose());
+    EXPECT_TRUE(_renderer.drawsGuidePurpose()) << "an editor that asks for guides draws them with the toggle off";
+
+    _renderer.setStageEditor(nullptr);
+    EXPECT_FALSE(_renderer.drawsGuidePurpose());
+    _renderer.setShowGuidePurpose(true);
+    EXPECT_TRUE(_renderer.drawsGuidePurpose()) << "the toggle alone draws them";
 }
 
 TEST_F(SceneViewportStorm, HandsTheEngineBackForItsHolderToDestroy)

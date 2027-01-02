@@ -159,6 +159,15 @@ public:
     virtual bool getGeoNodeHandles(double time,
                                    std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Answers only while the group is empty and the node is enabled at @p time, for values
+     * on its translate, rotate, scale, uniform scale and pivot knobs, when the transforms at the
+     * cooked and the dragged values both exist and the cooked one is invertible.
+     **/
+    virtual bool getGeoDragPreview(double time,
+                                   const std::vector<GeoHandleKnobValue>& values,
+                                   std::array<double, 16>* delta) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

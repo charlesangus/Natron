@@ -17,8 +17,8 @@ import time
 import traceback
 
 import NatronEngine
-from PySide6.QtCore import QPointF, QThread, QTimer
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtCore import QEvent, QPointF, Qt, QThread, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QLineEdit
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
@@ -291,6 +291,25 @@ def any_panel_open():
         except RuntimeError:
             continue
     return False
+
+
+def double_click(widget, pos, modifiers=Qt.NoModifier):
+    """Sends a left press, release, double click and release at pos, in widget coordinates.
+
+    QApplication.sendEvent() skips the double-click detection that native input goes through, so a
+    second press alone would arrive as a single click."""
+    local = QPointF(pos)
+    world = widget.mapToGlobal(local)
+    for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton),
+                          (QEvent.MouseButtonDblClick, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+        QApplication.sendEvent(widget, QMouseEvent(kind, local, world, Qt.LeftButton, buttons, modifiers))
+    QApplication.processEvents()
+
+
+def edit_target(view):
+    """The prims a double click in the 3D view targeted for editing, sorted."""
+    value = view.property("natronSceneEditTarget") if view is not None else None
+    return sorted(str(p) for p in value) if value else []
 
 
 def viewer_up():

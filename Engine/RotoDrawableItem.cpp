@@ -39,6 +39,7 @@
 #include "Serialization/KnobSerialization.h"
 
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/RotoContextPrivate.h"
@@ -223,7 +224,7 @@ RotoDrawableItem::createNodes(bool connectNodes)
         //uses merge
         break;
     case eRotoStrokeTypeSharpen:
-        //todo
+        pluginId = QString::fromUtf8(PLUGINID_NATRON_SHARPEN);
         break;
     case eRotoStrokeTypeSmear:
         pluginId = QString::fromUtf8(PLUGINID_NATRON_ROTOSMEAR);
@@ -349,7 +350,12 @@ RotoDrawableItem::createNodes(bool connectNodes)
                 isDbl->setValues(strength, strength, ViewSpec::current(), eValueChangedReasonNatronInternalEdited);
             }
         } else if (type == eRotoStrokeTypeSharpen) {
-            //todo
+            double strength = isStroke->getBrushEffectKnob()->getValue();
+            KnobIPtr knob = _imp->effectNode->getKnobByName(kSharpenParamSize);
+            KnobDouble* isDbl = dynamic_cast<KnobDouble*>(knob.get());
+            if (isDbl) {
+                isDbl->setValues(strength, strength, ViewSpec::current(), eValueChangedReasonNatronInternalEdited);
+            }
         } else if (type == eRotoStrokeTypeSmear) {
             KnobDoublePtr spacingKnob = isStroke->getBrushSpacingKnob();
             assert(spacingKnob);
@@ -601,7 +607,11 @@ RotoDrawableItem::rotoKnobChanged(const KnobIPtr& knob,
             break;
         }
         case eRotoStrokeTypeSharpen: {
-            //todo
+            KnobIPtr knob = _imp->effectNode->getKnobByName(kSharpenParamSize);
+            KnobDouble* isDbl = dynamic_cast<KnobDouble*>(knob.get());
+            if (isDbl) {
+                isDbl->setValues(strength, strength, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+            }
             break;
         }
         default:
@@ -986,10 +996,7 @@ RotoDrawableItem::refreshNodesConnections()
             }
         }
     } else {
-        assert(type == eRotoStrokeTypeEraser ||
-               type == eRotoStrokeTypeDodge ||
-               type == eRotoStrokeTypeBurn);
-
+        assert(type == eRotoStrokeTypeEraser || type == eRotoStrokeTypeDodge || type == eRotoStrokeTypeBurn);
 
         if (type == eRotoStrokeTypeEraser) {
             /*
@@ -1017,7 +1024,7 @@ RotoDrawableItem::refreshNodesConnections()
                     _imp->mergeNode->connectInputBase(upstreamNode, 0); // B
                 }
             }
-        }  else if ( (type == eRotoStrokeTypeDodge) || (type == eRotoStrokeTypeBurn) ) {
+        } else if ((type == eRotoStrokeTypeDodge) || (type == eRotoStrokeTypeBurn)) {
             /*
                Tree for this effect goes like this:
                             Upstream Node
@@ -1026,7 +1033,6 @@ RotoDrawableItem::refreshNodesConnections()
                             \Upstream Node
 
              */
-
 
             if (_imp->mergeNode->getInput(1) != upstreamNode) {
                 _imp->mergeNode->disconnectInput(1);
@@ -1214,8 +1220,8 @@ RotoDrawableItem::restoreSavedKnobs(const std::list<Serialization::KnobSerializa
         if (offset) {
             offset->clone( _imp->timeOffset.get() );
         }
-    } else if (type == eRotoStrokeTypeBlur) {
-        KnobIPtr knob = _imp->effectNode->getKnobByName(kBlurCImgParamSize);
+    } else if ((type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen)) {
+        KnobIPtr knob = _imp->effectNode->getKnobByName((type == eRotoStrokeTypeBlur) ? kBlurCImgParamSize : kSharpenParamSize);
         KnobDouble* isDbl = dynamic_cast<KnobDouble*>( knob.get() );
         if (isDbl) {
             isDbl->clone( _imp->effectStrength.get() );

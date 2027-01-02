@@ -29,4 +29,8 @@ receiver. The knob does not animate.
 
 The transform knobs, animation and prim path rules are those of USDCamera.
 
+With the node selected in the node graph, the 3D view's Translate, Rotate, Scale and
+Transform tools draw their handles on its prim, even when another prim is picked, and a
+drag writes this node's transform knobs as one undoable edit, adding no node.
+
 Tolerance: none recorded.

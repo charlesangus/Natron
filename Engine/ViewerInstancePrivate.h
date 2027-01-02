@@ -814,6 +814,9 @@ public:
     NodeWPtr geometryPaintPreview;
     // geometryPaintPreview while it applies; the node this viewer is registered with.
     NodeWPtr geometryPaintPreviewApplied;
+    // LoopEnd::getGraphGeneration() at the last refreshGeometryPaintPreview(), 0 for never; while it
+    // has not moved, no rewiring can have changed whether the preview applies. Main thread only.
+    U64 geometryPaintPreviewCheckedGeneration = 0;
     mutable std::mutex viewerProcessMutex; // protects viewerProcessRegistered
     // The Output of the Viewer Process group this viewer is registered with.
     NodeWPtr viewerProcessRegistered;

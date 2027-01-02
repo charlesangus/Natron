@@ -221,6 +221,8 @@ public:
     bool editSceneIndex(SceneStage& stage,
                         bool* renderChanged) override;
 
+    void finishEdits() override;
+
     bool hasPendingEdits() const override;
 
     bool setTimeCode(double timeCode) override;
@@ -324,6 +326,12 @@ public:
 
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
+
+    // How many details editStage() collected the viewed geometry's labels from, which it does only for a label shown.
+    U64 getLabelCollectCount() const;
+
+    // How many details prepareEdits() collected shown labels from ahead of the edit that takes them.
+    U64 getPreparedLabelCollectCount() const;
 
     /**
      * @brief The prims those in-place edits rebuilt rather than edited: the geometry layer's prims

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -38,6 +39,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
 #include "Gui/GuiFwd.h"
 
 // Where a drag of the 3D view's transform widget lands. Matrices are Gf (row-vector) matrices
@@ -91,13 +93,19 @@ struct SceneTransformOp {
     double space[16];
 };
 
-// A prim a drag moves, as it was when the drag began.
+/**
+ * @brief A prim a drag moves, as it was when the drag began. node is the node whose knobs the drag
+ * writes for the prim, either a selected node or a targeted prim's owner; null for a prim that
+ * SceneTransformOwnerTarget places. Never a USDEditTransform: its
+ * one transform applies in each matched prim's own frame, so its drags go through its op handles.
+ **/
 struct SceneTransformPrim {
     std::string path;
     double world[16];
     double parentToWorld[16];
     bool resetsXformStack = false;
     std::vector<SceneTransformOp> ops;
+    NodeWPtr node;
 };
 
 /**
@@ -116,6 +124,19 @@ struct SceneTransformDrag {
     double frame = 0.;
     double pivot[3] = { 0., 0., 0. };
 };
+
+/**
+ * @brief Whether drag changes nothing: every prim's delta is the identity to within an absolute
+ * 1e-9 on each entry, and uniformScale is 1. Below anything a viewport pixel can produce, so only
+ * float noise from a round trip through a decomposition is treated as no change.
+ **/
+bool isIdentityDrag(const SceneTransformDrag& drag);
+
+/**
+ * @brief Whether drag leaves prims[i] unchanged, by the same tolerance: its delta is
+ * primDeltas[i] when there is one, else delta, and uniformScale, which applies to every prim, is 1.
+ **/
+bool isIdentityPrimDelta(const SceneTransformDrag& drag, std::size_t i);
 
 class SceneTransformTarget {
 public:
@@ -213,6 +234,16 @@ void applySceneKnobEdits(const NodePtr& node,
                          const QString& text);
 
 /**
+ * @brief Keys every animatable transform knob (translate, rotate, scale and uniform scale) of
+ * node at the value it has at frame, recorded in history as one command labelled text. Returns
+ * whether node has any such knob.
+ **/
+bool keySceneNodeTransforms(const NodePtr& node,
+                            double frame,
+                            UndoHistory* history,
+                            const QString& text);
+
+/**
  * @brief The edits of node's transform knobs that move the result of its op, which space places in
  * the world, by the world delta (both Gf matrices stored row by row): op' = op * space * delta *
  * space^-1. uniformScale, the part of delta that is a centre-box drag, goes to the uniform scale
@@ -246,14 +277,13 @@ void applySceneStringEdit(const NodePtr& node,
                           const QString& text);
 
 /**
- * @brief The policy the Preferences choose: the knobs of each prim's owner node (or the
- * matrix of its owning Replace-mode USDEditTransform), else an
- * USDEditTransform; the USDEditTransform whose panel is open; or one at the end of the viewed
- * branch (unless the open or viewed one already matches exactly the dragged prims). A
- * USDEditTransform it creates goes after the viewed node, its pattern naming the prims, in the
- * same undo step as the edit, and its settings panel opens so that the next drag edits it.
+ * @brief Writes a drag to the knobs of each prim's owner node (or the matrix of its owning
+ * Replace-mode USDEditTransform), else to the open USDEditTransform that already moves the prim,
+ * else to a new USDEditTransform shared by the remaining prims. A USDEditTransform it creates goes
+ * after the viewed node, its pattern naming the prims, in the same undo step as the edit, and is
+ * selected with its settings panel open so that the next drag edits it.
  **/
-class SceneTransformPolicyTarget
+class SceneTransformOwnerTarget
     : public SceneTransformTarget {
 public:
     struct Context {
@@ -264,10 +294,12 @@ public:
         std::function<SceneEvaluationContext()> evaluationContext;
         // The USDEditTransform whose settings panel is open, if any.
         std::function<NodePtr()> openEditNode;
+        // The payload the 3D view's stage is synced to: a USDEditTransform's ops are looked up in it.
+        std::function<ScenePayload()> shownScene;
         std::function<UndoHistory*()> undoHistory;
     };
 
-    explicit SceneTransformPolicyTarget(const Context& context);
+    explicit SceneTransformOwnerTarget(const Context& context);
 
     virtual bool commit(const SceneTransformDrag& drag) OVERRIDE FINAL;
     virtual bool commitPivot(const SceneTransformDrag& drag) OVERRIDE FINAL;
@@ -305,6 +337,41 @@ private:
  **/
 NodePtr findSceneTransformOwner(const NodePtr& viewed, const std::string& primPath, const SceneEvaluationContext& context);
 
+// What the 3D view's handles can do with a node selected in the node graph.
+enum SceneNodeTargetStatusEnum {
+    // The node's knobs move its prim.
+    eSceneNodeTargetDraggable = 0,
+    // The node is not upstream of the viewed node, is disabled, or places no prim there.
+    eSceneNodeTargetNotInScene,
+    // The node has no transform knobs, or they are hidden because its prim has no transform.
+    eSceneNodeTargetNoTransform,
+    // The node's translate knob is disabled, as a file camera's is while the file drives its
+    // transform, so a drag would write nothing.
+    eSceneNodeTargetLocked,
+    // Another node downstream, such as a Replace-mode USDEditTransform, discards the node's
+    // transform.
+    eSceneNodeTargetReplaced
+};
+
+struct SceneNodeTarget {
+    SceneNodeTargetStatusEnum status = eSceneNodeTargetNotInScene;
+    // Where the prim the node places is in the viewed node's scene. Empty for a USDEditTransform,
+    // whose targets come from its own matches.
+    std::string primPath;
+    // The node that discards the node's transform, for eSceneNodeTargetReplaced.
+    NodePtr replacedBy;
+};
+
+/**
+ * @brief Whether the 3D view showing viewed can move node with its handles, and where node's prim
+ * is in viewed's scene. node is looked for upstream of viewed as findSceneTransformOwner() walks,
+ * passing through disabled nodes, reading input 0 alone of a wrapping re-parenting node, and its
+ * own prim path is mapped back down through each re-parenting node on the way. Where node reaches
+ * viewed by several branches, the first one found is taken, so a drag writes the knobs once.
+ * context is the viewer's, as for findSceneTransformOwner().
+ **/
+SceneNodeTarget resolveSceneNodeTarget(const NodePtr& viewed, const NodePtr& node, const SceneEvaluationContext& context);
+
 /**
  * @brief Whether the group of @p node, a GeoTransform, transforms exactly @p selection, picked on
  * @p detail: an empty group transforms everything and always matches; otherwise the group must
@@ -315,7 +382,7 @@ bool geoTransformGroupMatches(const NodePtr& node, const GeoDetail* detail, cons
 
 /**
  * @brief The nearest enabled GeoTransform at or upstream of viewed whose group matches
- * @p selection (see geoTransformGroupMatches()), the node the Owner policy moves geometry with.
+ * @p selection (see geoTransformGroupMatches()), the node targeted geometry moves with.
  * Only the single chain of geometry inputs above viewed is searched: a node fed by two or more
  * geometry inputs, such as a merge, ends the search, since the selection could have come from
  * any of them. Null when there is none.
@@ -323,11 +390,25 @@ bool geoTransformGroupMatches(const NodePtr& node, const GeoDetail* detail, cons
 NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const GeoComponentSelection& selection);
 
 /**
+ * @brief The last of @p selected that offers geometry handles at @p time with a part @p tool
+ * shows, is enabled, and is viewed or upstream of it through any input: the node the moving tools
+ * edit when it is selected in the node graph and no components are targeted. Null when none is.
+ **/
+NodePtr findSelectedGeoHandleNode(const NodePtr& viewed, const std::vector<NodePtr>& selected, double time,
+                                  SceneTransform::ToolEnum tool = SceneTransform::eToolTransform);
+
+/**
+ * @brief Opens @p nodeGui's settings panel first among the panels and makes its graph the last
+ * selected one, leaving the graph's selection as it is.
+ **/
+void openNodePanel(const NodeGuiPtr& nodeGui);
+
+/**
  * @brief Creates a GeoTransform with its pivot at @p pivot and inserts it after viewed, taking
  * viewed's place in every input it fed, the viewer's included. Its group and group type select
  * @p selection, picked on @p detail; an empty selection leaves the group empty, transforming
  * everything. The connections are undoable; the caller wraps creation and edits in one step.
- * Its settings panel opens, making it the node the next drag edits.
+ * It is selected with its settings panel open, making it the node the next drag edits.
  **/
 NodePtr createGeoTransformAfter(const NodePtr& viewed,
                                 const GeoDetail* detail,

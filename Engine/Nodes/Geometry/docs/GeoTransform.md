@@ -16,10 +16,6 @@ In pivot-move mode the arrows and planes move **Pivot** instead, changing **Tran
 
 Each drag is one undoable step. A knob that is animated gets a key at the current frame. A part whose knob is driven by an expression is drawn grey and can't be dragged. When **Invert Transform** is on, the handle moves the geometry the way you drag. Pivot moves are off while it is on.
 
-Which GeoTransform a drag edits depends on the **Viewer 3D Transform Target** preference:
-
-- **Owner, Else Edit Node** edits the nearest enabled GeoTransform at or upstream of the viewed node whose group is exactly what is picked. With nothing picked, that is one with an empty group. If there is none, the view says so and draws no handle.
-- **Open Edit Node** edits the geometry node whose settings panel is open.
-- **Always Edit Node** edits the viewed GeoTransform when its group is exactly what is picked. Otherwise, releasing the drag creates a new GeoTransform after the viewed node. Its **Group** is filled from the picked elements, and its **Pivot** is at their centre.
+A single click on geometry only picks components. A double click targets them for editing: the drag edits the nearest enabled GeoTransform at or upstream of the viewed node whose group is exactly the targeted components, and the double click selects it and opens its panel. If there is none, releasing the drag creates a new GeoTransform after the viewed node, selected with its panel open. Its **Group** is filled from the targeted components, and its **Pivot** is at their centre. With no target, a GeoTransform selected in the node graph shows its handles and the drag edits it.
 
 The node handle tool draws the open GeoTransform's handle whatever is picked. While the panel is open, **Group** and **Centre Pivot** are also shown in the 3D view's top bar.

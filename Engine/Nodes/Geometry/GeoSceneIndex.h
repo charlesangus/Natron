@@ -273,6 +273,12 @@ public:
     std::size_t staleCommitCount() const;
 
     /**
+     * @brief The prims served now, opaque. Holding it past an update() or commit() moves freeing
+     * them off the stage lock those run under. Any thread.
+     **/
+    std::shared_ptr<const void> servedPrims() const;
+
+    /**
      * @brief Serves @p assignment's bindings and subsets instead of the current ones; null serves
      * none. Needs the stage lock held exclusively, like commit(): the two must not run at once.
      *
@@ -286,6 +292,27 @@ public:
 
     /** @brief The assignment setMaterialBindings() was last given, null for none. Any thread. */
     std::shared_ptr<const GeoMaterialAssignment> materialBindings() const;
+
+    /**
+     * @brief Moves the served geometry by the world-space @p delta, row vectors as GfMatrix4d
+     * applies it: every prim outside a prototype that carries an xform, other than a typeless one,
+     * serves its flattened world matrix times @p delta, with resetXformStack. Prims inside a
+     * prototype follow their instancer. The delta is never baked into the built prims, so it
+     * stays across update() and commit(), which serve their new prims moved and send the notices
+     * they would send without it.
+     *
+     * Notices: setting a new delta, changing it or clearing it dirties each moved prim at xform
+     * alone, and those dirties count in dirtyCounts().xform. Setting the delta served now sends
+     * nothing. Needs the stage lock held exclusively, like update().
+     **/
+    void setPreviewTransform(const PXR_NS::GfMatrix4d& delta);
+    void clearPreviewTransform();
+
+    /** @brief Whether a preview transform is set. Any thread. */
+    bool hasPreviewTransform() const;
+
+    /** @brief The preview transform set now, the identity when none is. Any thread. */
+    PXR_NS::GfMatrix4d previewTransform() const;
 
     /**
      * @brief How many prims update() has removed and added since this scene index was made,
@@ -344,9 +371,11 @@ private:
 
     std::shared_ptr<const Snapshot> snapshot() const;
 
-    // The snapshot and the bindings resolved against it, read in one step.
+    // The snapshot, the bindings resolved against it and, when @p preview is given, the preview
+    // transform, read in one step.
     void served(std::shared_ptr<const Snapshot>* snapshot,
-                std::shared_ptr<const Bindings>* bindings) const;
+                std::shared_ptr<const Bindings>* bindings,
+                std::shared_ptr<const PXR_NS::GfMatrix4d>* preview = nullptr) const;
 
     // @p assignment as @p snapshot serves it; null when it reaches no prim.
     std::shared_ptr<const Bindings> resolveBindings(const Snapshot& snapshot,
@@ -357,6 +386,8 @@ private:
     std::shared_ptr<const Prepared> prepareFrom(std::shared_ptr<GeoUsdConvert> next,
                                                 bool adopt,
                                                 bool diffDirties) const;
+
+    void servePreview(std::shared_ptr<const PXR_NS::GfMatrix4d> preview);
 
     void publish(const Prepared& prepared,
                  const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding);
@@ -369,6 +400,7 @@ private:
     std::shared_ptr<const Snapshot> _snapshot;
     std::shared_ptr<const GeoMaterialAssignment> _assignment;
     std::shared_ptr<const Bindings> _bindings;
+    std::shared_ptr<const PXR_NS::GfMatrix4d> _preview;
     std::atomic<std::size_t> _removedNotices { 0 };
     std::atomic<std::size_t> _addedNotices { 0 };
     std::atomic<std::size_t> _generation { 0 };

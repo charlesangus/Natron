@@ -67,6 +67,8 @@ GREY_SPREAD = 40
 CORNER_INSET = 0.08
 CYCLES_SAMPLES = 4
 HEARTBEAT_MS = 10
+HOVER_SWEEP_MS = 30
+HOVER_SWEEP_STEPS = 40
 NEAR_POINTER_RADIUS = 60.0
 MAGENTA_MIN = 180
 MAGENTA_MAX_GREEN = 90
@@ -621,7 +623,52 @@ try:
         # The view is looked up once: wrapping every widget each poll would itself stall the thread.
         heavy_view = scene_view()
         _held.append(heavy_view)
-        # The hover pick is synchronous and has its own budget handling, so this window repaints without hovering.
+
+        # Moves the pointer back and forth across the view with no button down while a window
+        # runs, so the hover picks it asks for are measured with everything else.
+        class HoverSweep(object):
+            def __init__(self, view):
+                self.view = view
+                self.timer = QTimer()
+                self.timer.setInterval(HOVER_SWEEP_MS)
+                self.timer.timeout.connect(self.tick)
+                self.step = 0
+                self.moves = 0
+                self.waits = 0
+                self.posted = 0
+                self.applied = 0
+
+            def tick(self):
+                w, h = self.view.width(), self.view.height()
+                phase = self.step % (2 * HOVER_SWEEP_STEPS)
+                along = phase if phase < HOVER_SWEEP_STEPS else 2 * HOVER_SWEEP_STEPS - phase
+                pos = QPoint(int(w * (0.1 + 0.8 * along / float(HOVER_SWEEP_STEPS))), int(h * (0.3 + 0.4 * along / float(HOVER_SWEEP_STEPS))))
+                mouse(self.view, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+                self.step += 1
+                self.moves += 1
+
+            def start(self):
+                self.step = 0
+                self.moves = 0
+                self.waits = int(self.view.property("natronSceneHoverPickWaits") or 0)
+                self.posted = int(self.view.property("natronSceneHoverPicksPosted") or 0)
+                self.applied = int(self.view.property("natronSceneHoverPicksApplied") or 0)
+                self.timer.start()
+
+            def stop(self, label):
+                self.timer.stop()
+                QApplication.sendEvent(self.view, QEvent(QEvent.Leave))
+                waits = int(self.view.property("natronSceneHoverPickWaits") or 0)
+                posted = int(self.view.property("natronSceneHoverPicksPosted") or 0) - self.posted
+                applied = int(self.view.property("natronSceneHoverPicksApplied") or 0) - self.applied
+                report("NOTE %s: %d hover moves, %d hover picks posted, %d shown, %d waited on, longest pick so far %d ms" %
+                          (label, self.moves, posted, applied, waits - self.waits, int(self.view.property("natronSceneHoverPickLongestMs") or 0)))
+                check(self.moves > 0, "%s: the pointer swept the view" % label)
+                if bool(self.view.property("natronSceneRenderThread")):
+                    check(waits == self.waits, "%s: no hover pick waits on the render thread (%d waits)" % (label, waits - self.waits))
+                    check(posted > 0, "%s: hover picks get a turn between frames (%d posted)" % (label, posted))
+
+        sweep = HoverSweep(heavy_view)
 
         def heavy_painted():
             heavy_view.update()
@@ -635,9 +682,11 @@ try:
             return colour_is(list(entry) if entry else None, (1.0, 1.0, 1.0))
 
         window.start()
+        sweep.start()
         grid.getParam("gridRows").setValue(HEAVY_SEGMENTS)
         grid.getParam("gridColumns").setValue(HEAVY_SEGMENTS)
         ok = yield ("until", heavy_painted, HEAVY_TIMEOUT_S)
+        sweep.stop("repainting the million-point grid")
         end_window("repainting the million-point grid")
         check(ok, "the million-point grid's last point is repainted white (%r points)" % (prop("natronGeoShownPoints"),))
 
@@ -657,9 +706,11 @@ try:
             return heavy_view.property("natronGeoShownPoints") == HEAVY_POINTS and bool(entry) and int(entry[0]) == HEAVY_POINTS
 
         window.start()
+        sweep.start()
         grid.getParam("gridRows").setValue(HEAVY_SEGMENTS)
         grid.getParam("gridColumns").setValue(HEAVY_SEGMENTS)
         ok = yield ("until", heavy_vectors, HEAVY_TIMEOUT_S)
+        sweep.stop("drawing a million vectors")
         end_window("drawing a million vectors")
         check(ok, "the million-point grid has a segment per point (%r)" % ((heavy_view.property("natronGeoGuides") or {}).get("Visualiser0Vectors"),))
 

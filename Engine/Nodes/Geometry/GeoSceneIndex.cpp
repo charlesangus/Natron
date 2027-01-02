@@ -917,6 +917,9 @@ struct GeoSceneIndex::Snapshot {
     }
 
     HdContainerDataSourceHandle build(const Prim& prim) const;
+    // Whether a preview transform moves @p prim: a prototype's prims follow their instancer, and
+    // a typeless prim draws nothing, every descendant resetting the xform stack.
+    static bool previewMoves(const Prim& prim);
     HdContainerDataSourceHandle buildPrimvars(const Prim& prim, const GeoUsdValueMap* values) const;
     HdContainerDataSourceHandle buildInstancePrimvars(const Prim& prim, const GeoUsdValueMap* values) const;
     HdContainerDataSourceHandle buildInstancerTopology(const Prim& prim, const VtIntArray& protoIndices) const;
@@ -1447,6 +1450,13 @@ GeoSceneIndex::Snapshot::buildVolumeField(const Prim& prim) const
     return HdRetainedContainerDataSource::New(names.size(), names.data(), sources.data());
 }
 
+bool
+GeoSceneIndex::Snapshot::previewMoves(const Prim& prim)
+{
+    return !prim.source.IsEmpty() && prim.instancer.IsEmpty() && (prim.lod == eViewportLodFull) && !prim.type.IsEmpty()
+        && (prim.type != openvdbAssetType()) && (prim.type != HdPrimTypeTokens->geomSubset);
+}
+
 HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::build(const Prim& prim) const
 {
@@ -1641,14 +1651,24 @@ GeoSceneIndex::snapshot() const
     return _snapshot;
 }
 
+std::shared_ptr<const void>
+GeoSceneIndex::servedPrims() const
+{
+    return snapshot();
+}
+
 void
 GeoSceneIndex::served(std::shared_ptr<const Snapshot>* snapshot,
-                      std::shared_ptr<const Bindings>* bindings) const
+                      std::shared_ptr<const Bindings>* bindings,
+                      std::shared_ptr<const GfMatrix4d>* preview) const
 {
     std::lock_guard<std::mutex> lock(_mutex);
 
     *snapshot = _snapshot;
     *bindings = _bindings;
+    if (preview) {
+        *preview = _preview;
+    }
 }
 
 std::shared_ptr<const GeoSceneIndex::Bindings>
@@ -1775,6 +1795,64 @@ GeoSceneIndex::materialBindings() const
     return _assignment;
 }
 
+void
+GeoSceneIndex::setPreviewTransform(const GfMatrix4d& delta)
+{
+    servePreview(std::make_shared<const GfMatrix4d>(delta));
+}
+
+void
+GeoSceneIndex::clearPreviewTransform()
+{
+    servePreview(nullptr);
+}
+
+bool
+GeoSceneIndex::hasPreviewTransform() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _preview != nullptr;
+}
+
+GfMatrix4d
+GeoSceneIndex::previewTransform() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _preview ? *_preview : GfMatrix4d(1.0);
+}
+
+void
+GeoSceneIndex::servePreview(std::shared_ptr<const GfMatrix4d> preview)
+{
+    std::shared_ptr<const Snapshot> current;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const bool same = preview ? (_preview && (*_preview == *preview)) : !_preview;
+        if (same) {
+            return;
+        }
+        _preview = std::move(preview);
+        current = _snapshot;
+    }
+    if (!_IsObserved()) {
+        return;
+    }
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    const HdDataSourceLocatorSet xform { HdXformSchema::GetDefaultLocator() };
+    for (const auto& entry : current->prims) {
+        if (Snapshot::previewMoves(*entry.second)) {
+            dirtied.emplace_back(entry.first, xform);
+        }
+    }
+    if (dirtied.empty()) {
+        return;
+    }
+    _dirtyXform += dirtied.size();
+    _SendPrimsDirtied(dirtied);
+}
+
 std::shared_ptr<const GeoUsdConvert>
 GeoSceneIndex::convert() const
 {
@@ -1871,7 +1949,8 @@ GeoSceneIndex::GetPrim(const SdfPath& primPath) const
 {
     std::shared_ptr<const Snapshot> s;
     std::shared_ptr<const Bindings> b;
-    served(&s, &b);
+    std::shared_ptr<const GfMatrix4d> preview;
+    served(&s, &b, &preview);
     const Prim* prim = s->find(primPath);
     if (!prim) {
         const Bindings::Subset* subset = b ? b->findSubset(primPath) : nullptr;
@@ -1884,11 +1963,19 @@ GeoSceneIndex::GetPrim(const SdfPath& primPath) const
     std::call_once(prim->built, [&] {
         prim->dataSource = s->build(*prim);
     });
+    HdContainerDataSourceHandle source = prim->dataSource;
     if (b && b->meshes.count(primPath)) {
-        return HdSceneIndexPrim { prim->type, HdOverlayContainerDataSource::New(b->bound, prim->dataSource) };
+        source = HdOverlayContainerDataSource::New(b->bound, source);
+    }
+    if (preview && Snapshot::previewMoves(*prim)) {
+        const HdContainerDataSourceHandle moved = HdXformSchema::Builder()
+                                                      .SetMatrix(HdRetainedTypedSampledDataSource<GfMatrix4d>::New(prim->world * *preview))
+                                                      .SetResetXformStack(HdRetainedTypedSampledDataSource<bool>::New(true))
+                                                      .Build();
+        source = HdOverlayContainerDataSource::New(HdRetainedContainerDataSource::New(HdXformSchema::GetSchemaToken(), moved), source);
     }
 
-    return HdSceneIndexPrim { prim->type, prim->dataSource };
+    return HdSceneIndexPrim { prim->type, source };
 }
 
 SdfPathVector

@@ -1696,33 +1696,6 @@ Settings::initializeKnobsViewers()
     _viewer3DBudgetBoxes->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamBudgetBoxes) + tr(" A new Viewer starts from this.").toStdString());
     _viewer3DBudgetBoxes->populateChoices(ViewerInstance::getBudgetBoxesChoices());
     _viewersTab->addKnob(_viewer3DBudgetBoxes);
-    _viewer3DTransformTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Transform Target"));
-    _viewer3DTransformTarget->setName("viewer3DTransformTarget");
-    {
-        std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("owner", "Owner, Else Edit Node", tr("On a stage: the translate, rotate and scale of the node that made the prim, when it is in the "
-                                                                            "viewed branch; otherwise the USDEditTransform whose panel is open and that targets the prim, "
-                                                                            "or a new one. On geometry: the nearest enabled GeoTransform above the viewed node whose "
-                                                                            "group is exactly the selection (an empty group moves everything). The search follows "
-                                                                            "single geometry inputs only and stops at a node fed by several, such as a merge. "
-                                                                            "Geometry has no fallback: when no GeoTransform matches, nothing moves.")
-                                                                             .toStdString()));
-        entries.push_back(ChoiceOption("openEdit", "Open Edit Node", tr("On a stage: the USDEditTransform whose panel is open, its pattern extended to the selection; "
-                                                                        "a new one when no panel is open. On geometry: the handle of the GeoTransform, GeoUVProject "
-                                                                        "or GeoPrimitive whose panel is open; nothing moves when no such panel is open.")
-                                                                         .toStdString()));
-        entries.push_back(ChoiceOption("alwaysEdit", "Always Edit Node", tr("On a stage: a USDEditTransform after the viewed node, reused while the selection stays the "
-                                                                            "same. On geometry: the viewed GeoTransform when it is enabled and its group is exactly "
-                                                                            "the selection; otherwise a new GeoTransform after the viewed node, grouping the "
-                                                                            "selection, with its pivot at the centre of what it moves.")
-                                                                             .toStdString()));
-        _viewer3DTransformTarget->populateChoices(entries);
-    }
-    _viewer3DTransformTarget->setHintToolTip(tr("Where a drag of the viewer's 3D transform handles writes the change. A node the drag creates "
-                                                "is inserted after the viewed node: on a stage a USDEditTransform whose pattern names the "
-                                                "dragged prims, on geometry a GeoTransform whose group selects the dragged components. "
-                                                "Each drag is one undo step."));
-    _viewersTab->addKnob(_viewer3DTransformTarget);
 
     _viewer3DLighting = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Lighting"));
     _viewer3DLighting->setName("viewer3DLighting");
@@ -2432,7 +2405,6 @@ Settings::setDefaultValues()
     _viewer3DFractionDistance->setDefaultValue(0.);
     _viewer3DFractionPercent->setDefaultValue(25.);
     _viewer3DBudgetBoxes->setDefaultValue((int)ViewerInstance::eBudgetBoxesBoxWire);
-    _viewer3DTransformTarget->setDefaultValue((int)eViewer3DTransformTargetOwner);
     _viewer3DLighting->setDefaultValue((int)eViewer3DLightingAuto);
     _sceneStandInMode->setDefaultValue((int)eSceneStandInModeInteraction);
     _sceneStandInBudget->setDefaultValue(33);
@@ -3623,12 +3595,6 @@ bool
 Settings::isViewer3DNavigationKnob(const KnobI* knob) const
 {
     return knob == _viewer3DNavigation.get();
-}
-
-Settings::Viewer3DTransformTargetEnum
-Settings::getViewer3DTransformTarget() const
-{
-    return (Viewer3DTransformTargetEnum)_viewer3DTransformTarget->getValue();
 }
 
 bool

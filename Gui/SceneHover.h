@@ -74,9 +74,12 @@ std::vector<std::array<double, 3>> sceneHoverBoxSegments(const std::array<double
 /**
  * @brief When a 3D view picks again what is under the pointer: at most once per interval as the
  * pointer moves, never while a button is down or the view navigates, and not again for a
- * position already picked until something invalidates it. A pick that took long stretches the
- * interval to twice its cost, up to a second, so that a heavy scene keeps the pointer moving.
- * Times are in milliseconds of any steady clock.
+ * position already picked until something invalidates it. A pick may run off the thread asking,
+ * tracked with sent() and arrived(): one at a time is in flight, and its result is stale when the
+ * pointer moved, left or was suspended, or something invalidated it, before the result came back.
+ * picked() records a pick made on the asking thread. A pick that took long stretches the interval
+ * to twice its cost, up to a second, which keeps a heavy scene from spending its render thread on
+ * picks. Times are in milliseconds of any steady clock.
  **/
 class SceneHoverThrottle {
 public:
@@ -84,11 +87,12 @@ public:
 
     /**
      * @brief The pointer is at (@p x, @p y). Returns the milliseconds until a pick is due, 0 for
-     * now, or -1 when none is: suspended, or the position was picked last and nothing changed.
+     * now, or -1 when none is: suspended, the position was picked last and nothing changed, or a
+     * pick is in flight, whose arrival schedules the next.
      **/
     int moved(int x, int y, long long now);
 
-    // A pick is owed and its interval has passed.
+    // A pick is owed, none is in flight and its interval has passed.
     bool due(long long now) const;
 
     // The pick of the owed position ran, taking costMs; the next waits out the interval.
@@ -112,6 +116,38 @@ public:
 
     // The scene, the view or the pick mode changed: the last position is picked again if the pointer is over the view.
     int invalidate(long long now);
+
+    /**
+     * @brief A pick of the owed position was sent off: it is in flight until arrived() is given
+     * the ticket returned.
+     **/
+    unsigned long long sent(long long now);
+
+    /**
+     * @brief The pick sent with @p ticket came back, having run for @p costMs up to @p now.
+     * Returns whether its result is still current, for the position under the pointer; a stale
+     * one leaves the pick owed as whatever made it stale left it.
+     **/
+    bool arrived(unsigned long long ticket,
+                 long long now,
+                 int costMs);
+
+    /**
+     * @brief The pick in flight came back having found the stage busy, after running for
+     * @p costMs up to @p now. The position under the pointer is owed again, and each busy result
+     * in a row doubles the wait before it is due, up to a second; a pick that runs ends the
+     * streak. Returns the milliseconds until it is due, or -1 when none is owed.
+     **/
+    int arrivedBusy(long long now,
+                    int costMs);
+
+    bool isInFlight() const
+    {
+        return _inFlight;
+    }
+
+    // The milliseconds until the owed pick is due, or -1 when none is owed or one is in flight.
+    int untilDue(long long now) const;
 
     bool isSuspended() const
     {
@@ -148,6 +184,13 @@ private:
     int _pickedX = 0;
     int _pickedY = 0;
     long long _lastPick = 0;
+    bool _inFlight = false;
+    unsigned long long _generation = 0;
+    int _sentX = 0;
+    int _sentY = 0;
+    long long _sentAt = 0;
+    int _busyStreak = 0;
+    long long _retryAt = 0;
 };
 
 NATRON_NAMESPACE_EXIT

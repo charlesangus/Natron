@@ -89,6 +89,7 @@ class TryWaiter;
 class SceneStage;
 class LiveTextureBuffer;
 struct GeoNodeHandle;
+struct GeoHandleKnobValue;
 struct SceneDrawDelta;
 struct SceneDrawChange;
 class SceneDrawStates;
@@ -150,6 +151,33 @@ struct SceneOverlayPenEvent {
 };
 
 /**
+ * @brief A pick of the scene viewer as it was asked for: the pixel or rectangle, and a snapshot of
+ * what the pick reads of the view at that moment (the camera's frustum, the render settings, the
+ * guides and the camera looked through). SceneViewportRenderer::preparePick() and
+ * preparePickComponents() take it on the thread that owns the view, so that pickPrepared() and
+ * pickComponentsPrepared() can run later on the thread that owns the engine and still pick what
+ * was under the pointer then, whatever the view became meanwhile. Copies share the snapshot.
+ **/
+struct ScenePickRequest {
+    // The pixel picked, or the first corner of the rectangle a component pick covers, counted
+    // from the top left of a width x height view.
+    int x = 0;
+    int y = 0;
+    // The rectangle's other corner.
+    int x1 = 0;
+    int y1 = 0;
+    int width = 0;
+    int height = 0;
+    GeoComponentEnum componentType = eGeoComponentObjects;
+    // Whether a component pick takes only the component nearest the rectangle's centre.
+    bool nearest = true;
+
+    struct View;
+    // Null when there is nothing to pick, as for an empty view.
+    std::shared_ptr<const View> view;
+};
+
+/**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
  * context current when its methods run, with a ground grid and an op's transform handles over it,
  * and picks prims at pixels.
@@ -177,6 +205,8 @@ struct SceneOverlayPenEvent {
  * from any. renderBackgroundFrame() runs in the GL context of render(), with no thread waiting for
  * it; it reads only what prepareBackgroundFrame() copied. Everything else is for one thread at a
  * time, normally the main thread; render() and pick() may run on another while that thread waits.
+ * pickPrepared() and pickComponentsPrepared() read only their request and what render() owns, so
+ * they may run on render()'s thread with no thread waiting.
  **/
 class SceneViewportRenderer {
 public:
@@ -459,6 +489,9 @@ public:
 
     // The serial of the last sync the stage took, counts and summary included: 0 before the first.
     U64 getStageSyncSerial() const;
+
+    // The payload the shown stage was last synced to, as given to syncScene(); empty when nothing is shown. MT-safe.
+    ScenePayload getSyncedPayload() const;
 
     // Whether the free camera has been framed on a scene, or placed, yet.
     bool isFramed() const;
@@ -983,7 +1016,7 @@ public:
 
     double getGuideSize() const;
 
-    // Whether prims of the proxy, render and guide purposes are drawn: all of them by default.
+    // Whether prims of the proxy, render and guide purposes are drawn: only proxy by default.
     void setShowProxy(bool show);
 
     bool getShowProxy() const;
@@ -995,6 +1028,9 @@ public:
     void setShowGuidePurpose(bool show);
 
     bool getShowGuidePurpose() const;
+
+    // Whether guide prims are drawn: the view's own setting, or the stage editor asking for them.
+    bool drawsGuidePurpose() const;
 
     void setLightingMode(LightingModeEnum mode);
 
@@ -1222,6 +1258,32 @@ public:
     void clearTransformHandles();
 
     /**
+     * @brief Under the Translate, Rotate, Scale and Transform tools, draws the op's handles set
+     * by setTransformHandles() filtered by the tool, in place of the selection's, as for the
+     * USDEditTransform selected in the node graph. Off, only the Node Handle tool shows them.
+     **/
+    void setTransformHandlesUnderTools(bool underTools);
+
+    /**
+     * @brief The prims of the nodes selected in the node graph, which the selection's handles sit
+     * on while there is no edit target, and the node whose knobs a drag of each writes, the last
+     * selected last. Picked prims alone have no handles.
+     **/
+    void setNodeTransformTargets(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
+
+    void clearNodeTransformTargets();
+
+    /**
+     * @brief The prims targeted for editing, the current one last, which the selection's handles
+     * sit on in place of the selected nodes' prims, and the node whose knobs a drag of each
+     * writes, null for one the viewport's SceneTransformTarget writes, through the edit node it
+     * finds or makes.
+     **/
+    void setEditTarget(const std::vector<std::string>& paths, const std::vector<NodeWPtr>& nodes);
+
+    void clearEditTarget();
+
+    /**
      * @brief Draws the current tool's handles on the frame at @p origin with @p axes (three world
      * axes, X first), for dragging picked geometry components, until clearComponentHandles(); with
      * @p peak, also the handle that moves points along their normals. They take the place of the
@@ -1290,8 +1352,9 @@ public:
     double getTransformHandleScale() const;
 
     /**
-     * @brief Persistent: the selection's handles stay on the prims selected now, whatever is
-     * selected later, and clear when none of them is left.
+     * @brief Persistent: the selection's handles stay on the prims they sit on now, the edit
+     * target's or else the selected nodes', whatever is selected or targeted later, and clear when
+     * none of them is left.
      **/
     void setTransformPersistent(bool persistent);
 
@@ -1429,6 +1492,20 @@ public:
     // Drops the drag preview when a scene requested after serial is synced.
     void clearTransformPreviewAfter(U64 serial);
 
+    /** @brief Whether Storm draws and native geometry is served from the scene index now. */
+    bool servesGeometryFromIndex() const;
+
+    /**
+     * @brief Moves the native geometry served from the scene index by the world-space @p delta
+     * (row vectors, as GfMatrix4d applies it) until the drag preview is dropped, at draw rate and
+     * without cooking anything. False, moving nothing, when an edit holds the stage, which sets
+     * @p busy.
+     **/
+    bool previewGeoDrag(const std::array<double, 16>& delta, bool* busy = nullptr);
+
+    /** @brief The delta previewGeoDrag() moves the served geometry by; false when none is set. */
+    bool getGeoDragPreview(std::array<double, 16>* delta) const;
+
     /**
      * @brief Draws into the framebuffer fbo of the current context, width x height pixels, and
      * leaves the GL state as it found it. Clears to the background when there is no scene.
@@ -1473,6 +1550,21 @@ public:
     std::string pick(int x, int y, int width, int height, bool* busy = nullptr);
 
     /**
+     * @brief Takes what pick() reads of the view into @p request, for pickPrepared() to pick the
+     * pixel (x, y) of a width x height view later, on any thread. For the thread that owns the
+     * view. Never waits for the viewer lock: false, with nothing to pick, while an edit or a frame
+     * holds it, whose own signal tells the viewport when to try again.
+     **/
+    bool preparePick(int x, int y, int width, int height, ScenePickRequest* request);
+
+    /**
+     * @brief pick() of the view @p request was prepared with. Reads nothing the thread owning the
+     * view writes, so it may run on the thread render() runs on while that one carries on. Needs
+     * the context of render() current.
+     **/
+    std::string pickPrepared(const ScenePickRequest& request, bool* busy = nullptr);
+
+    /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of
      * render() current.
@@ -1488,6 +1580,16 @@ public:
      **/
     std::vector<GeoViewerLayer::ComponentHit> pickComponents(GeoComponentEnum type, int x0, int y0, int x1, int y1, int width, int height,
                                                              bool nearest, bool* busy = nullptr);
+
+    /**
+     * @brief Takes what pickComponents() reads of the view into @p request, as preparePick() does,
+     * for pickComponentsPrepared() to run later on any thread.
+     **/
+    bool preparePickComponents(GeoComponentEnum type, int x0, int y0, int x1, int y1, int width, int height, bool nearest,
+                               ScenePickRequest* request);
+
+    // pickComponents() of the view @p request was prepared with, as pickPrepared() is of pick().
+    std::vector<GeoViewerLayer::ComponentHit> pickComponentsPrepared(const ScenePickRequest& request, bool* busy = nullptr);
 
     /**
      * @brief While @p active, highlights the edges and faces given by prim path and index, as
@@ -2227,6 +2329,50 @@ public:
     NodePtr getHandleNode() const;
 
     /**
+     * @brief Sets the function listing the nodes selected in the node graph, the last selected
+     * last. Under the Translate, Rotate, Scale and Transform tools those with a transform of their
+     * own own the handles, and natronSceneTransformNodes lists how each resolves against the viewed
+     * scene: (script name, status, prim path, replacing node's script name), the status one of
+     * "draggable", "notInScene", "noTransform", "locked" and "replaced".
+     **/
+    void setSelectedNodesProvider(const std::function<std::vector<NodePtr>()>& provider);
+
+    // The nodes the provider lists now.
+    std::vector<NodePtr> getSelectedNodes() const;
+
+    // The evaluation context of the viewer showing the scene, which selected nodes resolve in.
+    void setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider);
+
+    /**
+     * @brief Called when a double click targets prims for editing, with the nodes that own their
+     * transforms, to select in the node graph, and the clicked prim's owner, whose settings panel
+     * to open (null for none). The edit target is kept while the node graph's selection is the
+     * one the handler leaves.
+     **/
+    void setEditTargetHandler(const std::function<void(const std::vector<NodePtr>& owners, const NodePtr& opened)>& handler);
+
+    /**
+     * @brief Replaces what a click picks, for tests of a view that is never shown and so has no
+     * pick buffer: the prim path at a widget pixel, empty for none, and the components there.
+     * Null functions restore the real picks.
+     **/
+    void setPickOverrideForTests(const std::function<QString(const QPoint&)>& prim,
+                                 const std::function<GeoComponentSelection(const QPoint&)>& components);
+
+    /**
+     * @brief Takes the job a hover pick would post to the render thread, for tests of a view that
+     * is never shown: the job picks with the prim or components override, and posts its result
+     * back to the view whenever the test runs it. A null function restores the render thread.
+     **/
+    void setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner);
+
+    /**
+     * @brief Called each time startBackgroundFrame() finds nothing holding the render thread, for
+     * tests of a view that has none: there a frame could start. A null function stops the calls.
+     **/
+    void setFrameStartProbeForTests(const std::function<void()>& probe);
+
+    /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
@@ -2681,6 +2827,18 @@ public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
+    /**
+     * @brief The prims the transform handles sit on, the current one last, as a double click
+     * targets them; picked prims alone have no handles. Each prim's owner (see
+     * findSceneTransformOwner()) is resolved now. The target is dropped when the node graph's
+     * selection becomes another set of nodes than it is now, unless the handles are persistent,
+     * and natronSceneEditTarget lists it. Slots, so that scripts reach them through the meta
+     * object.
+     **/
+    void setEditTarget(const QStringList& paths);
+    void clearEditTarget();
+    QStringList getEditTarget() const;
+
     // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
     // holds the bounds it framed.
     void frameScene();
@@ -2922,6 +3080,7 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
+    void mouseDoubleClickEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
     void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
@@ -3125,6 +3284,42 @@ private:
     // Schedules the next hover pick in delayMs, none for a negative delay.
     void scheduleHover(int delayMs);
 
+    /**
+     * @brief Posts the hover pick at @p pos to the render thread, which hands its result to
+     * onHoverPicked(). False when it picks on this thread instead, or, with @p busy set, when the
+     * render thread can't take it now.
+     **/
+    bool postHoverPick(const QPoint& pos, bool* busy);
+
+    /**
+     * @brief postHoverPick() for a component pick of the faces or edges at @p pos: the render
+     * thread runs its engine passes, and the main thread maps their hits once they are back.
+     * Points are picked on this thread, as is everything with no render thread.
+     **/
+    bool postComponentHoverPick(const QPoint& pos, bool* busy);
+
+    /**
+     * @brief Sends @p pick to the render thread, or the test runner, as the one hover pick in
+     * flight. It returns what shows its result, which runs on this thread if the result is still
+     * current when it comes back.
+     **/
+    void sendHoverPick(const std::function<std::function<void()>(bool*)>& pick);
+
+    // The hover pick sent with ticket came back from the render thread, having run for costMs.
+    void onHoverPicked(const std::function<void()>& show, bool busy, unsigned long long ticket, int costMs);
+
+    void showHover(const SceneHoverShape& shape, const std::string& prim, const QString& text);
+
+    // Whether a hover pick in flight defers a pick asked for now, which then comes back busy.
+    bool hoverPickDefers(bool* busy) const;
+
+    /**
+     * @brief Whether a hover pick has to wait before it is posted: pickMustWait(), or a finished
+     * frame not yet shown, whose paint the pick would hold. Waiting, it is owed a turn before the
+     * next frame starts.
+     **/
+    bool hoverPickMustWait();
+
     // Writes the change of the op handle drag under way to its node, as one undo step.
     bool commitOpHandleDrag(const SceneTransform::Change& drag);
 
@@ -3147,17 +3342,16 @@ private:
     bool writeComponentDrag(const SceneTransform::Change& change, bool commit);
 
     /**
-     * @brief The geometry node handle the tool and the Preferences' transform target pick: the
-     * open panel's node for the node handle tool; otherwise the Owner policy's GeoTransform, the
-     * open GeoTransform, or for Always Edit the viewed GeoTransform whose group is exactly the
-     * selection, else a handle at the selection's centre with @p creates set, for a GeoTransform
-     * made on release. False with @p problem set when the policy finds nothing to move.
+     * @brief The geometry node handle the tool picks: the open panel's node for the node handle
+     * tool; otherwise a selected node with handles for the tool, else for the targeted components
+     * the nearest GeoTransform whose group is exactly them, else a handle at their centre with
+     * @p creates set, for a GeoTransform made on release.
      **/
-    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
+    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates) const;
 
-    // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
-    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
-    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
+    // Draws the handle resolveGeoHandle() finds, and none otherwise. Picked GeoEdit components'
+    // own handles take precedence. The resolution is kept until the view, the selection, the
+    // tool, the frame or the nodes it read change.
     void refreshGeoHandles();
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.
@@ -3176,12 +3370,56 @@ private:
     bool writeGeoDrag(const SceneTransform::Change& change, bool commit);
 
     /**
+     * @brief The knob values the geometry handle drag under way gives for change, with the
+     * recentring values merged in. False, with none, when the change moves nothing.
+     **/
+    bool computeGeoDragValues(const SceneTransform::Change& change, std::vector<GeoHandleKnobValue>* values) const;
+
+    // Moves the served geometry by the node's answer for change; false when the node can't answer,
+    // and busy set when the stage was held, so the move is owed.
+    bool previewGeoDragMove(const SceneTransform::Change& change, bool* busy);
+
+    /**
      * @brief Mirrors the handles drawn into natronSceneTransformHandles (handle, x, y in widget
      * coordinates) and natronSceneTransformFrame (origin and axes). publishState() mirrors the
      * widget's tool, frame and origin into natronSceneTransformTool, natronSceneTransformSpace and
      * natronSceneTransformPivot.
      **/
     void publishTransformState();
+
+    /**
+     * @brief Resolves the selected nodes against the viewed scene into natronSceneTransformNodes,
+     * gives the renderer the prims of those the handles move, and says why a selected node that
+     * cannot be moved has none. Kept while a handle is dragged.
+     **/
+    void refreshSelectedNodeTargets();
+
+    // The node that places each path in the viewed scene, null for one that no node places.
+    std::vector<NodePtr> findEditTargetOwners(const std::vector<std::string>& paths) const;
+
+    // Targets paths, whose owners are given, and keeps the target while the node graph's
+    // selection is the set it is now.
+    void applyEditTarget(const std::vector<std::string>& paths, const std::vector<NodePtr>& owners);
+
+    // Drops the edit target without repainting, as a paint may.
+    void resetEditTarget();
+
+    // Keeps what a click is about to replace, for a double click to target.
+    void rememberSelectionBeforeClick();
+
+    /**
+     * @brief What a double click's release does with the prim it hit, empty for none: the
+     * selection before the first click if it held the prim, the prim last, else the prim alone,
+     * becomes the selection and the edit target, and the edit target handler is told its owners.
+     **/
+    void targetPrimClicked(const QString& hit);
+
+    // The same for components picked in the geometry context.
+    void targetComponentsClicked(const GeoComponentSelection& hit);
+
+    // Targets the shown geometry's selection, the whole geometry when empty, and tells the edit
+    // target handler the GeoTransform that already transforms exactly it.
+    void targetGeometry(const GeoComponentSelection& selection);
 
     // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();
@@ -3399,6 +3637,11 @@ private:
 
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);
+
+    // Main thread: SceneViewportRenderer::pickComponents() of a width x height view, prepared here
+    // and run where the engine's context lives.
+    std::vector<GeoViewerLayer::ComponentHit> pickComponentsOnEngine(GeoComponentEnum type, int x0, int y0, int x1, int y1, int width, int height,
+                                                                     bool nearest, bool* busy);
 
     // Clears the framebuffer to the background if it has no scene, and has the overlays show the
     // composing status alone.

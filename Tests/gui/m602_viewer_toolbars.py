@@ -17,7 +17,7 @@ Graph: GeoPrimitive -> Viewer1 (geometry), GeoPrimitive -> GeoToUSD -> USDEditTr
   - views GeoToUSD, a scene: the geometry toggles are disabled, not hidden;
   - picks the renderer and the free camera from the top bar's menus; on Storm the progressive
     controls are hidden and Render Everything shows;
-  - starts with every purpose shown and Auto lighting; shows each purpose set from the Purposes
+  - starts with the proxy purpose shown and Auto lighting; shows each purpose set from the Purposes
     menu and checks the button's tile (P, R, G, D for the default prims alone, stacked
     for several); switches the view to Front and back and checks the View button's camera (orthographic, perspective);
   - opens the USDEditTransform panel: its Mode shows in the top bar's tool options, after a divider
@@ -392,7 +392,9 @@ try:
         check(len(bar_menu_texts("sceneDisplayBar", "scenePurposes")) == 3, "the purposes menu has the three purposes")
         purposes_before = [n for n in ("proxy", "render", "guide")
                            if bar_menu_action("sceneDisplayBar", "scenePurposes", n).isChecked()]
-        check(purposes_before == ["proxy", "render", "guide"], "the view starts with every purpose shown (%r)" % (purposes_before,))
+        check(purposes_before == ["proxy"], "the view starts with the proxy purpose shown (%r)" % (purposes_before,))
+        ok = yield ("until", lambda: icon("sceneDisplayBar", "scenePurposes") == "natron/purpose-proxy.svg", POLL_TIMEOUT_S)
+        check(ok, "the Purposes button starts on the proxy tile (%r)" % (icon("sceneDisplayBar", "scenePurposes"),))
         auto = bar_menu_action("sceneDisplayBar", "sceneLighting", "auto")
         check(auto is not None and auto.isChecked(), "the view starts with Auto lighting")
         for wanted, tile in (([], "purpose-default"), (["proxy"], "purpose-proxy"), (["render"], "purpose-render"),

@@ -5,7 +5,7 @@ into it. PAINT_PERF_WIRING picks what Viewer1 shows: "paint" (default) views USD
 user painting does, so the scene display puts the paint on the meshes as natron:// live textures;
 "upstream" views the USDRead instead. Paint Model is Direct, Tile Resolution 4K (UDIM 1001), Viewer 3D
 Navigation preset 0. PAINT_PERF_STROKES (default 40) short strokes of the brush PAINT_PERF_BRUSH names (default Solid; Eraser, Clone,
-ClonePaint, Reveal, RevealBase, Blur, Smear, Dodge or Burn) are dragged across the quad, one
+ClonePaint, Reveal, RevealBase, Blur, Sharpen, Smear, Dodge or Burn) are dragged across the quad, one
 after the other. After each pen-up the script waits until the view is settled (the scene synced, the node's
 hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) and the stroke landed (the
 hidden bakeGeneration knob advanced). It then waits for the hidden paintSynced knob, set once the
@@ -78,8 +78,8 @@ beforehand; both from a source set with a Shift+Ctrl click CLONE_SOURCE_OFFSET o
 press. Reveal paints a CheckerBoard on the Bg2 input, its Source when the tool is picked, and RevealBase the
 background, the texture under the paint.
 
-Brushes whose result depends on paint already on the texture (Eraser, ClonePaint, Reveal, RevealBase, Blur, Smear,
-Dodge, Burn) change little or no texel on a fresh texture, so no stroke frame would arrive. For those the script first lays
+Brushes whose result depends on paint already on the texture (Eraser, ClonePaint, Reveal, RevealBase, Blur, Sharpen,
+Smear, Dodge, Burn) change little or no texel on a fresh texture, so no stroke frame would arrive. For those the script first lays
 PREPAINT_STROKES vertical Solid strokes in varied colours across the stroke area, then switches to the measured
 brush; they are not in the measured rows, and the header's "prepaint" lists their colours (null for Solid).
 
@@ -93,7 +93,7 @@ brush, are required; the count is the row's visible_px (null on strokes not grab
 changes there, under the set-up above: Solid and the pre-paint's strips, Eraser the strips it wipes, Clone
 the textured background copied onto the blank texture, ClonePaint the strips copied from beside the
 stroke, Reveal the CheckerBoard over the strips, RevealBase the textured background over them, and
-Blur, Smear, Dodge and Burn the strips' edges and colours under the stroke.
+Blur, Sharpen, Smear, Dodge and Burn the strips' edges and colours under the stroke.
 
 Timings and memory never fail the run; a stroke that does not settle within SETTLE_TIMEOUT_S, a stroke that
 produces no patch frame (wiring "paint"), strokes that leave the view looking as it did before them (wiring
@@ -123,8 +123,8 @@ STEP_COUNTERS = ("natronLiveTextureVersions", "natronLiveTexturesRendered")
 # Brush name to the viewer-toolbar tool id of the paint node's tool knobs.
 BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "CloneTool",
                "ClonePaint": "CloneTool", "Reveal": "RevealTool", "RevealBase": "RevealTool", "Blur": "BlurTool",
-               "Smear": "SmearTool", "Dodge": "DodgeTool", "Burn": "BurnTool"}
-PAINT_DEPENDENT = ("Eraser", "ClonePaint", "Reveal", "RevealBase", "Blur", "Smear", "Dodge", "Burn")
+               "Sharpen": "SharpenTool", "Smear": "SmearTool", "Dodge": "DodgeTool", "Burn": "BurnTool"}
+PAINT_DEPENDENT = ("Eraser", "ClonePaint", "Reveal", "RevealBase", "Blur", "Sharpen", "Smear", "Dodge", "Burn")
 # Brush name to the entry of the Source menu it paints from: 0 foreground, 1 background, 2 the Bg2 input.
 BRUSH_SOURCES = {"Clone": 1, "ClonePaint": 0, "Reveal": 2, "RevealBase": 1}
 BG2_INPUT = 1
@@ -722,6 +722,7 @@ try:
                 check(False, "Natron exited before the stroke loop finished (%d of %d strokes recorded)" % (
                     len(rows), STROKES))
         atexit.register(exited_early)
+        before_strokes = previous
         touched_rows = set()
         for n in range(STROKES):
             generation = bake_generation()
@@ -877,6 +878,31 @@ try:
                    last.get("natronLiveAdoptGuardBrokenNonPaint"), last.get("natronLiveAdoptGuardBrokenStrokes"),
                    last.get("natronLiveAdoptLastChange")))
         check(len(rows) == STROKES, "every stroke settled and was recorded (%d of %d)" % (len(rows), STROKES))
+        if BRUSH == "Sharpen":
+            gpu_strokes = last.get("natronGpuDabStrokes")
+            # The view publishes both counters together; an empty map can read back as null.
+            fallbacks = last.get("natronGpuDabFallbacks") or {}
+            outcomes = last.get("natronPaintPrepareOutcomes") or {}
+            if not isinstance(gpu_strokes, int):
+                report("natronGpuDabStrokes unavailable on this build; the Sharpen GPU-path check is skipped")
+            elif isinstance(outcomes, dict) and "no device" in outcomes:
+                report("NOTE m819 no paint device on this display (%r); the Sharpen GPU-path check is skipped" % (outcomes,))
+            else:
+                # The counters are running totals that include the pre-paint's Solid strokes.
+                gpu_before = before_strokes.get("natronGpuDabStrokes")
+                gpu_before = gpu_before if isinstance(gpu_before, int) else 0
+                fallbacks_before = before_strokes.get("natronGpuDabFallbacks")
+                fallbacks_before = fallbacks_before if isinstance(fallbacks_before, dict) else {}
+                landed = sum(1 for r in rows if r.get("landed"))
+                new_fallbacks = dict((reason, count - (fallbacks_before.get(reason) or 0))
+                                     for reason, count in fallbacks.items()
+                                     if isinstance(count, int) and count > (fallbacks_before.get(reason) or 0))
+                check(gpu_strokes - gpu_before >= landed,
+                      "the Sharpen strokes lay on the GPU (natronGpuDabStrokes rose by %d, %d strokes landed; "
+                      "fallbacks %r)" % (gpu_strokes - gpu_before, landed, fallbacks))
+                check(not new_fallbacks,
+                      "no Sharpen stroke falls back from the GPU (new fallbacks by reason: %r; totals %r)" % (
+                          new_fallbacks, fallbacks))
 
         if ANIMATED:
             section("Animated stepping")

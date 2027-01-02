@@ -1,9 +1,9 @@
-"""No transform widget on native geometry: in a geometry view the selected prims are a display of the
-geometry, so the Transform tool shows no handles on them and a drag over them makes no node. Only a
-geometry node's own handles edit it, and with no GeoTransform upstream there are none.
+"""No transform widget on natively selected geometry: in a geometry view the selected prims are a
+display of the geometry, so the Transform tool shows no handles on them and a drag over them makes
+no node. Only a double click, which targets the geometry, or a selected geometry node gives handles.
 
-Graph: GeoPrimitive Cube (cube) -> Viewer1, with the Owner transform target. A click with the
-Select tool in Objects mode selects the cube; then, with the Transform tool,
+Graph: GeoPrimitive Cube (cube) -> Viewer1. A single click with the Select tool in Objects mode
+selects the cube; then, with the Transform tool,
 natronSceneTransformHandles (the handles drawn) must stay empty and a drag from the cube's centre
 must leave the graph's nodes as they were.
 
@@ -23,7 +23,6 @@ REFINE_TIMEOUT_S = 180.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 DEFAULT_NAVIGATION_PRESET = 0
-OWNER = 0
 STORM_ID = "HdStormRendererPlugin"
 CYCLES_ID = "HdCyclesPlugin"
 MAX_SAMPLES = 4
@@ -42,13 +41,9 @@ try:
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    transform_target = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_target = transform_target.getValue()
     navigation.setValue(DEFAULT_NAVIGATION_PRESET)
-    transform_target.setValue(OWNER)
     _held = []
 
     def make(plugin_id, name, x, y):
@@ -272,7 +267,6 @@ try:
             check(ok, "picking Storm switches the view back (%r)" % (prop("natronSceneRenderer"),))
 
         navigation.setValue(original_navigation)
-        transform_target.setValue(original_target)
 
     run(steps())
 except Exception:

@@ -602,6 +602,7 @@ set(GuiTests_SOURCES
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
     GeoDisplayMarkers_Test.cpp
+    GeoDragPreview_Test.cpp
     GeoSpreadsheetModel_Test.cpp
     GeoTransformHandles_Test.cpp
     EditModeTargeting_Test.cpp

@@ -1,10 +1,12 @@
-"""Geometry node handles in the 3D view: GeoTransform's translate arrows, rotate rings and scale
-boxes under each transform target, a GeoTransform made by Always Edit, GeoPrimitive's size boxes
-and GeoUVProject's projection frame with the node handle tool. The GeoTransform Always Edit makes
-opens its panel and a second drag edits it rather than making another. Always Edit on a disabled
-viewed GeoTransform makes a new one, and picked GeoEdit components show no Nothing to move message.
-With the node handle tool, Local Space turns Xform's arrows with its rotation and an arrow drag
-moves it along the turned axis; Parent Space and Current Prim are greyed out, and Cube's size
+"""Geometry node handles in the 3D view: with nothing selected or targeted there are none; a double
+click on the geometry targets it, selects and opens the GeoTransform that moves it, and draws that
+node's translate arrows, rotate rings and scale boxes. A double click on geometry no GeoTransform
+moves draws handles whose drag makes a GeoTransform, which is selected and opened, and a second
+drag edits it rather than making another; a disabled viewed GeoTransform is not reused. Clearing
+the node selection drops the target. GeoPrimitive's size boxes and GeoUVProject's projection frame
+show with the node handle tool, and picked GeoEdit components get their own handle on a single
+click. With the node handle tool, Local Space turns Xform's arrows with its rotation and an arrow
+drag moves it along the turned axis; Parent Space and Current Prim are greyed out, and Cube's size
 boxes grey out every Space and Pivot entry.
 
 Graph: GeoPrimitive Cube (cube) into GeoTransform Xform into GeoUVProject UV, with Viewer1 on
@@ -23,9 +25,6 @@ POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 700
 STARTUP_TIMEOUT_S = 60.0
 MAYA_PRESET = 1
-OWNER = 0
-OPEN_EDIT = 1
-ALWAYS_EDIT = 2
 CUBE = 2
 TRANSLATE_X = 0
 ROTATE_X = 3
@@ -37,6 +36,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QAction, QMouseEvent
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
 
     import guitest as gt
@@ -44,13 +44,9 @@ try:
 
     settings = NatronEngine.natron.getSettings()
     navigation = settings.getParam("viewer3DNavigation")
-    transform_target = settings.getParam("viewer3DTransformTarget")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
-    require(transform_target is not None, "Preferences have a viewer3DTransformTarget parameter")
     original_navigation = navigation.getValue()
-    original_target = transform_target.getValue()
     navigation.setValue(MAYA_PRESET)
-    transform_target.setValue(OWNER)
     _held = []
 
     def make(plugin_id, name, x, y):
@@ -209,6 +205,32 @@ try:
     def geo_transforms():
         return [n for n in app.getChildren() if n.getPluginID() == "GeoTransform"]
 
+    def selected_names():
+        return sorted(n.getScriptName() for n in app.getSelectedNodes())
+
+    def key(v, k):
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, k, Qt.NoModifier)
+        QApplication.processEvents()
+
+    def target_geometry(v):
+        """Frames the geometry and double-clicks its middle in Objects mode under the Select tool,
+        which draws no handle a press could grab, then picks the translate tool; True when that
+        draws the X arrow. The node selection and the target are cleared first."""
+        app.clearSelection()
+        QMetaObject.invokeMethod(v, "clearEditTarget")
+        pick_tool("sceneToolSelect", "Select")
+        pick_tool("geoPickObjects", "Objects")
+        key(v, Qt.Key_A)
+        yield settle()
+        gt.double_click(v, QPointF(v.width() * 0.5, v.height() * 0.5))
+        yield settle()
+        pick_tool("sceneToolTranslate", "Translate")
+        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
+        return ok
+
     def edit_undo():
         for win in QApplication.topLevelWidgets():
             if not isinstance(win, QMainWindow) or class_name(win) != "Gui" or win.menuBar() is None:
@@ -235,12 +257,17 @@ try:
         gt.close_all_panels()
 
         section("Owner: the GeoTransform upstream")
-        transform_target.setValue(OWNER)
+        app.clearSelection()
         pick_tool("sceneToolTranslate", "Translate")
         yield settle()
         check(tool() == "translate", "the Translate button picks the translate tool (got %r)" % (tool(),))
-        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
-        check(ok, "the translate tool draws Xform's arrows with nothing selected (%r)" % (sorted(handles()),))
+        yield settle()
+        check(not handles(), "the translate tool draws no handle with nothing selected or targeted (%r)" % (sorted(handles()),))
+        ok = yield from target_geometry(v)
+        check(ok, "a double click on the cube targets it and draws Xform's arrows (%r)" % (sorted(handles()),))
+        check(selected_names() == ["Xform"], "and selects Xform, the GeoTransform that moves it (%r)" % (selected_names(),))
+        ok = yield ("until", lambda: panel_open(xform), POLL_TIMEOUT_S)
+        check(ok, "and opens Xform's settings panel")
         before = values(translate)
         check(drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn")
         yield from wait_scene("the X arrow drag")
@@ -276,44 +303,29 @@ try:
         kinds = sorted(set(min(h // 3, 4) for h in handles()))
         check(kinds == COMBINED_KINDS, "the transform tool draws every kind of part on Xform (kinds %r)" % (kinds,))
 
+        app.clearSelection()
+        ok = yield ("until", lambda: not handles(), POLL_TIMEOUT_S)
+        check(ok, "selecting other nodes than the double click did drops the target and its handle (%r)" % (sorted(handles()),))
         group.setValue("0")
         yield from wait_scene("Xform's group set")
-        ok = yield ("until", lambda: not handles(), POLL_TIMEOUT_S)
-        check(ok, "with no GeoTransform moving the whole geometry, Owner draws no handle (%r)" % (sorted(handles()),))
-        check("Nothing to move" in str(prop("natronSceneTransformMessage") or ""),
-              "and says why (%r)" % (prop("natronSceneTransformMessage"),))
+        ok = yield from target_geometry(v)
+        check(ok, "with Xform's group set, a double click on the cube draws a handle for a GeoTransform made on release")
+        check(selected_names() == [], "and selects no node, as no GeoTransform moves the whole geometry (%r)" % (selected_names(),))
         group.setValue("")
         yield from wait_scene("Xform's group cleared")
-        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
-        check(ok, "clearing the group brings Xform's handle back")
+        ok = yield from target_geometry(v)
+        check(ok and selected_names() == ["Xform"], "clearing the group makes a double click select Xform again (%r)" % (selected_names(),))
 
-        section("Open Edit: the node whose panel is open")
-        transform_target.setValue(OPEN_EDIT)
+        section("Unowned: a GeoTransform made on release")
         gt.close_all_panels()
-        yield settle()
-        ok = yield ("until", lambda: not handles(), POLL_TIMEOUT_S)
-        check(ok, "with no panel open, Open Edit draws no handle (%r)" % (sorted(handles()),))
-        open_panel(xform)
-        yield settle()
-        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
-        check(ok, "opening Xform's panel draws its handle")
-        before = values(translate)
-        check(drag_handle(v, TRANSLATE_X, QPointF(-60.0, 0.0)), "the X arrow is drawn")
-        yield from wait_scene("the Open Edit drag")
-        check(only_x_changed(values(translate), before), "the drag moves Xform along X (%r)" % (values(translate),))
-        gt.close_all_panels()
-
-        section("Always Edit: a GeoTransform made on release")
-        transform_target.setValue(ALWAYS_EDIT)
         view_input(cube, "Cube")
         yield from wait_scene("viewing Cube")
-        pick_tool("sceneToolTranslate", "Translate")
-        yield settle()
         count = len(geo_transforms())
-        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
-        check(ok, "Always Edit draws a handle on Cube's geometry")
+        ok = yield from target_geometry(v)
+        check(ok, "a double click on Cube's geometry, which no GeoTransform moves, draws a handle")
+        check(selected_names() == [], "and selects no node (%r)" % (selected_names(),))
         check(drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn")
-        yield from wait_scene("the Always Edit drag")
+        yield from wait_scene("the drag that makes a GeoTransform")
         made = [n for n in geo_transforms() if n.getScriptName() != "Xform"]
         check(len(geo_transforms()) == count + 1 and len(made) == 1, "the drag makes one GeoTransform (%d -> %d)" % (count, len(geo_transforms())))
         if made:
@@ -321,13 +333,14 @@ try:
             check(changed(new_translate[0:1], [0.0]) and not changed(new_translate[1:], [0.0, 0.0]),
                   "which holds the move along X (%r)" % (new_translate,))
             check(made[0].getInput(0) is not None and made[0].getInput(0).getScriptName() == "Cube", "after Cube")
+            check(made[0].getScriptName() in selected_names(), "the made GeoTransform is selected (%r)" % (selected_names(),))
             ok = yield ("until", lambda: panel_open(made[0]), POLL_TIMEOUT_S)
             check(ok, "the drag opens the made GeoTransform's settings panel")
             ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
             check(ok and drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn after the first drag")
-            yield from wait_scene("the second Always Edit drag")
+            yield from wait_scene("the second drag")
             check(len(geo_transforms()) == count + 1,
-                  "a second drag edits the GeoTransform whose panel the first opened (%d -> %d)" % (count, len(geo_transforms())))
+                  "a second drag edits the GeoTransform the first made (%d -> %d)" % (count, len(geo_transforms())))
             again = values(made[0].getParam("translate"))
             check(abs(again[0]) > abs(new_translate[0]) + 1e-4 and not changed(again[1:], [0.0, 0.0]),
                   "and moves it further along X (%r -> %r)" % (new_translate, again))
@@ -339,7 +352,6 @@ try:
         check(len(geo_transforms()) == count, "undo takes the made GeoTransform away (%d)" % (len(geo_transforms()),))
 
         section("Node handle tool: GeoPrimitive's size and GeoUVProject's projection")
-        transform_target.setValue(OWNER)
         open_panel(cube)
         yield settle()
         node_handle = control("sceneToolBar", "sceneToolNodeHandle")
@@ -433,19 +445,17 @@ try:
         view_input(xform, "Xform")
         yield from wait_scene("viewing Xform again")
 
-        section("Always Edit: a disabled viewed GeoTransform is not reused")
+        section("A disabled viewed GeoTransform is not reused")
         gt.close_all_panels()
-        transform_target.setValue(ALWAYS_EDIT)
         view_input(xform, "Xform")
         yield from wait_scene("viewing Xform")
         xform.getParam("disableNode").setValue(True)
         yield from wait_scene("disabling Xform")
-        pick_tool("sceneToolTranslate", "Translate")
-        yield settle()
         count = len(geo_transforms())
         before = values(translate)
-        ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
-        check(ok, "Always Edit draws a handle on the disabled Xform's geometry")
+        ok = yield from target_geometry(v)
+        check(ok, "a double click on the disabled Xform's geometry draws a handle")
+        check(selected_names() == [], "and selects no node (%r)" % (selected_names(),))
         check(drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn")
         yield from wait_scene("the drag on the disabled Xform")
         made = [n for n in geo_transforms() if n.getScriptName() != "Xform"]
@@ -460,8 +470,9 @@ try:
         xform.getParam("disableNode").setValue(False)
         yield from wait_scene("enabling Xform")
 
-        section("Owner: picked GeoEdit components drag without a Nothing to move message")
-        transform_target.setValue(OWNER)
+        section("Picked GeoEdit components get their own handle")
+        app.clearSelection()
+        QMetaObject.invokeMethod(view(), "clearEditTarget")
         edit = make("GeoEdit", "Edit", 200, 120)
         require(edit.connectInput(0, cube), "connect Cube into Edit")
         view_input(edit, "Edit")
@@ -470,7 +481,6 @@ try:
         pick_tool("geoPickPoints", "Points")
         yield settle()
         v = view()
-        v.setProperty("natronSceneTransformMessage", "")
         start, end = QPointF(3.0, 3.0), QPointF(v.width() - 4.0, v.height() - 4.0)
         mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
         for i in range(1, 11):
@@ -481,16 +491,11 @@ try:
         check(ok, "a marquee over the view picks Edit's points")
         pick_tool("sceneToolTranslate", "Translate")
         ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
-        check(ok, "the picked points get their own handle (%r)" % (sorted(handles()),))
-        yield settle()
-        yield settle()
-        message = str(prop("natronSceneTransformMessage") or "")
-        check("Nothing to move" not in message, "no Nothing to move message while the points' handle is up (%r)" % (message,))
+        check(ok, "the marquee-picked points get their own handle without a double click (%r)" % (sorted(handles()),))
         pick_tool("geoPickObjects", "Objects")
 
         gt.close_all_panels()
         navigation.setValue(original_navigation)
-        transform_target.setValue(original_target)
 
     run(steps())
 except Exception:

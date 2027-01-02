@@ -247,6 +247,7 @@
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoDragPreview.h"
 #include "Gui/GeoPinTool.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
@@ -1219,6 +1220,28 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
     unsigned long long heldCount = 0;
 };
 
+// The guides and served volumes a pick tests against, as currentGuides() last built them.
+struct ScenePickGuides {
+    std::vector<SceneGuides::Guide> guides;
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes;
+    std::vector<int> servedShown;
+};
+
+struct ScenePickRequest::View {
+    GfFrustum frustum;
+    UsdImagingGLRenderParams params;
+    bool showGuides = false;
+    std::string lookThrough;
+    // Null for a component pick, which tests no guides.
+    std::shared_ptr<const ScenePickGuides> guides;
+};
+
+static bool
+isMovingTransformTool(int tool)
+{
+    return (tool == SceneTransform::eToolTranslate) || (tool == SceneTransform::eToolRotate) || (tool == SceneTransform::eToolScale) || (tool == SceneTransform::eToolTransform);
+}
+
 struct SceneViewportRenderer::Implementation {
     // The viewer lock: held while sync edits the stage, and while anything reads the stage or
     // touches the engine (whose stage scene index queues the stage's change notices without a
@@ -1327,6 +1350,16 @@ struct SceneViewportRenderer::Implementation {
     // Held through each sync and stage edit: the editor's staging state is the syncing thread's,
     // and stagedPayload() runs before the viewer lock.
     std::mutex syncMutex;
+    // The payload the shown stage was last synced to, before the stage editor's edits; empty when
+    // nothing is shown.
+    mutable std::mutex syncedPayloadMutex;
+    ScenePayload syncedPayload;
+
+    void setSyncedPayload(const ScenePayload& payload)
+    {
+        std::lock_guard<std::mutex> lock(syncedPayloadMutex);
+        syncedPayload = payload;
+    }
 
     mutable std::mutex drawnViewMutex;
     GfMatrix4d drawnViewProjection;
@@ -1919,8 +1952,8 @@ struct SceneViewportRenderer::Implementation {
     bool showGrid = true;
     bool showGuides = true;
     bool showProxy = true;
-    bool showRender = true;
-    bool showGuidePurpose = true;
+    bool showRender = false;
+    bool showGuidePurpose = false;
     LightingModeEnum lightingMode = eLightingModeAuto;
     // Whether the stage's lights lit the last frame rendered; written by the render thread.
     std::atomic<bool> sceneLit { false };
@@ -2049,6 +2082,13 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> selectionPosted { 0 };
     std::atomic<U64> selectionApplied { 0 };
     std::atomic<U64> selectionAbsorbed { 0 };
+
+    // The view's own setting, or the editor asking for guide prims to show.
+    bool drawsGuidePurpose() const
+    {
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        return showGuidePurpose || (editor && editor->showsGuidePurpose());
+    }
 
     // Another delegate than Storm renders on the refinement's own thread.
     bool takesBackgroundFrames() const
@@ -2232,6 +2272,9 @@ struct SceneViewportRenderer::Implementation {
     const void* servedShownStage = nullptr;
     U64 servedShownRulesVersion = 0;
     std::vector<SceneGuides::Guide> servedSelectedGuides;
+    // guides and the served volumes shown, shared with the picks prepared since currentGuides()
+    // last built them; null until a pick needs them again. Needs stageMutex.
+    std::shared_ptr<const ScenePickGuides> pickGuides;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -2302,12 +2345,24 @@ struct SceneViewportRenderer::Implementation {
     double dragChange = 0.;
     double dragSecond = 0.;
     bool dragChanged = false;
-    // The selection handles' options. persistentPaths is the selection when persistent was set;
-    // detachedOrigin is taken from the first frame computed once detached.
+    // The selection handles' options. persistentPaths is the prims the handles sat on when
+    // persistent was set; detachedOrigin is taken from the first frame computed once detached.
     bool pivotMode = false;
     double handleScale = 1.;
     bool persistent = false;
     std::vector<std::string> persistentPaths;
+    std::vector<NodeWPtr> persistentNodes;
+    // The prims targeted for editing, which the handles sit on while editTargetActive, else the
+    // selected nodes' prims while nodeTargetsActive.
+    bool editTargetActive = false;
+    std::vector<std::string> editTargetPaths;
+    std::vector<NodeWPtr> editTargetNodes;
+    bool nodeTargetsActive = false;
+    std::vector<std::string> nodeTargetPaths;
+    std::vector<NodeWPtr> nodeTargetNodes;
+    // persistentOpHandles is opHandlesUnderTools when persistent was set.
+    bool opHandlesUnderTools = false;
+    bool persistentOpHandles = false;
     bool detached = false;
     mutable bool hasDetachedOrigin = false;
     mutable GfVec3d detachedOrigin = GfVec3d(0.);
@@ -2745,6 +2800,7 @@ struct SceneViewportRenderer::Implementation {
             servedShownRulesVersion = rulesVersion;
             servedShownValid = true;
             guideBatchesValid = false;
+            pickGuides.reset();
         }
         // Before the build, so that a box landing during it builds them again.
         const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
@@ -2769,9 +2825,26 @@ struct SceneViewportRenderer::Implementation {
             guidesLength = length;
             guidesValid = true;
             guideBatchesValid = false;
+            pickGuides.reset();
         }
 
         return guides;
+    }
+
+    // currentGuides() for a pick to test against on another thread. Needs stageMutex, on the one
+    // thread that calls currentGuides() while sharing it.
+    std::shared_ptr<const ScenePickGuides> currentPickGuides()
+    {
+        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        if (!pickGuides) {
+            std::shared_ptr<ScenePickGuides> snapshot = std::make_shared<ScenePickGuides>();
+            snapshot->guides = all;
+            snapshot->servedVolumes = guidesServedVolumes;
+            snapshot->servedShown = servedShown;
+            pickGuides = snapshot;
+        }
+
+        return pickGuides;
     }
 
     const std::vector<int>* currentGuideBatches()
@@ -3178,8 +3251,7 @@ struct SceneViewportRenderer::Implementation {
         params.highlight = componentHighlightApplied;
         params.showProxy = showProxy;
         params.showRender = showRender;
-        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
-        params.showGuides = showGuidePurpose || (editor && editor->showsGuidePurpose());
+        params.showGuides = drawsGuidePurpose();
         params.enableSceneLights = sceneLit;
         switch (drawMode) {
         case eDrawModeUnshaded:
@@ -4811,10 +4883,45 @@ struct SceneViewportRenderer::Implementation {
         return SceneGizmo::View(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
     }
 
-    // The selected prims the transform widget moves. Needs stageMutex.
+    // The prims the transform widget sits on, and the nodes their drags write. Picked prims alone
+    // have no handles.
+    const std::vector<std::string>& handlePaths() const
+    {
+        static const std::vector<std::string> none;
+
+        return persistent ? persistentPaths : editTargetActive ? editTargetPaths
+            : nodeTargetsActive                                ? nodeTargetPaths
+                                                               : none;
+    }
+
+    const std::vector<NodeWPtr>& handleNodes() const
+    {
+        static const std::vector<NodeWPtr> none;
+
+        return persistent ? persistentNodes : editTargetActive ? editTargetNodes
+            : nodeTargetsActive                                ? nodeTargetNodes
+                                                               : none;
+    }
+
+    // The prims the transform widget moves. Needs stageMutex.
     std::vector<UsdPrim> transformablePrims() const
     {
-        return SceneTransformWidget::getTransformablePrims(currentStage(), persistent ? persistentPaths : selected);
+        return SceneTransformWidget::getTransformablePrims(currentStage(), handlePaths());
+    }
+
+    // The node whose knobs a drag of the prim at path writes; null for one the viewport's
+    // SceneTransformTarget writes, through the edit node it finds or makes.
+    NodeWPtr transformNodeAt(const std::string& path) const
+    {
+        const std::vector<std::string>& paths = handlePaths();
+        const std::vector<NodeWPtr>& nodes = handleNodes();
+        for (std::size_t i = 0; (i < paths.size()) && (i < nodes.size()); ++i) {
+            if (paths[i] == path) {
+                return nodes[i];
+            }
+        }
+
+        return NodeWPtr();
     }
 
     // frame moved by delta, its axes kept unit length.
@@ -4871,6 +4978,11 @@ struct SceneViewportRenderer::Implementation {
     bool computeSelectionFrame(SceneGizmo::Frame* frame) const
     {
         if (geometryContext || (transformTool == SceneTransform::eToolSelect) || (transformTool == SceneTransform::eToolNodeHandle) || !currentStage()) {
+            return false;
+        }
+        // A selected USDEditTransform moves each prim it matches in that prim's own frame, which
+        // only its op's handles preview.
+        if (opHandlesUnderToolsNow()) {
             return false;
         }
         const std::vector<UsdPrim> prims = transformablePrims();
@@ -5030,11 +5142,23 @@ struct SceneViewportRenderer::Implementation {
         }
     }
 
-    // Where an op's handles sit at the shown time, moved by a drag of them under way; only the
-    // node handle tool shows them. Needs stageMutex.
+    // Whether the tool shows the op's handles: the node handle tool does, and with
+    // opHandlesUnderTools the tools moving the selection do too.
+    bool opHandlesShownByTool() const
+    {
+        return (transformTool == SceneTransform::eToolNodeHandle) || (opHandlesUnderToolsNow() && isMovingTransformTool(transformTool));
+    }
+
+    bool opHandlesUnderToolsNow() const
+    {
+        return persistent ? persistentOpHandles : opHandlesUnderTools;
+    }
+
+    // Where an op's handles sit at the shown time, moved by a drag of them under way, while the
+    // tool shows them. Needs stageMutex.
     bool computeOpFrame(SceneGizmo::Frame* frame) const
     {
-        if (!hasHandles || (transformTool != SceneTransform::eToolNodeHandle)) {
+        if (!hasHandles || !opHandlesShownByTool()) {
             return false;
         }
         const bool dragged = (dragHandle != SceneGizmo::kNoHandle) && !dragSelection;
@@ -5272,6 +5396,10 @@ struct SceneViewportRenderer::Implementation {
             return isGeoDrawnHandle(handle, withReadOnly);
         }
         if (!selection) {
+            if (transformTool != SceneTransform::eToolNodeHandle) {
+                return SceneTransformWidget::isToolHandle(transformTool, handle);
+            }
+
             return (handle >= 0) && (handle < SceneGizmo::kNumHandles);
         }
         if (!pivotMode) {
@@ -5291,6 +5419,11 @@ struct SceneViewportRenderer::Implementation {
         previewClearAfter = kNoPreviewClear;
         if (sceneStage && sceneStage->hasPreviewTransforms()) {
             sceneStage->clearPreviewTransforms();
+            guidesValid = false;
+            progressive->invalidate();
+        }
+        if (geoSceneIndex->hasPreviewTransform()) {
+            geoSceneIndex->clearPreviewTransform();
             guidesValid = false;
             progressive->invalidate();
         }
@@ -7389,31 +7522,32 @@ struct SceneViewportRenderer::Implementation {
 
     // The visible volume whose box the ray through pixel (x, y) enters first, with the world points
     // where it enters and leaves the box. Picks volumes for every renderer by their boxes, as a
-    // pick pass may draw no volume. Needs stageMutex.
-    std::string pickVolume(const GfFrustum& frustum,
-                           int width,
-                           int height,
-                           int x,
-                           int y,
-                           GfVec3d* enter,
-                           GfVec3d* exit)
+    // pick pass may draw no volume. Of the volumes in guides.
+    static std::string pickVolume(const GfFrustum& frustum,
+                                  int width,
+                                  int height,
+                                  int x,
+                                  int y,
+                                  const ScenePickGuides& guides,
+                                  GfVec3d* enter,
+                                  GfVec3d* exit)
     {
         // From the near plane, so a box the near plane cuts is entered where it is drawn.
         const GfRay ray = frustum.ComputePickRay(GfVec2d(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height));
-        const std::vector<SceneGuides::Guide>& all = currentGuides();
+        const std::vector<SceneGuides::Guide>& all = guides.guides;
         double distance = 0.;
         const int hit = SceneGuides::hitVolume(ray, all, enter, exit, &distance);
-        if (!guidesServedVolumes) {
+        if (!guides.servedVolumes) {
             return (hit < 0) ? std::string() : all[hit].path;
         }
         GfVec3d servedEnter, servedExit;
         double servedDistance = 0.;
-        const int served = SceneGuides::hitVolume(ray, *guidesServedVolumes, servedShown, &servedEnter, &servedExit, &servedDistance);
+        const int served = SceneGuides::hitVolume(ray, *guides.servedVolumes, guides.servedShown, &servedEnter, &servedExit, &servedDistance);
         if ((served >= 0) && ((hit < 0) || (servedDistance < distance))) {
             *enter = servedEnter;
             *exit = servedExit;
 
-            return (*guidesServedVolumes)[std::size_t(served)].path;
+            return (*guides.servedVolumes)[std::size_t(served)].path;
         }
 
         return (hit < 0) ? std::string() : all[hit].path;
@@ -7594,6 +7728,7 @@ SceneViewportRenderer::syncStage(const ScenePayload& payload,
 
     if (!SceneOps::checkUsdRuntime(&runtimeError)) {
         _imp->shown = false;
+        _imp->setSyncedPayload(ScenePayload());
         if (error) {
             *error = runtimeError;
         }
@@ -7613,6 +7748,7 @@ SceneViewportRenderer::syncStage(const ScenePayload& payload,
     const ScenePayload staged = editor ? editor->stagedPayload(payload, &stagedError) : payload;
     if (!stagedError.empty()) {
         _imp->shown = false;
+        _imp->setSyncedPayload(ScenePayload());
         if (error) {
             *error = stagedError;
         }
@@ -7643,6 +7779,7 @@ SceneViewportRenderer::syncStage(const ScenePayload& payload,
         if (!_imp->takeSyncLoadSet(payload)) {
             return true;
         }
+        _imp->setSyncedPayload(payload);
         if (framesPerSecond > 0.) {
             _imp->frame = frame;
             _imp->framesPerSecond = framesPerSecond;
@@ -7670,6 +7807,7 @@ SceneViewportRenderer::syncStage(const ScenePayload& payload,
         }
         if (!_imp->sceneStage->isValid()) {
             _imp->shown = false;
+            _imp->setSyncedPayload(ScenePayload());
             if (error) {
                 *error = "OpenUSD could not open a stage for the scene.";
             }
@@ -7738,7 +7876,12 @@ SceneViewportRenderer::syncStage(const ScenePayload& payload,
         _imp->timeCodesPerSecond = metadata.timeCodesPerSecond;
         _imp->shown = !payload.isEmpty();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
+        _imp->setSyncedPayload(payload);
         _imp->syncFailed = false;
+    }
+    if (editor) {
+        const Implementation::Span span(_imp.get(), "finishEdits");
+        editor->finishEdits();
     }
     if (restart) {
         _imp->progressive->invalidate();
@@ -7804,6 +7947,8 @@ SceneViewportRenderer::refreshEditor()
         }
     }
     bool renderChanged = false;
+    bool edited = false;
+    bool indexEdited = false;
     {
         const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
         if (!_imp->sceneStage || !_imp->sceneStage->isValid()) {
@@ -7817,22 +7962,27 @@ SceneViewportRenderer::refreshEditor()
         }
         const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
         bool indexRenderChanged = false;
-        const bool indexEdited = editor->editSceneIndex(*_imp->sceneStage, &indexRenderChanged);
-        bool edited = false;
+        indexEdited = editor->editSceneIndex(*_imp->sceneStage, &indexRenderChanged);
         {
             const Implementation::Span span(_imp.get(), "editStage");
             edited = editor->editStage(*_imp->sceneStage, &renderChanged);
         }
         const bool stageMoved = _imp->hydraLagsStage();
-        if (!edited && !indexEdited) {
-            return false;
+        if (edited || indexEdited) {
+            _imp->sceneStage->noteLayerEdit();
+            _imp->stageEditCount = _imp->sceneStage->getEditCount();
+            if (!edited && !stageMoved && _imp->hydraStageKnown) {
+                _imp->noteHydraTookStage();
+            }
+            renderChanged = (edited && renderChanged) || (indexEdited && indexRenderChanged) || editedOutside;
         }
-        _imp->sceneStage->noteLayerEdit();
-        _imp->stageEditCount = _imp->sceneStage->getEditCount();
-        if (!edited && !stageMoved && _imp->hydraStageKnown) {
-            _imp->noteHydraTookStage();
-        }
-        renderChanged = (edited && renderChanged) || (indexEdited && indexRenderChanged) || editedOutside;
+    }
+    {
+        const Implementation::Span span(_imp.get(), "finishEdits");
+        editor->finishEdits();
+    }
+    if (!edited && !indexEdited) {
+        return false;
     }
     if (renderChanged) {
         _imp->progressive->invalidate();
@@ -8182,6 +8332,14 @@ U64
 SceneViewportRenderer::getStageSyncSerial() const
 {
     return _imp->stageSyncSerial;
+}
+
+ScenePayload
+SceneViewportRenderer::getSyncedPayload() const
+{
+    std::lock_guard<std::mutex> lock(_imp->syncedPayloadMutex);
+
+    return _imp->syncedPayload;
 }
 
 double
@@ -9555,6 +9713,12 @@ SceneViewportRenderer::getShowGuidePurpose() const
     return _imp->showGuidePurpose;
 }
 
+bool
+SceneViewportRenderer::drawsGuidePurpose() const
+{
+    return _imp->drawsGuidePurpose();
+}
+
 void
 SceneViewportRenderer::setLightingMode(LightingModeEnum mode)
 {
@@ -10384,6 +10548,46 @@ SceneViewportRenderer::clearTransformHandles()
 }
 
 void
+SceneViewportRenderer::setTransformHandlesUnderTools(bool underTools)
+{
+    _imp->opHandlesUnderTools = underTools;
+}
+
+void
+SceneViewportRenderer::setNodeTransformTargets(const std::vector<std::string>& paths,
+                                               const std::vector<NodeWPtr>& nodes)
+{
+    _imp->nodeTargetsActive = true;
+    _imp->nodeTargetPaths = paths;
+    _imp->nodeTargetNodes = nodes;
+}
+
+void
+SceneViewportRenderer::clearNodeTransformTargets()
+{
+    _imp->nodeTargetsActive = false;
+    _imp->nodeTargetPaths.clear();
+    _imp->nodeTargetNodes.clear();
+}
+
+void
+SceneViewportRenderer::setEditTarget(const std::vector<std::string>& paths,
+                                     const std::vector<NodeWPtr>& nodes)
+{
+    _imp->editTargetActive = true;
+    _imp->editTargetPaths = paths;
+    _imp->editTargetNodes = nodes;
+}
+
+void
+SceneViewportRenderer::clearEditTarget()
+{
+    _imp->editTargetActive = false;
+    _imp->editTargetPaths.clear();
+    _imp->editTargetNodes.clear();
+}
+
+void
 SceneViewportRenderer::setComponentHandles(const double origin[3],
                                            const double axes[9],
                                            bool peak)
@@ -10552,7 +10756,16 @@ void
 SceneViewportRenderer::setTransformPersistent(bool persistent)
 {
     _imp->persistent = persistent;
-    _imp->persistentPaths = persistent ? _imp->selected : std::vector<std::string>();
+    _imp->persistentPaths.clear();
+    _imp->persistentNodes.clear();
+    _imp->persistentOpHandles = persistent && _imp->opHandlesUnderTools;
+    if (persistent && _imp->editTargetActive) {
+        _imp->persistentPaths = _imp->editTargetPaths;
+        _imp->persistentNodes = _imp->editTargetNodes;
+    } else if (persistent && _imp->nodeTargetsActive) {
+        _imp->persistentPaths = _imp->nodeTargetPaths;
+        _imp->persistentNodes = _imp->nodeTargetNodes;
+    }
 }
 
 bool
@@ -10799,6 +11012,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
         for (const UsdPrim& prim : prims) {
             SceneTransformPrim described;
             SceneTransformWidget::describePrim(prim, &xforms, time, &described);
+            described.node = _imp->transformNodeAt(described.path);
             _imp->dragPrims.push_back(described);
         }
         if ((_imp->transformSpace == SceneTransform::eSpaceLocal) && (prims.size() > 1)) {
@@ -11023,6 +11237,7 @@ SceneViewportRenderer::getSelectionTransformPrims(double frame,
     for (const UsdPrim& prim : _imp->transformablePrims()) {
         SceneTransformPrim described;
         SceneTransformWidget::describePrim(prim, &xforms, time, &described);
+        described.node = _imp->transformNodeAt(described.path);
         drag->prims.push_back(described);
     }
     SceneTransformWidget::storeMatrix(GfMatrix4d(1.), drag->delta);
@@ -11072,6 +11287,50 @@ void
 SceneViewportRenderer::clearTransformPreviewAfter(U64 serial)
 {
     _imp->previewClearAfter = serial;
+}
+
+bool
+SceneViewportRenderer::servesGeometryFromIndex() const
+{
+    return RenderDelegates::isStorm(getActiveRendererId()) && (_imp->geoSceneIndex->convert() != nullptr);
+}
+
+bool
+SceneViewportRenderer::previewGeoDrag(const std::array<double, 16>& delta,
+                                      bool* busy)
+{
+    std::unique_lock<std::shared_mutex> lock;
+
+    if (!_imp->tryLockExclusive(&lock)) {
+        setBusy(busy);
+
+        return false;
+    }
+    GfMatrix4d matrix;
+    double* cells = matrix.data();
+    for (std::size_t i = 0; i < 16; ++i) {
+        cells[i] = delta[i];
+    }
+    _imp->geoSceneIndex->setPreviewTransform(matrix);
+    _imp->guidesValid = false;
+    _imp->progressive->invalidate();
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::getGeoDragPreview(std::array<double, 16>* delta) const
+{
+    if (!_imp->geoSceneIndex->hasPreviewTransform()) {
+        return false;
+    }
+    const GfMatrix4d matrix = _imp->geoSceneIndex->previewTransform();
+    const double* cells = matrix.data();
+    for (std::size_t i = 0; i < 16; ++i) {
+        (*delta)[i] = cells[i];
+    }
+
+    return true;
 }
 
 bool
@@ -11505,7 +11764,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         view.time = UsdTimeCode(_imp->timeCode());
         view.showRender = _imp->showRender;
         view.showProxy = _imp->showProxy;
-        view.showGuides = _imp->showGuidePurpose;
+        view.showGuides = _imp->drawsGuidePurpose();
         _imp->sceneLit = _imp->usesSceneLights();
         view.headlight = !_imp->sceneLit;
         progressive.setMaxSamples(_imp->maxSamples);
@@ -11620,9 +11879,64 @@ SceneViewportRenderer::pick(int x,
                             int height,
                             bool* busy)
 {
-    if ((width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()) {
+    ScenePickRequest request;
+    if (!preparePick(x, y, width, height, &request)) {
+        setBusy(busy);
+
         return std::string();
     }
+
+    return pickPrepared(request, busy);
+}
+
+bool
+SceneViewportRenderer::preparePick(int x,
+                                   int y,
+                                   int width,
+                                   int height,
+                                   ScenePickRequest* request)
+{
+    *request = ScenePickRequest();
+    request->x = x;
+    request->y = y;
+    request->x1 = x;
+    request->y1 = y;
+    request->width = width;
+    request->height = height;
+    if ((width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()) {
+        return true;
+    }
+    const std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    std::shared_ptr<ScenePickRequest::View> view = std::make_shared<ScenePickRequest::View>();
+    view->frustum = _imp->computeFrustum(width, height);
+    view->params = _imp->renderParams();
+    view->showGuides = _imp->showGuides;
+    view->lookThrough = _imp->lookThrough;
+    view->guides = _imp->currentPickGuides();
+    request->view = view;
+
+    return true;
+}
+
+std::string
+SceneViewportRenderer::pickPrepared(const ScenePickRequest& request,
+                                    bool* busy)
+{
+    const int x = request.x;
+    const int y = request.y;
+    const int width = request.width;
+    const int height = request.height;
+    if (!request.view || !request.view->guides || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()) {
+        return std::string();
+    }
+    const ScenePickRequest::View& prepared = *request.view;
+    const ScenePickGuides& guides = *prepared.guides;
+    const GfFrustum& frustum = prepared.frustum;
+    const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
+    const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
     if (_imp->rendererId != kRenderDelegateStormId) {
         // From the AOVs of the last pass, of the size of the view when it rendered; empty while a
         // pass holds them.
@@ -11645,11 +11959,8 @@ SceneViewportRenderer::pick(int x,
 
             return std::string();
         }
-        const GfFrustum frustum = _imp->computeFrustum(width, height);
-        const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
-        const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
         GfVec3d volumeEnter, volumeExit;
-        const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+        const std::string volumePath = Implementation::pickVolume(frustum, width, height, x, y, guides, &volumeEnter, &volumeExit);
         if (!volumePath.empty()) {
             const GfMatrix4d viewProjection = viewMatrix * projection;
             const auto windowDepth = [&viewProjection](const GfVec3d& point) { return (viewProjection.Transform(point)[2] + 1.) * 0.5; };
@@ -11669,13 +11980,13 @@ SceneViewportRenderer::pick(int x,
                 nearest = boxDepth;
             }
         }
-        if (_imp->showGuides) {
+        if (prepared.showGuides) {
             const SceneGizmo::View view(viewMatrix, projection, width, height);
             const double maxDepth = path.empty() ? std::numeric_limits<double>::infinity() : 2. * nearest - 1.;
             GfVec3d guidePoint;
-            const int guide = SceneGuides::hitTest(view, _imp->currentGuides(), GfVec2d(x + 0.5, y + 0.5), _imp->lookThrough, &guidePoint, maxDepth);
+            const int guide = SceneGuides::hitTest(view, guides.guides, GfVec2d(x + 0.5, y + 0.5), prepared.lookThrough, &guidePoint, maxDepth);
             if (guide >= 0) {
-                path = _imp->guides[guide].path;
+                path = guides.guides[guide].path;
             }
         }
 
@@ -11705,22 +12016,22 @@ SceneViewportRenderer::pick(int x,
     }
     section.collectWith(_imp->engine->GetHgi());
     const UsdStageRefPtr stage = _imp->currentStage();
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
     // The pixel's centre in normalized device coordinates, y up, and a one-pixel window.
     const GfVec2d centre(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height);
     const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, GfVec2d(1. / width, 1. / height));
+    UsdImagingGLRenderParams params = prepared.params;
+    // The request may predate the selection ensureEngine() just gave the engine.
+    params.highlight = _imp->componentHighlightApplied;
 
     UsdImagingGLEngine::PickParams pickParams;
     pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
     UsdImagingGLEngine::IntersectionResultVector results;
     const bool hitPrim = _imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
-                                                        stage->GetPseudoRoot(), _imp->renderParams(), &results)
+                                                        stage->GetPseudoRoot(), params, &results)
         && !results.empty();
 
     // The nearer wins: depth is -z in the camera's space, for either projection. A guide wins a
     // tie, then a box.
-    const GfMatrix4d viewMatrix = frustum.ComputeViewMatrix();
-    const GfMatrix4d projection = frustum.ComputeProjectionMatrix();
     std::string path;
     double nearest = 0.;
     GfVec3d nearestPoint;
@@ -11730,7 +12041,7 @@ SceneViewportRenderer::pick(int x,
         nearest = viewMatrix.Transform(nearestPoint)[2];
     }
     GfVec3d volumeEnter, volumeExit;
-    const std::string volumePath = _imp->pickVolume(frustum, width, height, x, y, &volumeEnter, &volumeExit);
+    const std::string volumePath = Implementation::pickVolume(frustum, width, height, x, y, guides, &volumeEnter, &volumeExit);
     // A prim drawn in front of the volume's box, or inside it, wins.
     if (!volumePath.empty() && (path.empty() || (nearest < viewMatrix.Transform(volumeExit)[2]))) {
         path = volumePath;
@@ -11757,18 +12068,18 @@ SceneViewportRenderer::pick(int x,
             nearestPoint = budgetBoxPoint;
         }
     }
-    if (_imp->showGuides) {
+    if (prepared.showGuides) {
         const SceneGizmo::View view(viewMatrix, projection, width, height);
         const double maxDepth = path.empty() ? std::numeric_limits<double>::infinity() : view.viewProjection.Transform(nearestPoint)[2];
         GfVec3d guidePoint;
-        const int guide = SceneGuides::hitTest(view, _imp->currentGuides(), GfVec2d(x + 0.5, y + 0.5), _imp->lookThrough, &guidePoint, maxDepth);
+        const int guide = SceneGuides::hitTest(view, guides.guides, GfVec2d(x + 0.5, y + 0.5), prepared.lookThrough, &guidePoint, maxDepth);
         if (guide >= 0) {
-            path = _imp->guides[guide].path;
+            path = guides.guides[guide].path;
         }
     }
 
     return path;
-}
+} // SceneViewportRenderer::pickPrepared
 
 std::vector<std::string>
 SceneViewportRenderer::pickRect(int x0,
@@ -11989,15 +12300,69 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
                                       bool nearest,
                                       bool* busy)
 {
-    std::vector<GeoViewerLayer::ComponentHit> hits;
+    ScenePickRequest request;
+    if (!preparePickComponents(type, x0, y0, x1, y1, width, height, nearest, &request)) {
+        setBusy(busy);
+
+        return std::vector<GeoViewerLayer::ComponentHit>();
+    }
+
+    return pickComponentsPrepared(request, busy);
+}
+
+bool
+SceneViewportRenderer::preparePickComponents(GeoComponentEnum type,
+                                             int x0,
+                                             int y0,
+                                             int x1,
+                                             int y1,
+                                             int width,
+                                             int height,
+                                             bool nearest,
+                                             ScenePickRequest* request)
+{
+    *request = ScenePickRequest();
+    request->x = x0;
+    request->y = y0;
+    request->x1 = x1;
+    request->y1 = y1;
+    request->width = width;
+    request->height = height;
+    request->componentType = type;
+    request->nearest = nearest;
     if ((type == eGeoComponentObjects) || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()
+        || (getActiveRendererId() != kRenderDelegateStormId)) {
+        return true;
+    }
+    const std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return false;
+    }
+    std::shared_ptr<ScenePickRequest::View> view = std::make_shared<ScenePickRequest::View>();
+    view->frustum = _imp->computeFrustum(width, height);
+    view->params = _imp->renderParams();
+    request->view = view;
+
+    return true;
+}
+
+std::vector<GeoViewerLayer::ComponentHit>
+SceneViewportRenderer::pickComponentsPrepared(const ScenePickRequest& request,
+                                              bool* busy)
+{
+    std::vector<GeoViewerLayer::ComponentHit> hits;
+    const GeoComponentEnum type = request.componentType;
+    const int width = request.width;
+    const int height = request.height;
+    const bool nearest = request.nearest;
+    if (!request.view || (type == eGeoComponentObjects) || (width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded()
         || (_imp->rendererId != kRenderDelegateStormId)) {
         return hits;
     }
-    const int left = std::max(0, std::min(x0, x1));
-    const int right = std::min(width - 1, std::max(x0, x1));
-    const int top = std::max(0, std::min(y0, y1));
-    const int bottom = std::min(height - 1, std::max(y0, y1));
+    const int left = std::max(0, std::min(request.x, request.x1));
+    const int right = std::min(width - 1, std::max(request.x, request.x1));
+    const int top = std::max(0, std::min(request.y, request.y1));
+    const int bottom = std::min(height - 1, std::max(request.y, request.y1));
     if ((left > right) || (top > bottom)) {
         return hits;
     }
@@ -12025,13 +12390,15 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
     }
     section.collectWith(_imp->engine->GetHgi());
     const UsdStageRefPtr stage = _imp->currentStage();
-    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const GfFrustum& frustum = request.view->frustum;
     const GfVec2d centre((left + right + 1.) / width - 1., 1. - (top + bottom + 1.) / height);
     const GfVec2d size(double(right - left + 1) / width, double(bottom - top + 1) / height);
     const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(centre, size);
     const GfMatrix4d viewMatrix = pickFrustum.ComputeViewMatrix();
     const GfMatrix4d projection = pickFrustum.ComputeProjectionMatrix();
-    const UsdImagingGLRenderParams params = _imp->renderParams();
+    UsdImagingGLRenderParams params = request.view->params;
+    // The request may predate the selection ensureEngine() just gave the engine.
+    params.highlight = _imp->componentHighlightApplied;
     const TfToken& resolveMode = nearest ? HdxPickTokens->resolveNearestToCenter : HdxPickTokens->resolveUnique;
 
     const TfToken& target = (type == eGeoComponentPoints) ? HdxPickTokens->pickPoints
@@ -12078,7 +12445,7 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
     }
 
     return hits;
-} // SceneViewportRenderer::pickComponents
+} // SceneViewportRenderer::pickComponentsPrepared
 
 void
 SceneViewportRenderer::setComponentHighlight(bool active,
@@ -13520,6 +13887,145 @@ const int kComponentDragWriteMs = 16;
 // brings no sync, or a sync stuck behind other work, must not freeze the drag.
 const int kDragWriteSyncTimeoutMs = 250;
 
+namespace {
+// A component pick at a pixel of a width x height view, in device pixels.
+struct ComponentPickPlace {
+    GeoComponentEnum type = eGeoComponentPrimitives;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    int radius = 0;
+};
+
+// The engine passes a component pick may run, in the order it falls back through them.
+enum ComponentPickPassEnum {
+    eComponentPassNearest = 0, // the component type itself, nearest the pixel
+    eComponentPassFaces, // the faces around the pixel, whose points and edges Storm can miss
+    eComponentPassFace, // the face under the pixel, whose nearest edge an edge pick takes
+    eComponentPassCount
+};
+
+ComponentPickPlace
+componentPickPlace(GeoComponentEnum type,
+                   const QPoint& pos,
+                   qreal dpr,
+                   int logicalWidth,
+                   int logicalHeight)
+{
+    ComponentPickPlace place;
+    place.type = type;
+    place.x = int(pos.x() * dpr);
+    place.y = int(pos.y() * dpr);
+    place.width = int(logicalWidth * dpr);
+    place.height = int(logicalHeight * dpr);
+    // A face is under the pointer or not; a point or an edge is a few pixels wide at most.
+    place.radius = (type == eGeoComponentPrimitives) ? 0 : int(std::lround(kComponentPickRadius * dpr));
+
+    return place;
+}
+
+bool
+componentPassUsed(const ComponentPickPlace& place,
+                  int pass)
+{
+    switch (pass) {
+    case eComponentPassNearest:
+        return true;
+    case eComponentPassFaces:
+        return place.type != eGeoComponentPrimitives;
+    case eComponentPassFace:
+        return place.type == eGeoComponentEdges;
+    default:
+        return false;
+    }
+}
+
+// What one pass asks the engine for.
+struct ComponentPassArea {
+    GeoComponentEnum type = eGeoComponentPrimitives;
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+    bool nearest = true;
+};
+
+ComponentPassArea
+componentPassArea(const ComponentPickPlace& place,
+                  int pass)
+{
+    ComponentPassArea area;
+    area.type = (pass == eComponentPassNearest) ? place.type : eGeoComponentPrimitives;
+    area.nearest = (pass != eComponentPassFaces);
+    const int radius = (pass == eComponentPassFace) ? 0 : place.radius;
+    area.x0 = place.x - radius;
+    area.y0 = place.y - radius;
+    area.x1 = place.x + radius;
+    area.y1 = place.y + radius;
+
+    return area;
+}
+
+/**
+ * @brief The components picked at @p place, of anything but points, from the hits @p run gives for
+ * each pass it asks for; a busy pass makes the whole pick busy.
+ **/
+GeoComponentSelection
+componentsFromPasses(const GeoDisplay& display,
+                     const SceneViewportRenderer& renderer,
+                     const ComponentPickPlace& place,
+                     const std::function<std::vector<GeoViewerLayer::ComponentHit>(int pass, bool* busy)>& run,
+                     bool* busy)
+{
+    GeoComponentSelection selection;
+    selection.type = place.type;
+    bool passBusy = false;
+    const int x = place.x;
+    const int y = place.y;
+    const int w = place.width;
+    const int h = place.height;
+    const int radius = place.radius;
+    display.mapComponentHits(run(eComponentPassNearest, &passBusy), true, &selection);
+    if (selection.empty() && (selection.type == eGeoComponentPrimitives) && !passBusy) {
+        selection.elements = pickedPackedUsdPrimitives(display, renderer, w, h, QRectF(x, y, 1, 1), true);
+    }
+    if (selection.empty() && componentPassUsed(place, eComponentPassFaces) && !passBusy) {
+        const std::vector<GeoViewerLayer::ComponentHit> faces = run(eComponentPassFaces, &passBusy);
+        if (!passBusy) {
+            selection = componentsOfPickedFaces(display, renderer, faces, selection.type, w, h,
+                                                QRectF(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1), true);
+        }
+    }
+    if (selection.empty() && componentPassUsed(place, eComponentPassFace) && !passBusy) {
+        // A click inside a face picks that face's edge nearest the pointer, however far it is.
+        const std::vector<GeoViewerLayer::ComponentHit> face = run(eComponentPassFace, &passBusy);
+        if (!passBusy) {
+            const double span = 2. * std::max(w, h);
+            selection = componentsOfPickedFaces(display, renderer, face, selection.type, w, h,
+                                                QRectF(x + 0.5 - span, y + 0.5 - span, 2. * span, 2. * span), true);
+        }
+    }
+    if (passBusy && busy) {
+        *busy = true;
+    }
+
+    return selection;
+}
+
+// A component hover pick posted to the render thread: its passes' requests, then their hits, or
+// the test override's selection in their place.
+struct ComponentHoverPick {
+    ComponentPickPlace place;
+    ScenePickRequest requests[eComponentPassCount];
+    std::vector<GeoViewerLayer::ComponentHit> hits[eComponentPassCount];
+    bool overrides = false;
+    std::function<GeoComponentSelection(const QPoint&)> override;
+    QPoint pos;
+    GeoComponentSelection overridden;
+};
+} // anonymous namespace
+
 static std::int64_t
 dragWriteClockMs()
 {
@@ -13744,19 +14250,21 @@ private:
 
 // What SceneViewport::resolveGeoHandle() last found, and everything it read to find it. The mark
 // counts move with any edit of the viewed node or of anything upstream of it, and with any edit of
-// the open panel's node.
+// the open panel's node or of a node selected in the node graph.
 struct GeoHandleResolution {
     bool valid = false;
     bool geometryContext = false;
     int tool = 0;
-    int policy = 0;
     double frame = 0.;
     NodeWPtr viewed;
     U64 viewedMarks = 0;
     NodeWPtr open;
     U64 openMarks = 0;
+    std::vector<NodeWPtr> selected;
+    std::vector<U64> selectedMarks;
     GeoDetailConstPtr detail;
     GeoComponentEnum pickMode = eGeoComponentObjects;
+    bool targeted = false;
     GeoComponentSelection selection;
     int pivot = 0;
     int space = 0;
@@ -13765,7 +14273,22 @@ struct GeoHandleResolution {
     GeoNodeHandle handle;
     std::vector<GeoHandleKnobValue> recentre;
     bool creates = false;
-    QString problem;
+};
+
+// How the nodes selected in the node graph last resolved against the viewed scene, and what that
+// read, as GeoHandleResolution keeps for the geometry handles.
+struct NodeTargetResolution {
+    bool valid = false;
+    int tool = 0;
+    double frame = 0.;
+    NodeWPtr viewed;
+    U64 viewedMarks = 0;
+    std::vector<NodeWPtr> nodes;
+    std::vector<U64> nodeMarks;
+    std::shared_ptr<const ScenePayloadImpl> shown;
+    std::vector<SceneNodeTarget> targets;
+    // Per selected node, whether it is a USDEditTransform matching a prim of the shown scene.
+    std::vector<bool> editMatches;
 };
 
 /*
@@ -15359,6 +15882,10 @@ struct SceneViewport::Implementation {
     // made: an engine not made yet, or still filling, picks through prims a drawn frame showed.
     bool pickAwaitsFill() const
     {
+        // A test's pick override reads no Hydra buffer, and a view never shown never makes an engine.
+        if (pickPrimOverride || pickComponentsOverride) {
+            return false;
+        }
         if ((renderer.getActiveRendererId() != kRenderDelegateStormId) || !renderer.hasScene() || !renderer.getRendererError().empty()) {
             return false;
         }
@@ -15382,6 +15909,8 @@ struct SceneViewport::Implementation {
         bool emptySelects = true;
         // Picks components rather than prims.
         bool components = false;
+        // A double click's: targets what it picks for editing.
+        bool target = false;
         SelectionModeEnum mode = eSelectionModeReplace;
         PressView view;
         // Made on a fully drawn frame: it waits for the stage to be drawn as fully again.
@@ -15447,6 +15976,27 @@ struct SceneViewport::Implementation {
     bool frameMovedSinceRequest = false;
 
     std::function<NodePtr()> transformNodeProvider;
+    std::function<std::vector<NodePtr>()> selectedNodesProvider;
+    std::function<SceneEvaluationContext()> evaluationContextProvider;
+    std::function<void(const std::vector<NodePtr>&, const NodePtr&)> editTargetHandler;
+    std::function<QString(const QPoint&)> pickPrimOverride;
+    std::function<GeoComponentSelection(const QPoint&)> pickComponentsOverride;
+    // The prims targeted for editing, the owner of each as resolved when it was targeted and
+    // whether that owner's transform was locked then, and the node graph's selection the target
+    // is kept for.
+    bool editTargetActive = false;
+    std::vector<std::string> editTargetPaths;
+    std::vector<NodeWPtr> editTargetOwners;
+    std::vector<bool> editTargetLocked;
+    std::vector<NodeWPtr> editTargetSelection;
+    // The geometry targeted for editing: the components, or with none, the whole geometry.
+    bool geoTargetActive = false;
+    GeoComponentSelection geoTarget;
+    // What a click replaced, which a double click on part of it targets whole.
+    QStringList selectionBeforeClick;
+    GeoComponentSelection componentsBeforeClick;
+    // The press of a double click, whose release targets what it picks instead of selecting it.
+    bool pressTargets = false;
     std::function<NodePtr()> paintNodeProvider;
     // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
     NodeWPtr paintNode;
@@ -16337,14 +16887,18 @@ struct SceneViewport::Implementation {
     NodeWPtr optionsNode;
     std::vector<QMetaObject::Connection> optionConnections;
     // The geometry node handle shown: its node (the viewed node while dragging creates a
-    // GeoTransform), the handle, and the last reason none is shown, told once.
+    // GeoTransform) and the handle.
     NodeWPtr geoHandleNode;
     GeoNodeHandle geoHandle;
     // The pivot move that puts geoHandle on the picked components, written with a drag of it.
     std::vector<GeoHandleKnobValue> geoHandleRecentre;
     bool geoHandleCreates = false;
-    QString geoHandleProblem;
     GeoHandleResolution geoHandleResolution;
+    NodeTargetResolution nodeTargetResolution;
+    // The message last shown for a selected node the handles cannot move.
+    QString nodeTargetProblem;
+    // The USDEditTransform selected last, whose op's handles the moving tools show.
+    NodeWPtr selectedEditTransform;
     // A drag of it: the handle and every knob dimension it binds as they were at the press, and
     // for a GeoTransform yet to be created, the geometry and selection its group comes from.
     GeoNodeHandle geoDragHandle;
@@ -16354,6 +16908,14 @@ struct SceneViewport::Implementation {
     bool geoDragCreates = false;
     GeoDetailConstPtr geoDragDetail;
     GeoComponentSelection geoDragSelection;
+    // The drag moves the served geometry by the node's answer instead of writing as it goes,
+    // and why or why not, decided at its press.
+    bool geoDragPreviews = false;
+    // Whether this drag has moved the served geometry, still set when the node stops answering
+    // mid-drag, so the release keeps that preview until its written scene is shown.
+    bool geoDragPreviewShown = false;
+    bool geoDragPreviewDecided = false;
+    GeoDragPreviewEnum geoDragPreviewReason = eGeoDragPreviewNotStorm;
     // The last edits text read, decoded, as each paint looks at it.
     std::string componentCacheText;
     GeoEditData componentCache;
@@ -16449,6 +17011,22 @@ struct SceneViewport::Implementation {
         }
 
         return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
+    }
+
+    /**
+     * @brief The USDEditTransform whose op's handles are drawn: under the tools moving the
+     * selection the one selected last in the node graph, else the one whose panel is open.
+     **/
+    USDEditTransform* getOpHandleNode(NodePtr* node) const
+    {
+        if (isMovingTransformTool(renderer.getTransformTool())) {
+            *node = selectedEditTransform.lock();
+            if (*node) {
+                return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
+            }
+        }
+
+        return getTransformNode(node);
     }
 
     // The texture paint node whose panel is open, whatever the tool: what it has painted shows.
@@ -17090,6 +17668,29 @@ struct SceneViewport::Implementation {
     QTimer* hoverTimer = nullptr;
     QElapsedTimer hoverClock;
     QString hoverText;
+    // A hover pick posted to the render thread, or handed to the test runner, has not come back,
+    // and the view it was posted for: one that moved since drops the result.
+    bool hoverPickRunning = false;
+    PressView hoverPickView;
+    // The posted hover pick is still queued or running on the render thread; its result may yet
+    // be on its way to the main thread once this clears.
+    std::atomic<bool> hoverPickJobPending { false };
+    // Main-thread waits on the render thread for a hover pick: the pick itself, made on this
+    // thread, or any call queued behind a posted one.
+    unsigned long long hoverPickWaits = 0;
+    // Hover picks posted off the main thread, and the results of those shown.
+    unsigned long long hoverPicksPosted = 0;
+    unsigned long long hoverPicksApplied = 0;
+    // The longest a posted hover pick ran: as long, the paints stayed held.
+    int hoverPickLongestMs = 0;
+    // A hover pick found frames keeping the render thread busy: it goes before the next frame
+    // starts, or frames back to back would never leave it a turn.
+    bool hoverTurnOwed = false;
+    bool hoverTurn = false;
+    // Waits on the render thread, which a hover pick compares before and after to tell it waited.
+    unsigned long long renderThreadCalls = 0;
+    std::function<void(std::function<void()>)> hoverPickRunner;
+    std::function<void()> frameStartProbe;
 
     // The thread requests for payload loads are serviced on. It waits under this mutex's condition
     // for the stage to have requests; a request only needs to wake it.
@@ -17712,7 +18313,7 @@ struct SceneViewport::Implementation {
 
     bool renderThreadBusyBesideFrames() const
     {
-        return rendererSwitchRunning || followSceneRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning;
+        return rendererSwitchRunning || followSceneRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning || hoverPickRunning;
     }
 
     bool engineReleasePending() const
@@ -17801,6 +18402,7 @@ struct SceneViewport::Implementation {
         bool done = false;
 
         const WindowPresentPace::MainThreadBlocked blocked;
+        ++renderThreadCalls;
 
         // The main thread paints nothing while it waits, so the paints need no hold.
         renderLoop->post([&]() {
@@ -17809,6 +18411,11 @@ struct SceneViewport::Implementation {
             done = true;
             doneChanged.notify_one();
         });
+        // Asked after the post, so that a hover pick still pending is ahead of this job and the
+        // wait counted is one that happens.
+        if (hoverPickJobPending.load()) {
+            ++hoverPickWaits;
+        }
         PythonUnlockedWhileWaiting unlocked;
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lock(doneMutex);
@@ -19911,8 +20518,22 @@ SceneViewport::startBackgroundFrame()
      * blank later.
      */
     const bool renderAhead = _imp->liveDeliveryOwed && _imp->presentPacer.mayRenderAhead();
+    if (_imp->frameStartProbe && !_imp->renderThreadBusy()) {
+        _imp->frameStartProbe();
+    }
     if (_imp->uvMode || !_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
+    }
+    // A stage change still to be taken in goes first: the pick would otherwise take it in on the
+    // render thread, under the paint hold, and the hover gets the turn after that frame.
+    const bool stageFrameOwed = _imp->renderer.needsStageFrame() && (_imp->standInMode != Settings::eSceneStandInModeAlways);
+    if (_imp->hoverTurnOwed && !_imp->presentPacer.pending() && !stageFrameOwed) {
+        _imp->hoverTurn = true;
+        pickHover();
+        _imp->hoverTurn = false;
+        if (_imp->hoverPickRunning) {
+            return;
+        }
     }
     const int target = _imp->presentPacer.backTarget();
     if (target < 0) {
@@ -20342,7 +20963,12 @@ SceneViewport::serviceDeferredInput()
                     if (!picked.edges.empty()) {
                         applyUVSeamEdges(picked.edges);
                     }
+                } else if (deferred.target) {
+                    targetComponentsClicked(picked);
                 } else if (!picked.empty() || deferred.emptySelects) {
+                    if (!deferred.marquee) {
+                        rememberSelectionBeforeClick();
+                    }
                     selectComponents(picked, deferred.mode);
                 }
                 continue;
@@ -20364,7 +20990,12 @@ SceneViewport::serviceDeferredInput()
             }
             _imp->deferredSelections.pop_front();
             publishDeferred(paths.isEmpty() ? "missed" : "picked");
-            if (!paths.isEmpty() || deferred.emptySelects) {
+            if (deferred.target) {
+                targetPrimClicked(paths.isEmpty() ? QString() : paths.front());
+            } else if (!paths.isEmpty() || deferred.emptySelects) {
+                if (!deferred.marquee) {
+                    rememberSelectionBeforeClick();
+                }
                 select(paths, deferred.mode);
             }
             continue;
@@ -20432,6 +21063,31 @@ SceneViewport::runWithEngineContext(const std::function<void()>& fn)
         fn();
         doneCurrent();
     }
+}
+
+std::vector<GeoViewerLayer::ComponentHit>
+SceneViewport::pickComponentsOnEngine(GeoComponentEnum type,
+                                      int x0,
+                                      int y0,
+                                      int x1,
+                                      int y1,
+                                      int width,
+                                      int height,
+                                      bool nearest,
+                                      bool* busy)
+{
+    std::vector<GeoViewerLayer::ComponentHit> hits;
+    ScenePickRequest request;
+    if (!_imp->renderer.preparePickComponents(type, x0, y0, x1, y1, width, height, nearest, &request)) {
+        if (busy) {
+            *busy = true;
+        }
+
+        return hits;
+    }
+    runWithEngineContext([&]() { hits = _imp->renderer.pickComponentsPrepared(request, busy); });
+
+    return hits;
 }
 
 bool
@@ -21744,7 +22400,7 @@ SceneViewport::publishFrameHolds()
     if (_imp->drawJobsQueued > 0) {
         holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
     }
-    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
+    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning || _imp->hoverPickRunning) {
         holds.push_back(QString::fromUtf8("renderThreadBusy"));
     }
     if (_imp->presentPacer.pending()) {
@@ -21822,6 +22478,10 @@ SceneViewport::publishState()
     setProperty("natronSceneEngineDeferrals", QVariant::fromValue<qulonglong>(_imp->renderer.getEngineDeferrals()));
     setProperty("natronSceneEnginesRetired", _imp->renderer.hasRetiredEngines());
     setProperty("natronSceneRenderThread", _imp->usesRenderThread);
+    setProperty("natronSceneHoverPickWaits", QVariant::fromValue<qulonglong>(_imp->hoverPickWaits));
+    setProperty("natronSceneHoverPicksPosted", QVariant::fromValue<qulonglong>(_imp->hoverPicksPosted));
+    setProperty("natronSceneHoverPicksApplied", QVariant::fromValue<qulonglong>(_imp->hoverPicksApplied));
+    setProperty("natronSceneHoverPickLongestMs", _imp->hoverPickLongestMs);
     if (_imp->retiredRetry && _imp->renderer.hasRetiredEngines() && !_imp->retiredRetry->isActive()) {
         _imp->retiredRetry->start();
     }
@@ -22333,6 +22993,38 @@ SceneViewport::pickMustWait()
     return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
 }
 
+bool
+SceneViewport::hoverPickMustWait()
+{
+    // Its turn comes with nothing running, the last frame shown and no stage change waiting.
+    if (_imp->hoverTurn) {
+        return false;
+    }
+    if (_imp->presentPacer.pending() || pickMustWait()) {
+        _imp->hoverTurnOwed = true;
+
+        return true;
+    }
+
+    return false;
+}
+
+bool
+SceneViewport::hoverPickDefers(bool* busy) const
+{
+    // A pick would queue behind the hover pick on the render thread and wait for it; busy, it is
+    // tried again once the hover pick has come back, and before the test overrides so that tests
+    // see the same order.
+    if (!_imp->hoverPickRunning) {
+        return false;
+    }
+    if (busy) {
+        *busy = true;
+    }
+
+    return true;
+}
+
 namespace {
 // The viewer's display binding authors its preview materials under this root; they are no part of the scene.
 bool
@@ -22348,6 +23040,12 @@ QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
 {
+    if (hoverPickDefers(busy)) {
+        return QString();
+    }
+    if (_imp->pickPrimOverride) {
+        return _imp->pickPrimOverride(pos);
+    }
     std::string path;
 
     if (_imp->glInitialized && _imp->renderer.hasScene() && context()) {
@@ -22363,7 +23061,15 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int y = int(pos.y() * dpr);
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
-        runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
+        ScenePickRequest request;
+        if (!_imp->renderer.preparePick(x, y, w, h, &request)) {
+            if (busy) {
+                *busy = true;
+            }
+
+            return QString();
+        }
+        runWithEngineContext([&]() { path = _imp->renderer.pickPrepared(request, busy); });
     }
     if (isUnderPreviewRoot(path) || GeoDisplay::isTemplatePath(path)) {
         return QString();
@@ -22378,6 +23084,9 @@ SceneViewport::pickPrimsIn(const QRect& rect,
 {
     std::vector<std::string> paths;
 
+    if (hoverPickDefers(busy)) {
+        return QStringList();
+    }
     if (_imp->glInitialized && _imp->renderer.hasScene() && context()) {
         if (pickMustWait()) {
             if (busy) {
@@ -23020,6 +23729,12 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
 {
     GeoComponentSelection selection;
     selection.type = _imp->geoPickMode;
+    if (hoverPickDefers(busy)) {
+        return selection;
+    }
+    if (componentsPickable() && _imp->pickComponentsOverride) {
+        return _imp->pickComponentsOverride(pos);
+    }
     if (!componentsPickable() || !_imp->glInitialized || !_imp->renderer.hasScene() || !context()) {
         return selection;
     }
@@ -23030,42 +23745,20 @@ SceneViewport::pickComponentsAt(const QPoint& pos,
 
         return selection;
     }
-    const qreal dpr = devicePixelRatio();
-    const int x = int(pos.x() * dpr);
-    const int y = int(pos.y() * dpr);
-    const int w = int(width() * dpr);
-    const int h = int(height() * dpr);
-    // A face is under the pointer or not; a point or an edge is a few pixels wide at most.
-    const int radius = (selection.type == eGeoComponentPrimitives) ? 0 : int(std::lround(kComponentPickRadius * dpr));
+    const ComponentPickPlace place = componentPickPlace(selection.type, pos, devicePixelRatio(), width(), height());
     if (selection.type == eGeoComponentPoints) {
-        return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(x - radius + 0.5, y - radius + 0.5, 2 * radius, 2 * radius), true);
-    }
-    std::vector<GeoViewerLayer::ComponentHit> hits;
-    runWithEngineContext([&]() { hits = _imp->renderer.pickComponents(selection.type, x - radius, y - radius, x + radius, y + radius, w, h, true, busy); });
-    _imp->geoDisplay->mapComponentHits(hits, true, &selection);
-    if (selection.empty() && (selection.type == eGeoComponentPrimitives) && !(busy && *busy)) {
-        selection.elements = pickedPackedUsdPrimitives(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(x, y, 1, 1), true);
-    }
-    if (selection.empty() && (selection.type != eGeoComponentPrimitives) && !(busy && *busy)) {
-        std::vector<GeoViewerLayer::ComponentHit> faces;
-        runWithEngineContext([&]() { faces = _imp->renderer.pickComponents(eGeoComponentPrimitives, x - radius, y - radius, x + radius, y + radius, w, h, false, busy); });
-        if (!(busy && *busy)) {
-            selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, faces, selection.type, w, h,
-                                                QRectF(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1), true);
-        }
-    }
-    if (selection.empty() && (selection.type == eGeoComponentEdges) && !(busy && *busy)) {
-        // A click inside a face picks that face's edge nearest the pointer, however far it is.
-        std::vector<GeoViewerLayer::ComponentHit> face;
-        runWithEngineContext([&]() { face = _imp->renderer.pickComponents(eGeoComponentPrimitives, x, y, x, y, w, h, true, busy); });
-        if (!(busy && *busy)) {
-            const double span = 2. * std::max(w, h);
-            selection = componentsOfPickedFaces(*_imp->geoDisplay, _imp->renderer, face, selection.type, w, h,
-                                                QRectF(x + 0.5 - span, y + 0.5 - span, 2. * span, 2. * span), true);
-        }
-    }
+        const int radius = place.radius;
 
-    return selection;
+        return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, place.width, place.height,
+                                 QRectF(place.x - radius + 0.5, place.y - radius + 0.5, 2 * radius, 2 * radius), true);
+    }
+    const auto run = [this, &place](int pass, bool* passBusy) {
+        const ComponentPassArea area = componentPassArea(place, pass);
+
+        return pickComponentsOnEngine(area.type, area.x0, area.y0, area.x1, area.y1, place.width, place.height, area.nearest, passBusy);
+    };
+
+    return componentsFromPasses(*_imp->geoDisplay, _imp->renderer, place, run, busy);
 }
 
 GeoComponentSelection
@@ -23074,6 +23767,9 @@ SceneViewport::pickComponentsIn(const QRect& rect,
 {
     GeoComponentSelection selection;
     selection.type = _imp->geoPickMode;
+    if (hoverPickDefers(busy)) {
+        return selection;
+    }
     if (!componentsPickable() || !_imp->glInitialized || !_imp->renderer.hasScene() || !context()) {
         return selection;
     }
@@ -23096,7 +23792,7 @@ SceneViewport::pickComponentsIn(const QRect& rect,
         return pointsProjectedIn(*_imp->geoDisplay, _imp->renderer, w, h, QRectF(left, top, right - left + 1, bottom - top + 1), false);
     }
     std::vector<GeoViewerLayer::ComponentHit> hits;
-    runWithEngineContext([&]() { hits = _imp->renderer.pickComponents(selection.type, left, top, right, bottom, w, h, false, busy); });
+    hits = pickComponentsOnEngine(selection.type, left, top, right, bottom, w, h, false, busy);
     _imp->geoDisplay->mapComponentHits(hits, false, &selection);
     if ((selection.type == eGeoComponentPrimitives) && !(busy && *busy)) {
         const std::vector<GeoIndex> packed = pickedPackedUsdPrimitives(*_imp->geoDisplay, _imp->renderer, w, h,
@@ -23106,7 +23802,7 @@ SceneViewport::pickComponentsIn(const QRect& rect,
     }
     if ((selection.type != eGeoComponentPrimitives) && !(busy && *busy)) {
         std::vector<GeoViewerLayer::ComponentHit> faces;
-        runWithEngineContext([&]() { faces = _imp->renderer.pickComponents(eGeoComponentPrimitives, left, top, right, bottom, w, h, false, busy); });
+        faces = pickComponentsOnEngine(eGeoComponentPrimitives, left, top, right, bottom, w, h, false, busy);
         if (busy && *busy) {
             return selection;
         }
@@ -23300,6 +23996,331 @@ SceneViewport::getHandleNode() const
 {
     return _imp->transformNodeProvider ? _imp->transformNodeProvider() : NodePtr();
 }
+
+void
+SceneViewport::setSelectedNodesProvider(const std::function<std::vector<NodePtr>()>& provider)
+{
+    _imp->selectedNodesProvider = provider;
+    update();
+}
+
+std::vector<NodePtr>
+SceneViewport::getSelectedNodes() const
+{
+    return _imp->selectedNodesProvider ? _imp->selectedNodesProvider() : std::vector<NodePtr>();
+}
+
+void
+SceneViewport::setEvaluationContextProvider(const std::function<SceneEvaluationContext()>& provider)
+{
+    _imp->evaluationContextProvider = provider;
+    update();
+}
+
+static const char*
+sceneNodeTargetStatusName(SceneNodeTargetStatusEnum status)
+{
+    switch (status) {
+    case eSceneNodeTargetDraggable:
+        return "draggable";
+    case eSceneNodeTargetNotInScene:
+        return "notInScene";
+    case eSceneNodeTargetNoTransform:
+        return "noTransform";
+    case eSceneNodeTargetLocked:
+        return "locked";
+    case eSceneNodeTargetReplaced:
+        return "replaced";
+    }
+
+    return "";
+}
+
+void
+SceneViewport::setEditTargetHandler(const std::function<void(const std::vector<NodePtr>& owners, const NodePtr& opened)>& handler)
+{
+    _imp->editTargetHandler = handler;
+}
+
+void
+SceneViewport::setPickOverrideForTests(const std::function<QString(const QPoint&)>& prim,
+                                       const std::function<GeoComponentSelection(const QPoint&)>& components)
+{
+    _imp->pickPrimOverride = prim;
+    _imp->pickComponentsOverride = components;
+}
+
+static bool
+sameNodeSet(const std::vector<NodePtr>& a, const std::vector<NodeWPtr>& b)
+{
+    std::vector<const Node*> left, right;
+    for (const NodePtr& node : a) {
+        if (node) {
+            left.push_back(node.get());
+        }
+    }
+    for (const NodeWPtr& weak : b) {
+        if (const NodePtr node = weak.lock()) {
+            right.push_back(node.get());
+        }
+    }
+    std::sort(left.begin(), left.end());
+    left.erase(std::unique(left.begin(), left.end()), left.end());
+    std::sort(right.begin(), right.end());
+    right.erase(std::unique(right.begin(), right.end()), right.end());
+
+    return left == right;
+}
+
+void
+SceneViewport::setEditTarget(const QStringList& paths)
+{
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        return;
+    }
+    std::vector<std::string> targeted;
+    for (const QString& path : paths) {
+        const std::string primPath = path.toStdString();
+        if (!primPath.empty() && (std::find(targeted.begin(), targeted.end(), primPath) == targeted.end())) {
+            targeted.push_back(primPath);
+        }
+    }
+    if (targeted.empty()) {
+        clearEditTarget();
+
+        return;
+    }
+    applyEditTarget(targeted, findEditTargetOwners(targeted));
+    update();
+}
+
+std::vector<NodePtr>
+SceneViewport::findEditTargetOwners(const std::vector<std::string>& paths) const
+{
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+    std::vector<NodePtr> owners;
+    for (const std::string& path : paths) {
+        owners.push_back(viewed ? findSceneTransformOwner(viewed, path, context) : NodePtr());
+    }
+
+    return owners;
+}
+
+void
+SceneViewport::clearEditTarget()
+{
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        return;
+    }
+    resetEditTarget();
+    update();
+}
+
+QStringList
+SceneViewport::getEditTarget() const
+{
+    QStringList paths;
+    for (const std::string& path : _imp->editTargetPaths) {
+        paths.push_back(QString::fromStdString(path));
+    }
+
+    return paths;
+}
+
+void
+SceneViewport::applyEditTarget(const std::vector<std::string>& paths, const std::vector<NodePtr>& owners)
+{
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+    _imp->editTargetActive = !paths.empty();
+    _imp->geoTargetActive = false;
+    _imp->geoTarget = GeoComponentSelection();
+    _imp->editTargetPaths = paths;
+    _imp->editTargetOwners.clear();
+    _imp->editTargetLocked.clear();
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const NodePtr owner = (i < owners.size()) ? owners[i] : NodePtr();
+        _imp->editTargetOwners.push_back(owner);
+        const bool locked = owner && viewed && !dynamic_cast<const USDEditTransform*>(owner->getEffectInstance().get())
+            && (resolveSceneNodeTarget(viewed, owner, context).status == eSceneNodeTargetLocked);
+        _imp->editTargetLocked.push_back(locked);
+    }
+    _imp->editTargetSelection.clear();
+    for (const NodePtr& node : getSelectedNodes()) {
+        if (node) {
+            _imp->editTargetSelection.push_back(node);
+        }
+    }
+    _imp->editedPivotDirty = true;
+    setProperty("natronSceneEditTarget", getEditTarget());
+}
+
+void
+SceneViewport::resetEditTarget()
+{
+    if (!_imp->editTargetActive && !_imp->geoTargetActive) {
+        return;
+    }
+    _imp->geoTargetActive = false;
+    _imp->geoTarget = GeoComponentSelection();
+    _imp->editTargetActive = false;
+    _imp->editTargetPaths.clear();
+    _imp->editTargetOwners.clear();
+    _imp->editTargetLocked.clear();
+    _imp->editTargetSelection.clear();
+    _imp->renderer.clearEditTarget();
+    _imp->editedPivotDirty = true;
+    setProperty("natronSceneEditTarget", QStringList());
+}
+
+void
+SceneViewport::refreshSelectedNodeTargets()
+{
+    // A selection changed mid-drag leaves the drag on the nodes it started with.
+    if (_imp->handle != SceneGizmo::kNoHandle) {
+        return;
+    }
+    const int tool = _imp->renderer.getTransformTool();
+    const NodePtr viewed = (isMovingTransformTool(tool) && _imp->viewedNodeProvider) ? _imp->viewedNodeProvider() : NodePtr();
+    std::vector<NodePtr> selected;
+    if (viewed) {
+        for (const NodePtr& node : getSelectedNodes()) {
+            if (node) {
+                selected.push_back(node);
+            }
+        }
+    }
+    // Paints come with every camera move; the walks upstream are only redone when something
+    // they read has changed.
+    NodeTargetResolution& cached = _imp->nodeTargetResolution;
+    const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
+    std::vector<U64> nodeMarks;
+    for (const NodePtr& node : selected) {
+        nodeMarks.push_back(node->getHashMarkCount());
+    }
+    const ScenePayload shownPayload = _imp->renderer.getSyncedPayload();
+    const std::shared_ptr<const ScenePayloadImpl> shown = shownPayload.getImpl();
+    bool upToDate = cached.valid && (cached.tool == tool) && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
+        && (cached.nodeMarks == nodeMarks) && (cached.shown == shown) && (cached.nodes.size() == selected.size());
+    for (std::size_t i = 0; upToDate && (i < selected.size()); ++i) {
+        upToDate = cached.nodes[i].lock() == selected[i];
+    }
+    if (!upToDate) {
+        const SceneEvaluationContext context = _imp->evaluationContextProvider ? _imp->evaluationContextProvider() : SceneEvaluationContext();
+        cached.targets.clear();
+        cached.nodes.clear();
+        cached.editMatches.clear();
+        for (const NodePtr& node : selected) {
+            cached.targets.push_back(resolveSceneNodeTarget(viewed, node, context));
+            cached.nodes.push_back(node);
+            const USDEditTransform* edit = dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get());
+            std::string primPath, opName;
+            cached.editMatches.push_back(edit && edit->getHandleTarget(shownPayload, &primPath, &opName));
+        }
+        cached.tool = tool;
+        cached.frame = _imp->frame;
+        cached.viewed = viewed;
+        cached.viewedMarks = viewedMarks;
+        cached.nodeMarks = nodeMarks;
+        cached.shown = shown;
+        cached.valid = true;
+        // The current prim, whose Edited pivot the handles sit on, may be another node's now.
+        _imp->editedPivotDirty = true;
+    }
+
+    QVariantList published;
+    std::vector<std::string> paths;
+    std::vector<NodeWPtr> owners;
+    bool active = false;
+    NodePtr editTransform;
+    QString problem;
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        const NodePtr& node = selected[i];
+        const SceneNodeTarget& target = cached.targets[i];
+        published.push_back(QVariantList { QString::fromStdString(node->getFullyQualifiedName()),
+                                           QString::fromUtf8(sceneNodeTargetStatusName(target.status)),
+                                           QString::fromStdString(target.primPath),
+                                           target.replacedBy ? QString::fromStdString(target.replacedBy->getFullyQualifiedName()) : QString() });
+        if (dynamic_cast<const USDEditTransform*>(node->getEffectInstance().get())) {
+            // One matching no prim has no handles of its own to show.
+            if ((i + 1 == selected.size()) && (target.status == eSceneNodeTargetDraggable) && cached.editMatches[i]) {
+                editTransform = node;
+            }
+            continue;
+        }
+        switch (target.status) {
+        case eSceneNodeTargetDraggable:
+            active = true;
+            if (std::find(paths.begin(), paths.end(), target.primPath) == paths.end()) {
+                paths.push_back(target.primPath);
+                owners.push_back(node);
+            }
+            break;
+        case eSceneNodeTargetLocked:
+            active = true;
+            if (problem.isEmpty()) {
+                problem = tr("Turn on Edit Transform to move %1").arg(QString::fromStdString(node->getLabel()));
+            }
+            break;
+        case eSceneNodeTargetReplaced:
+            active = true;
+            if (problem.isEmpty() && target.replacedBy) {
+                problem = tr("%1 replaces this node's transform").arg(QString::fromStdString(target.replacedBy->getLabel()));
+            }
+            break;
+        case eSceneNodeTargetNotInScene:
+        case eSceneNodeTargetNoTransform:
+            break;
+        }
+    }
+    setProperty("natronSceneTransformNodes", published);
+    if (active || editTransform) {
+        _imp->renderer.setNodeTransformTargets(paths, owners);
+    } else {
+        _imp->renderer.clearNodeTransformTargets();
+    }
+
+    if (_imp->editTargetActive) {
+        std::vector<std::string> targetPaths;
+        std::vector<NodeWPtr> targetNodes;
+        for (std::size_t i = 0; i < _imp->editTargetPaths.size(); ++i) {
+            const NodePtr owner = _imp->editTargetOwners[i].lock();
+            bool locked = _imp->editTargetLocked[i];
+            for (std::size_t j = 0; j < selected.size(); ++j) {
+                if (selected[j] == owner) {
+                    locked = cached.targets[j].status == eSceneNodeTargetLocked;
+                }
+            }
+            if (locked) {
+                continue;
+            }
+            targetPaths.push_back(_imp->editTargetPaths[i]);
+            // A USDEditTransform's prims, and those no node places, go to the transform target,
+            // which writes the edit node or makes one.
+            const bool ownerWrites = owner && !dynamic_cast<const USDEditTransform*>(owner->getEffectInstance().get());
+            targetNodes.push_back(ownerWrites ? owner : NodePtr());
+        }
+        _imp->renderer.setEditTarget(targetPaths, targetNodes);
+        // The target's own handles keep the detached, pivot-move and Edited pivot state an op's
+        // handles have no part in, even when the selected USDEditTransform places every prim.
+        editTransform.reset();
+    } else {
+        _imp->renderer.clearEditTarget();
+    }
+    // While persistent the renderer keeps the op handles it had, so their node stays too.
+    if (!_imp->renderer.isTransformPersistent()) {
+        _imp->selectedEditTransform = editTransform;
+    }
+    _imp->renderer.setTransformHandlesUnderTools(bool(editTransform));
+    if (problem != _imp->nodeTargetProblem) {
+        _imp->nodeTargetProblem = problem;
+        if (!problem.isEmpty()) {
+            // This runs from paints; the message's own repaint comes after.
+            QMetaObject::invokeMethod(this, [this, problem]() { showTransformMessage(problem); }, Qt::QueuedConnection);
+        }
+    }
+} // SceneViewport::refreshSelectedNodeTargets
 
 // Whether node paints in the view, which is its Node Handle.
 static bool
@@ -23674,7 +24695,11 @@ SceneViewport::keyTransforms()
     bool busy = false;
     bool keyed = false;
 
-    if (_imp->renderer.getSelectionTransformPrims(_imp->frame, &drag, &busy) && _imp->transformTarget) {
+    // The op handles of a selected USDEditTransform replace the selection's, so it is what K keys.
+    const NodePtr edit = isMovingTransformTool(_imp->renderer.getTransformTool()) ? _imp->selectedEditTransform.lock() : NodePtr();
+    if (edit) {
+        keyed = keySceneNodeTransforms(edit, _imp->frame, _imp->undoHistory.data(), tr("Key Transform of %1").arg(QString::fromStdString(edit->getLabel())));
+    } else if (_imp->renderer.getSelectionTransformPrims(_imp->frame, &drag, &busy) && _imp->transformTarget) {
         keyed = _imp->transformTarget->keyTransforms(drag);
     }
     if (!keyed) {
@@ -24718,8 +25743,7 @@ SceneViewport::refreshComponentHandles()
 bool
 SceneViewport::resolveGeoHandle(NodePtr* node,
                                 GeoNodeHandle* handle,
-                                bool* creates,
-                                QString* problem) const
+                                bool* creates) const
 {
     const int tool = _imp->renderer.getTransformTool();
     *creates = false;
@@ -24746,48 +25770,29 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     if (!viewed) {
         return false;
     }
+    // A double-click target beats the graph selection, as it does for prims: a GeoTransform left
+    // selected by an earlier target must not take a drag meant to insert one for this target.
+    if (!_imp->geoTargetActive) {
+        if (isMovingTransformTool(tool)) {
+            const NodePtr selected = findSelectedGeoHandleNode(viewed, getSelectedNodes(), time, (SceneTransform::ToolEnum)tool);
+            if (selected) {
+                *node = selected;
+
+                return handleOf(selected, handle);
+            }
+        }
+
+        // Picked components alone have no handles: a double click targets them.
+        return false;
+    }
     const GeoDetailConstPtr detail = shownDetail();
-    const GeoComponentSelection selection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    const Settings::Viewer3DTransformTargetEnum policy = settings ? settings->getViewer3DTransformTarget() : Settings::eViewer3DTransformTargetOwner;
-
-    switch (policy) {
-    case Settings::eViewer3DTransformTargetOwner:
-        *node = findGeoHandleOwner(viewed, detail.get(), selection);
-        if (!*node) {
-            *problem = tr("Nothing to move: no GeoTransform upstream transforms this selection");
-
-            return false;
-        }
-
+    const GeoComponentSelection& selection = _imp->geoTarget;
+    *node = findGeoHandleOwner(viewed, detail.get(), selection);
+    if (*node) {
         return handleOf(*node, handle);
-    case Settings::eViewer3DTransformTargetOpenEdit:
-        *node = getHandleNode();
-        if (!handleOf(*node, handle)) {
-            *problem = tr("Nothing to move: open the panel of a geometry node with handles");
-
-            return false;
-        }
-
-        return true;
-    case Settings::eViewer3DTransformTargetAlwaysEdit:
-        break;
     }
-    // The GeoTransform whose panel is open (as the drag that made one leaves it), else the viewed
-    // one, is edited when it is enabled and its group is exactly the selection; otherwise a new
-    // one is made on release, its pivot at the centre of what it moves.
-    for (const NodePtr& candidate : { getHandleNode(), viewed }) {
-        if (!candidate || (candidate->getPluginID() != PLUGINID_NATRON_GEOTRANSFORM) || candidate->isNodeDisabled()) {
-            continue;
-        }
-        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kGeoTransformParamGroup));
-        const bool emptyGroup = !group || QString::fromStdString(group->getValue()).trimmed().isEmpty();
-        if ((emptyGroup ? selection.empty() : geoTransformGroupMatches(candidate, detail.get(), selection)) && handleOf(candidate, handle)) {
-            *node = candidate;
-
-            return true;
-        }
-    }
+    // Nothing transforms exactly the target yet, so the release inserts a GeoTransform, its pivot
+    // at the centre of what it moves.
     std::array<double, 3> centre = { 0., 0., 0. };
     if (detail) {
         GeoComponentSelection whole = selection;
@@ -24828,7 +25833,6 @@ SceneViewport::refreshGeoHandles()
         // Picked components of a viewed GeoEdit drag with their own handles, which win.
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
-        _imp->geoHandleProblem.clear();
         syncTransformChoices();
 
         return;
@@ -24839,29 +25843,35 @@ SceneViewport::refreshGeoHandles()
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const NodePtr open = getHandleNode();
     const GeoDetailConstPtr detail = shownDetail();
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    const int policy = settings ? (int)settings->getViewer3DTransformTarget() : (int)Settings::eViewer3DTransformTargetOwner;
     const int tool = _imp->renderer.getTransformTool();
     const int pivot = _imp->renderer.getTransformPivot();
     const int space = _imp->renderer.getTransformSpace();
     const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
     const U64 openMarks = open ? open->getHashMarkCount() : 0;
-    const bool upToDate = cached.valid && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
+    const std::vector<NodePtr> selectedNodes = getSelectedNodes();
+    std::vector<U64> selectedMarks;
+    selectedMarks.reserve(selectedNodes.size());
+    bool sameSelected = (cached.selected.size() == selectedNodes.size());
+    for (std::size_t i = 0; i < selectedNodes.size(); ++i) {
+        selectedMarks.push_back(selectedNodes[i] ? selectedNodes[i]->getHashMarkCount() : 0);
+        sameSelected = sameSelected && (cached.selected[i].lock() == selectedNodes[i]);
+    }
+    const bool upToDate = cached.valid && sameSelected && (cached.selectedMarks == selectedMarks) && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool)
         && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
-        && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection) && (cached.pivot == pivot)
+        && (cached.pickMode == _imp->geoPickMode) && (cached.targeted == _imp->geoTargetActive) && (cached.selection == _imp->geoTarget) && (cached.pivot == pivot)
         && (cached.space == space) && (!cached.found || cached.node.lock());
     if (!upToDate) {
         NodePtr resolvedNode;
         cached.handle = GeoNodeHandle();
         cached.recentre.clear();
         cached.creates = false;
-        cached.problem.clear();
-        cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates, &cached.problem);
-        const bool picked = (_imp->geoPickMode != eGeoComponentObjects) && !_imp->componentSelection.empty();
+        cached.found = resolveGeoHandle(&resolvedNode, &cached.handle, &cached.creates);
+        const GeoComponentSelection& target = _imp->geoTarget;
+        const bool picked = _imp->geoTargetActive && !target.empty();
         std::array<double, 3> centre;
         if (cached.found && !cached.creates && picked && detail && (pivot == SceneTransform::ePivotSelectionCentre)
-            && GeoEdit::centre(*detail, GeoEdit::targets(*detail, _imp->componentSelection), &centre)) {
+            && GeoEdit::centre(*detail, GeoEdit::targets(*detail, target), &centre)) {
             GeoNodeHandle recentred;
             if (geoHandleRecentre(cached.handle, centre, &recentred, &cached.recentre)) {
                 cached.handle = recentred;
@@ -24871,7 +25881,7 @@ SceneViewport::refreshGeoHandles()
         // orients it by default; without picked components it is the transform's own.
         GeoEditFrame componentFrame;
         const bool componentLocal = cached.found && picked && detail && (space == SceneTransform::eSpaceLocal)
-            && GeoEdit::localFrame(*detail, _imp->componentSelection, eGeoEditFrameMethodComponent, &componentFrame);
+            && GeoEdit::localFrame(*detail, target, eGeoEditFrameMethodComponent, &componentFrame);
         if (cached.found && !cached.creates) {
             // Geometry has no parent space: Parent is greyed out for it and taken as World.
             cached.handle = componentLocal ? geoHandleInFrame(cached.handle, componentFrame.axes)
@@ -24884,15 +25894,17 @@ SceneViewport::refreshGeoHandles()
         cached.node = resolvedNode;
         cached.geometryContext = _imp->geometryContext;
         cached.tool = tool;
-        cached.policy = policy;
         cached.frame = _imp->frame;
         cached.viewed = viewed;
         cached.viewedMarks = viewedMarks;
         cached.open = open;
         cached.openMarks = openMarks;
+        cached.selected.assign(selectedNodes.begin(), selectedNodes.end());
+        cached.selectedMarks = selectedMarks;
         cached.detail = detail;
         cached.pickMode = _imp->geoPickMode;
-        cached.selection = _imp->componentSelection;
+        cached.targeted = _imp->geoTargetActive;
+        cached.selection = _imp->geoTarget;
         cached.pivot = pivot;
         cached.space = space;
         cached.valid = true;
@@ -24900,22 +25912,13 @@ SceneViewport::refreshGeoHandles()
     const NodePtr node = cached.node.lock();
     const GeoNodeHandle& handle = cached.handle;
     const bool creates = cached.creates;
-    const QString problem = cached.problem;
     if (!cached.found) {
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
         syncTransformChoices();
-        if (problem != _imp->geoHandleProblem) {
-            _imp->geoHandleProblem = problem;
-            if (!problem.isEmpty()) {
-                // This runs from paints; the message's own repaint comes after.
-                QMetaObject::invokeMethod(this, [this, problem]() { showTransformMessage(problem); }, Qt::QueuedConnection);
-            }
-        }
 
         return;
     }
-    _imp->geoHandleProblem.clear();
     std::array<bool, 13> readOnly {};
     const bool pivotMode = _imp->renderer.isTransformPivotMode();
     for (int part = 0; part < GeoNodeHandle::kNumParts; ++part) {
@@ -24932,10 +25935,17 @@ SceneViewport::refreshGeoHandles()
 void
 SceneViewport::refreshTransformHandles()
 {
+    // A drag keeps its target whatever it selects in the node graph.
+    const bool dragging = (_imp->handle != SceneGizmo::kNoHandle) || _imp->renderer.isGeoTransformDrag();
+    if ((_imp->editTargetActive || _imp->geoTargetActive) && !dragging && !_imp->renderer.isTransformPersistent()
+        && !sameNodeSet(getSelectedNodes(), _imp->editTargetSelection)) {
+        resetEditTarget();
+    }
     refreshComponentHandles();
     refreshGeoHandles();
+    refreshSelectedNodeTargets();
     NodePtr node;
-    USDEditTransform* effect = _imp->getTransformNode(&node);
+    _imp->getTransformNode(&node);
     if (node.get() != _imp->shownHandleNode) {
         _imp->shownHandleNode = node.get();
         // A paint node's panel opening is a wish to paint, which only its Node Handle does. The
@@ -24962,7 +25972,12 @@ SceneViewport::refreshTransformHandles()
     }
     std::string primPath, opName;
 
-    if (!effect || !effect->getHandleTarget(&primPath, &opName)) {
+    // The stage the handles are placed on and drawn over: a rename back can show a scene authored
+    // under the name before the latest evaluation's.
+    const ScenePayload shown = _imp->renderer.getSyncedPayload();
+    NodePtr opNode;
+    USDEditTransform* effect = _imp->getOpHandleNode(&opNode);
+    if (!effect || !effect->getHandleTarget(shown, &primPath, &opName)) {
         _imp->renderer.clearTransformHandles();
 
         return;
@@ -24991,7 +26006,7 @@ SceneViewport::refreshTransformHandles()
     handles.uniformScale = uniformScale->getValueAtTime(_imp->frame, 0);
     handles.rotateOrder = rotateOrder->getValue();
     std::vector<std::string> paths, opNames;
-    effect->getMatchedPrims(&paths, &opNames);
+    effect->getMatchedPrims(shown, &paths, &opNames);
     for (std::size_t i = 0; i < paths.size(); ++i) {
         SceneViewportRenderer::TransformHandles::Target target;
         target.primPath = paths[i];
@@ -26205,6 +27220,17 @@ SceneViewport::paintOverlay(QPainter& painter)
                 dirtied.push_back(QVariant::fromValue<qulonglong>(count));
             }
             setProperty("natronGeoIndexDirtied", dirtied);
+        }
+        {
+            QVariantList preview;
+            std::array<double, 16> delta {};
+            if (_imp->renderer.getGeoDragPreview(&delta)) {
+                for (const double cell : delta) {
+                    preview.push_back(cell);
+                }
+            }
+            setProperty("natronGeoDragPreview", preview);
+            setProperty("natronGeoDragPreviewReason", _imp->geoDragPreviewDecided ? QString::fromUtf8(geoDragPreviewReasonName(_imp->geoDragPreviewReason)) : QString());
         }
         setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
         setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
@@ -27481,6 +28507,8 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     deferred.view = _imp->pressView;
     deferred.drawn = _imp->pressDrawn;
     const bool owed = _imp->pressOwedPick || _imp->pressOwedHandle;
+    const bool targets = _imp->pressTargets && !dragged;
+    deferred.target = targets;
     clearGesture();
 
     const bool marqueeSelects = dragged && (role == Implementation::eDragRoleMarquee);
@@ -27515,10 +28543,14 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
         deferred.handleOnly = true;
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
+    } else if (targets) {
+        targetPrimClicked(pressPrim);
     } else if (!dragged && clickSelects) {
+        rememberSelectionBeforeClick();
         select(pressPrim.isEmpty() ? QStringList() : QStringList(pressPrim), mode);
     } else if (dragged && clickSelects && (role == Implementation::eDragRoleNone) && !pressPrim.isEmpty()) {
         // A drag that no binding gives a role is a click on the prim it started from.
+        rememberSelectionBeforeClick();
         select(QStringList(pressPrim), mode);
     } else if (!dragged && menu) {
         showContextMenu(e->globalPosition().toPoint());
@@ -27543,9 +28575,110 @@ SceneViewport::clearGesture()
     _imp->menuOnRelease = false;
     _imp->pressOwedHandle = false;
     _imp->pressOwedPick = false;
+    _imp->pressTargets = false;
     if (marquee) {
         updateOverlay();
     }
+}
+
+void
+SceneViewport::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    // The second press of a double click is offered as any press is first, so the handles,
+    // overlays and paint, pin and UV tools keep it; what is left of a click selection targets.
+    mousePressEvent(e);
+    const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+    if ((e->button() == Qt::LeftButton) && (_imp->button == Qt::LeftButton) && _imp->clickSelects && (_imp->selectionMode == eSelectionModeReplace)
+        && viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DSelect, modifiers, e->button())) {
+        _imp->pressTargets = true;
+    }
+}
+
+void
+SceneViewport::rememberSelectionBeforeClick()
+{
+    _imp->selectionBeforeClick = getSelection();
+    _imp->componentsBeforeClick = _imp->componentSelection;
+}
+
+void
+SceneViewport::targetPrimClicked(const QString& hit)
+{
+    if (hit.isEmpty()) {
+        resetEditTarget();
+        select(QStringList(), eSelectionModeReplace);
+        update();
+
+        return;
+    }
+    if (_imp->geometryContext) {
+        // Objects are picked whole, so the whole geometry is the target.
+        targetGeometry(GeoComponentSelection());
+
+        return;
+    }
+    QStringList paths;
+    if (_imp->selectionBeforeClick.contains(hit)) {
+        paths = _imp->selectionBeforeClick;
+        paths.removeAll(hit);
+    }
+    paths.push_back(hit);
+    select(paths, eSelectionModeReplace);
+
+    std::vector<std::string> targeted;
+    for (const QString& path : paths) {
+        targeted.push_back(path.toStdString());
+    }
+    const std::vector<NodePtr> owners = findEditTargetOwners(targeted);
+    std::vector<NodePtr> distinct;
+    for (const NodePtr& owner : owners) {
+        if (owner && (std::find(distinct.begin(), distinct.end(), owner) == distinct.end())) {
+            distinct.push_back(owner);
+        }
+    }
+    if (_imp->editTargetHandler) {
+        _imp->editTargetHandler(distinct, owners.back());
+    }
+    applyEditTarget(targeted, owners);
+    update();
+}
+
+void
+SceneViewport::targetComponentsClicked(const GeoComponentSelection& hit)
+{
+    if (hit.empty()) {
+        resetEditTarget();
+        selectComponents(hit, eSelectionModeReplace);
+        update();
+
+        return;
+    }
+    GeoComponentSelection before = _imp->componentsBeforeClick;
+    GeoComponentSelection picked = hit;
+    before.normalize();
+    picked.normalize();
+    const bool inBefore = (before.type == picked.type) && !before.empty()
+        && std::includes(before.elements.begin(), before.elements.end(), picked.elements.begin(), picked.elements.end())
+        && std::includes(before.edges.begin(), before.edges.end(), picked.edges.begin(), picked.edges.end());
+    const GeoComponentSelection target = inBefore ? before : picked;
+    selectComponents(target, eSelectionModeReplace);
+    _imp->componentLead = picked;
+    targetGeometry(target);
+}
+
+void
+SceneViewport::targetGeometry(const GeoComponentSelection& selection)
+{
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    const GeoDetailConstPtr detail = shownDetail();
+    const NodePtr owner = viewed ? findGeoHandleOwner(viewed, detail.get(), selection) : NodePtr();
+    if (_imp->editTargetHandler) {
+        _imp->editTargetHandler(owner ? std::vector<NodePtr> { owner } : std::vector<NodePtr>(), owner);
+    }
+    applyEditTarget(std::vector<std::string>(), std::vector<NodePtr>());
+    _imp->geoTargetActive = true;
+    _imp->geoTarget = selection;
+    update();
 }
 
 bool
@@ -27820,7 +28953,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
 
             return false;
         }
-        if (!selection && !_imp->getTransformNode(&node)) {
+        if (!selection && !_imp->getOpHandleNode(&node)) {
             return false;
         }
     }
@@ -27887,6 +29020,26 @@ SceneViewport::dragHandle(const QPoint& pos)
     // each time, and the prims would only move as fast as that round trip.
     _imp->handleChange = change;
     _imp->handleChanged = true;
+    if (_imp->renderer.isGeoTransformDrag() && _imp->geoDragPreviews) {
+        // The served geometry is moved as it is drawn, and the node written once, at the release.
+        _imp->renderer.previewTransformDrag(change, &busy);
+        bool previewBusy = false;
+        if (!previewGeoDragMove(change, &previewBusy)) {
+            // Kept until the first write's scene is shown, so the geometry never jumps back.
+            _imp->geoDragPreviews = false;
+            _imp->geoDragPreviewReason = eGeoDragPreviewNodeRefuses;
+            _imp->renderer.clearTransformPreviewAfter(_imp->requestedSerial);
+        } else {
+            _imp->geoDragPreviewShown = true;
+            if (busy || previewBusy) {
+                _imp->handleMoveOwed = true;
+                _imp->handleMovePos = pos;
+            }
+            update();
+
+            return;
+        }
+    }
     if (_imp->renderer.isComponentTransformDrag() || (_imp->renderer.isGeoTransformDrag() && !_imp->geoDragCreates)) {
         // Written as it goes, the latest move at each write: the geometry shown is the node's
         // output, with no stage-side preview.
@@ -27932,6 +29085,7 @@ SceneViewport::endHandleDrag()
     bool editedPivot = false;
     const bool components = _imp->renderer.isComponentTransformDrag();
     const bool geo = _imp->renderer.isGeoTransformDrag();
+    const bool geoPreviewed = geo && (_imp->geoDragPreviews || _imp->geoDragPreviewShown);
 
     if (components) {
         _imp->componentWriteTimer->stop();
@@ -27955,7 +29109,8 @@ SceneViewport::endHandleDrag()
             }
         } else if (_imp->renderer.isSelectionTransformDrag()) {
             SceneTransformDrag drag;
-            if (_imp->renderer.getTransformDrag(change, _imp->frame, &drag)) {
+            // A drag that ends where it started is left as a cancelled one is: not recorded either.
+            if (_imp->renderer.getTransformDrag(change, _imp->frame, &drag) && !isIdentityDrag(drag)) {
                 _imp->transformRecorder.commit(drag);
                 QVariantList delta;
                 for (int i = 0; i < 16; ++i) {
@@ -27992,7 +29147,9 @@ SceneViewport::endHandleDrag()
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail.reset();
     _imp->geoDragSelection = GeoComponentSelection();
-    if (written && !components && !geo && (_imp->syncedSerial <= serial)) {
+    _imp->geoDragPreviews = false;
+    _imp->geoDragPreviewShown = false;
+    if (written && !components && (!geo || geoPreviewed) && (_imp->syncedSerial <= serial)) {
         // The preview stays until the scene with the written drag is shown.
         _imp->renderer.clearTransformPreviewAfter(serial);
         _imp->previewAwaitsSync = true;
@@ -28164,7 +29321,25 @@ SceneViewport::beginGeoDrag()
     _imp->geoDragWritten = false;
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail = shownDetail();
-    _imp->geoDragSelection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
+    _imp->geoDragSelection = _imp->geoTarget;
+    {
+        const NodePtr dragged = _imp->geoHandleNode.lock();
+        const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+        const NativeEffectBase* native = dragged ? dynamic_cast<const NativeEffectBase*>(dragged->getEffectInstance().get()) : nullptr;
+        std::array<double, 16> identity {};
+        GeoDragPreviewInputs inputs;
+        inputs.stormFromIndex = _imp->renderer.servesGeometryFromIndex();
+        inputs.viewedNode = viewed.get();
+        inputs.handleNode = dragged.get();
+        inputs.createsOnRelease = _imp->geoDragCreates;
+        inputs.componentHandles = _imp->renderer.hasComponentHandles();
+        inputs.synced = (_imp->syncedSerial >= _imp->requestedSerial);
+        inputs.nodeAnswers = !_imp->geoDragCreates && native && native->getGeoDragPreview(_imp->frame, {}, &identity);
+        _imp->geoDragPreviewReason = geoDragPreviewEligibility(inputs);
+        _imp->geoDragPreviews = (_imp->geoDragPreviewReason == eGeoDragPreviewYes);
+        _imp->geoDragPreviewShown = false;
+        _imp->geoDragPreviewDecided = true;
+    }
     if (_imp->geoDragCreates) {
         return;
     }
@@ -28193,6 +29368,46 @@ SceneViewport::beginGeoDrag()
 }
 
 bool
+SceneViewport::computeGeoDragValues(const SceneTransform::Change& change,
+                                    std::vector<GeoHandleKnobValue>* values) const
+{
+    values->clear();
+    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second);
+    if (!moved || !computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, _imp->renderer.isTransformPivotMode(), change.value, change.second, values)) {
+        values->clear();
+
+        return false;
+    }
+    // The handle was drawn on the picked components: the pivot goes there with the drag.
+    for (const GeoHandleKnobValue& r : _imp->geoDragRecentre) {
+        const bool dragged = std::any_of(values->begin(), values->end(), [&r](const GeoHandleKnobValue& v) { return (v.knob == r.knob) && (v.dimension == r.dimension); });
+        if (!dragged) {
+            values->push_back(r);
+        }
+    }
+
+    return !values->empty();
+}
+
+bool
+SceneViewport::previewGeoDragMove(const SceneTransform::Change& change,
+                                  bool* busy)
+{
+    const NodePtr node = _imp->handleNode.lock();
+    const NativeEffectBase* native = node ? dynamic_cast<const NativeEffectBase*>(node->getEffectInstance().get()) : nullptr;
+    std::vector<GeoHandleKnobValue> values;
+    std::array<double, 16> delta {};
+
+    computeGeoDragValues(change, &values);
+    if (!native || !native->getGeoDragPreview(_imp->frame, values, &delta)) {
+        return false;
+    }
+    _imp->renderer.previewGeoDrag(delta, busy);
+
+    return true;
+}
+
+bool
 SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
                             bool commit)
 {
@@ -28200,7 +29415,6 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     if (!node) {
         return false;
     }
-    const bool pivotMode = _imp->renderer.isTransformPivotMode();
     const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second);
     UndoHistory* history = _imp->undoHistory.data();
 
@@ -28235,17 +29449,7 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     }
 
     std::vector<GeoHandleKnobValue> values;
-    if (moved && computeGeoHandleValues(_imp->geoDragHandle, _imp->handle, pivotMode, change.value, change.second, &values)) {
-        // The handle was drawn on the picked components: the pivot goes there with the drag.
-        for (const GeoHandleKnobValue& r : _imp->geoDragRecentre) {
-            const bool dragged = std::any_of(values.begin(), values.end(), [&r](const GeoHandleKnobValue& v) { return (v.knob == r.knob) && (v.dimension == r.dimension); });
-            if (!dragged) {
-                values.push_back(r);
-            }
-        }
-    } else {
-        values.clear();
-    }
+    computeGeoDragValues(change, &values);
     if (values.empty()) {
         // Escape, or a drag back to where it started, takes back what the drag wrote.
         if (_imp->geoDragWritten) {
@@ -28341,7 +29545,9 @@ void
 SceneViewport::pickHover()
 {
     const long long now = _imp->hoverClock.elapsed();
-    if (!_imp->hoverThrottle.isOwed()) {
+    _imp->hoverTurnOwed = false;
+    // The pick in flight schedules the next once it comes back.
+    if (!_imp->hoverThrottle.isOwed() || _imp->hoverThrottle.isInFlight()) {
         return;
     }
     if (!_imp->hoverThrottle.due(now)) {
@@ -28355,13 +29561,15 @@ SceneViewport::pickHover()
 
         return;
     }
-    // Clicks waiting go first, and a wheel move is still being written.
-    if (!_imp->deferredSelections.empty() || _imp->cameraLock.active || !isVisible()) {
+    // Clicks waiting go first, and a wheel move is still being written. A test's runner picks
+    // for a view that is never shown.
+    if (!_imp->deferredSelections.empty() || _imp->cameraLock.active || (!isVisible() && !_imp->hoverPickRunner)) {
         scheduleHover(_imp->hoverThrottle.retryDelay(now));
 
         return;
     }
     const QPoint pos(_imp->hoverThrottle.x(), _imp->hoverThrottle.y());
+    const unsigned long long callsBefore = _imp->renderThreadCalls;
     bool busy = false;
     SceneHoverShape shape;
     std::string prim;
@@ -28372,13 +29580,18 @@ SceneViewport::pickHover()
     const bool onHandle = _imp->renderer.hitTestTransformHandles(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &busy) != SceneGizmo::kNoHandle;
     if (!busy && !onHandle) {
         if (componentsPickable()) {
-            const GeoComponentSelection picked = pickComponentsAt(pos, &busy);
+            if (postComponentHoverPick(pos, &busy)) {
+                return;
+            }
+            const GeoComponentSelection picked = busy ? GeoComponentSelection() : pickComponentsAt(pos, &busy);
             const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
             if (!busy && !picked.empty() && convert && convert->detail()) {
                 shape = sceneHoverShape(*convert->detail(), picked);
                 text = QString::fromStdString(componentSelectionPattern(*convert->detail(), picked));
             }
-        } else {
+        } else if (postHoverPick(pos, &busy)) {
+            return;
+        } else if (!busy) {
             const QString path = pickPrimAt(pos, &busy);
             if (!busy) {
                 prim = path.toStdString();
@@ -28386,19 +29599,228 @@ SceneViewport::pickHover()
             }
         }
     }
+    if (_imp->renderThreadCalls != callsBefore) {
+        ++_imp->hoverPickWaits;
+        setProperty("natronSceneHoverPickWaits", QVariant::fromValue<qulonglong>(_imp->hoverPickWaits));
+    }
     if (busy) {
         scheduleHover(_imp->hoverThrottle.retryDelay(now));
 
         return;
     }
     _imp->hoverThrottle.picked(now, int(_imp->hoverClock.elapsed() - now));
+    showHover(shape, prim, text);
+} // SceneViewport::pickHover
+
+void
+SceneViewport::showHover(const SceneHoverShape& shape,
+                         const std::string& prim,
+                         const QString& text)
+{
     _imp->renderer.setHoverHighlight(shape, prim);
     if (text != _imp->hoverText) {
         _imp->hoverText = text;
         setProperty("natronSceneHover", text);
     }
     update();
-} // SceneViewport::pickHover
+}
+
+bool
+SceneViewport::postHoverPick(const QPoint& pos,
+                             bool* busy)
+{
+    std::function<std::string(bool*)> pick;
+    Implementation* imp = _imp.get();
+    if (_imp->hoverPickRunner) {
+        const std::function<QString(const QPoint&)> override = _imp->pickPrimOverride;
+        pick = [override, pos](bool*) {
+            return override ? override(pos).toStdString() : std::string();
+        };
+    } else if (_imp->usesRenderThread && _imp->glInitialized && _imp->renderer.hasScene() && context()) {
+        if (hoverPickMustWait()) {
+            *busy = true;
+
+            return false;
+        }
+        const qreal dpr = devicePixelRatio();
+        const std::shared_ptr<ScenePickRequest> request = std::make_shared<ScenePickRequest>();
+        if (!_imp->renderer.preparePick(int(pos.x() * dpr), int(pos.y() * dpr), int(width() * dpr), int(height() * dpr), request.get())) {
+            *busy = true;
+
+            return false;
+        }
+        pick = [imp, request](bool* jobBusy) {
+            return imp->renderer.pickPrepared(*request, jobBusy);
+        };
+    } else {
+        // The engine is the widget's, picked on this thread with no render thread to wait for.
+        return false;
+    }
+    sendHoverPick([this, pick](bool* jobBusy) -> std::function<void()> {
+        const QString path = QString::fromStdString(pick(jobBusy));
+
+        return [this, path]() {
+            const bool shown = !isUnderPreviewRoot(path.toStdString()) && !GeoDisplay::isTemplatePath(path.toStdString());
+            showHover(SceneHoverShape(), shown ? path.toStdString() : std::string(), shown ? path : QString());
+        };
+    });
+
+    return true;
+} // SceneViewport::postHoverPick
+
+bool
+SceneViewport::postComponentHoverPick(const QPoint& pos,
+                                      bool* busy)
+{
+    const GeoComponentEnum type = _imp->geoPickMode;
+    // Points are projected on this thread with no engine pass.
+    if (type == eGeoComponentPoints) {
+        return false;
+    }
+    const std::shared_ptr<ComponentHoverPick> picked = std::make_shared<ComponentHoverPick>();
+    picked->place = componentPickPlace(type, pos, devicePixelRatio(), width(), height());
+    picked->pos = pos;
+    Implementation* imp = _imp.get();
+    if (_imp->hoverPickRunner) {
+        picked->overrides = true;
+        picked->override = _imp->pickComponentsOverride;
+    } else if (_imp->usesRenderThread && _imp->glInitialized && _imp->renderer.hasScene() && context()) {
+        if (hoverPickMustWait()) {
+            *busy = true;
+
+            return false;
+        }
+        for (int pass = 0; pass < eComponentPassCount; ++pass) {
+            if (!componentPassUsed(picked->place, pass)) {
+                continue;
+            }
+            const ComponentPassArea area = componentPassArea(picked->place, pass);
+            if (!_imp->renderer.preparePickComponents(area.type, area.x0, area.y0, area.x1, area.y1, picked->place.width, picked->place.height,
+                                                      area.nearest, &picked->requests[pass])) {
+                *busy = true;
+
+                return false;
+            }
+        }
+    } else {
+        return false;
+    }
+    sendHoverPick([this, imp, picked](bool* jobBusy) -> std::function<void()> {
+        // Every pass the pick may fall back to runs now: which it needs is known only once the
+        // hits are mapped, on the main thread.
+        if (picked->overrides) {
+            if (picked->override) {
+                picked->overridden = picked->override(picked->pos);
+            }
+        } else {
+            for (int pass = 0; pass < eComponentPassCount; ++pass) {
+                if (componentPassUsed(picked->place, pass) && !*jobBusy) {
+                    picked->hits[pass] = imp->renderer.pickComponentsPrepared(picked->requests[pass], jobBusy);
+                }
+            }
+        }
+
+        return [this, picked]() {
+            // A change of mode in flight dropped this pick's ticket; this only guards the mapping.
+            if (!componentsPickable() || (_imp->geoPickMode != picked->place.type)) {
+                return;
+            }
+            GeoComponentSelection selection = picked->overridden;
+            if (!picked->overrides) {
+                const auto hits = [&picked](int pass, bool*) {
+                    return picked->hits[pass];
+                };
+                selection = componentsFromPasses(*_imp->geoDisplay, _imp->renderer, picked->place, hits, nullptr);
+            }
+            SceneHoverShape shape;
+            QString text;
+            const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+            if (!selection.empty() && convert && convert->detail()) {
+                shape = sceneHoverShape(*convert->detail(), selection);
+                text = QString::fromStdString(componentSelectionPattern(*convert->detail(), selection));
+            }
+            showHover(shape, std::string(), text);
+        };
+    });
+
+    return true;
+} // SceneViewport::postComponentHoverPick
+
+void
+SceneViewport::sendHoverPick(const std::function<std::function<void()>(bool*)>& pick)
+{
+    Implementation* imp = _imp.get();
+    const unsigned long long ticket = _imp->hoverThrottle.sent(_imp->hoverClock.elapsed());
+    _imp->hoverPickRunning = true;
+    _imp->hoverPickJobPending.store(true);
+    ++_imp->hoverPicksPosted;
+    _imp->hoverPickView = _imp->currentView(this);
+    std::function<void()> job = [this, imp, pick, ticket]() {
+        std::function<void()> show;
+        bool jobBusy = false;
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        runLogged("picking under the pointer", [&pick, &show, &jobBusy]() { show = pick(&jobBusy); });
+        const int costMs = int(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        imp->hoverPickJobPending.store(false);
+        // Dropped by Qt if the widget is gone by then.
+        imp->postToView([this, show, jobBusy, ticket, costMs]() { onHoverPicked(show, jobBusy, ticket, costMs); });
+    };
+    if (_imp->hoverPickRunner) {
+        const std::function<void(std::function<void()>)> runner = _imp->hoverPickRunner;
+        runner(std::move(job));
+    } else {
+        // It holds the paints while it runs, as any job does: a compose would make the view's
+        // context current, which the driver serialises against the pick's work, and the main
+        // thread would wait out the pick. The window keeps showing its last frame meanwhile.
+        _imp->postToRenderThread(std::move(job));
+    }
+    publishState();
+} // SceneViewport::sendHoverPick
+
+void
+SceneViewport::onHoverPicked(const std::function<void()>& show,
+                             bool busy,
+                             unsigned long long ticket,
+                             int costMs)
+{
+    _imp->hoverPickRunning = false;
+    _imp->hoverPickLongestMs = std::max(_imp->hoverPickLongestMs, costMs);
+    const long long now = _imp->hoverClock.elapsed();
+    const bool pressed = (_imp->button != Qt::NoButton) || (_imp->handle != SceneGizmo::kNoHandle) || _imp->handleEndOwed;
+    if (busy) {
+        scheduleHover(_imp->hoverThrottle.arrivedBusy(now, costMs));
+    } else if (!_imp->hoverThrottle.arrived(ticket, now, costMs)) {
+        scheduleHover(_imp->hoverThrottle.untilDue(now));
+    } else if (!(_imp->currentView(this) == _imp->hoverPickView)) {
+        // The pointer stayed, so the throttle took the position as picked; under the view now it
+        // may be over something else, and what is shown is of the old view.
+        scheduleHover(_imp->hoverThrottle.invalidate(now));
+    } else if (!pressed) {
+        ++_imp->hoverPicksApplied;
+        // A pick that threw shows nothing under the pointer.
+        if (show) {
+            show();
+        } else {
+            showHover(SceneHoverShape(), std::string(), QString());
+        }
+    }
+    // Clicks deferred behind the pick go next, picking what is under them now: a frame started
+    // first would hold them until it ended.
+    serviceDeferredInput();
+    onFrameHoldCleared();
+} // SceneViewport::onHoverPicked
+
+void
+SceneViewport::setHoverPickRunnerForTests(const std::function<void(std::function<void()>)>& runner)
+{
+    _imp->hoverPickRunner = runner;
+}
+
+void
+SceneViewport::setFrameStartProbeForTests(const std::function<void()>& probe)
+{
+    _imp->frameStartProbe = probe;
+}
 
 void
 SceneViewport::leaveEvent(QEvent* e)

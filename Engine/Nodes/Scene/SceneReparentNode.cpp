@@ -307,6 +307,33 @@ SceneReparentNode::mapToInputPath(const std::string& outputPath) const
     return path.HasPrefix(moved) ? path.ReplacePrefix(moved, wrapped).GetString() : path.GetString();
 }
 
+std::string
+SceneReparentNode::mapFromInputPath(const std::string& inputPath) const
+{
+    const std::string defined = getDefinedPrimPath();
+
+    if (defined.empty() || !PXR_NS::SdfPath::IsValidPathString(inputPath)) {
+        return std::string();
+    }
+    const PXR_NS::SdfPath path(inputPath);
+    if (!path.IsAbsolutePath() || !path.IsPrimPath()) {
+        return std::string();
+    }
+    const PXR_NS::SdfPath definedPath(defined);
+    if (!isWrapping()) {
+        return path.ReplacePrefix(PXR_NS::SdfPath::AbsoluteRootPath(), definedPath).GetString();
+    }
+    KnobStringPtr primPath = _primPath.lock();
+    const PXR_NS::SdfPath wrapped(primPath->getValue());
+    if (path.HasPrefix(wrapped)) {
+        return path.ReplacePrefix(wrapped, definedPath.AppendChild(wrapped.GetNameToken())).GetString();
+    }
+
+    // Wrapping onto a path an input already has is a node error, so no output path reaches an
+    // input prim at or under the defined path.
+    return path.HasPrefix(definedPath) ? std::string() : path.GetString();
+}
+
 bool
 SceneReparentNode::authorPrimOverrides(const SceneLayerEdit& /*edit*/,
                                        const std::string& /*primPath*/,

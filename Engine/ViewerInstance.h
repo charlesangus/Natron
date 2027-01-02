@@ -1129,6 +1129,13 @@ public:
     NodePtr getAppliedGeometryPaintPreview() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Re-evaluates whether the requested geometry paint preview applies, but only when a
+     * preview is requested and the graph has been rewired since it was last evaluated. Returns
+     * whether it re-evaluated. Main thread only.
+     **/
+    bool refreshGeometryPaintPreviewIfGraphMoved();
+
+    /**
      * @brief The node a Viewer input fed by node shows through a hidden ShaderView in its place:
      * node, or what it passes on through Dots, when it is a node of a Cycles, MoonRay, MaterialX or
      * USD Preview builder's graph; null for any other node, a kernel graph's included. Any thread.
@@ -1427,6 +1434,7 @@ private:
      *******************************************/
 
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void onCurrentFrameRenderRequested() OVERRIDE FINAL;
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;

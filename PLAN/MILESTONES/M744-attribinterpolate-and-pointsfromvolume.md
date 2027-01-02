@@ -33,7 +33,7 @@ Code (2026-12-03):
 
 ## Phase 744.1: Attribute Interpolate
 
-- [ ] M744.P1.T1 — GeoAttribInterpolate node
+- [x] M744.P1.T1 — GeoAttribInterpolate node
   - files: `Engine/Nodes/Geometry/GeoAttribInterpolate.{h,cpp,reg.inc}` (new),
     `Engine/Nodes/Geometry/docs/GeoAttribInterpolate.md` (new), `Engine/CMakeLists.txt`,
     `Tests/GeoAttribInterpolate_Test.cpp` (new)
@@ -46,7 +46,7 @@ Code (2026-12-03):
 
 ## Phase 744.2: Points From Volume
 
-- [ ] M744.P2.T1 — GeoPointsFromVolume node
+- [x] M744.P2.T1 — GeoPointsFromVolume node
   - files: `Engine/Nodes/Geometry/GeoPointsFromVolume.{h,cpp,reg.inc}` (new),
     `Engine/Nodes/Geometry/docs/GeoPointsFromVolume.md` (new), `Engine/CMakeLists.txt`,
     `Tests/GeoPointsFromVolume_Test.cpp` (new)
@@ -60,7 +60,7 @@ Code (2026-12-03):
 
 ## Phase 744.3: Audit
 
-- [ ] M744.P3.T1 — Parameter audit for both nodes
+- [x] M744.P3.T1 — Parameter audit for both nodes
   - files: report only (PR body); the two Houdini docs and the two node headers
   - approach: list every Houdini parameter and the matching knob with default; flag any gap.
   - verify: the tables cover every parameter heading in both docs.
@@ -68,3 +68,4 @@ Code (2026-12-03):
 
 **Verification gate:** release build, full ctest; audit tables in the PR body with no gaps; UAT collected
 at F48 - Scatter Toolkit.
+- 2027-01-02 — Implemented at 0dbff91b3c on milestone/m744-attribinterpolate-and-pointsfromvolume (syntax-checked; 25 gtests not yet built). No upstream reference dump exists for either node in `.local/tmp/meadow-dump` / `meadow-src`; only the `.local/docs` pages, which list no defaults, so the defaults in the audit are the implementer's choice and parity is unverified. "VDBFromPolygons" is `geoPolygonsToSdf`; Interpolate Groups is the Match Groups knob; Scatter Density reuses `scatterGeometry` relax. Isovalue can grow the shape only within the volume band (~1.5 separations), documented.

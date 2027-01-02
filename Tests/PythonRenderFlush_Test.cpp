@@ -401,6 +401,8 @@ TEST_F(PythonRenderFlushTest, AnInputChangedWhileARenderHoldsTheWriteIsRendered)
     }
 }
 
+// A Write's render refuses edits to the nodes it reads rather than queueing them, so the edit is
+// queued by a render holding the node before the Write starts.
 TEST_F(PythonRenderFlushTest, AWriteRenderingTheNodeInTheBackgroundFinishesAllItsFrames)
 {
     OutputEffectInstance* backgroundEffect = NULL;
@@ -411,13 +413,16 @@ TEST_F(PythonRenderFlushTest, AWriteRenderingTheNodeInTheBackgroundFinishesAllIt
     std::string error;
     bool rendered = false;
     {
+        RenderHolder holder(_constant, kHoldMs);
+        ASSERT_TRUE(holder.waitHolding());
+        color->setValue(2., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+        ASSERT_TRUE(_constant->hasQueuedActions());
         BlockingBackgroundRender backgroundRender(backgroundEffect);
         std::thread backgroundThread([&backgroundRender]() {
             backgroundRender.blockingRender(false, 1, kBackgroundFrames, 1);
             appPTR->getAppTLS()->cleanupTLSForThread();
         });
         const bool started = waitUntil([backgroundEffect]() { return backgroundEffect->isDoingSequentialRender(); });
-        color->setValue(2., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
         rendered = renderWriter(&error);
         backgroundThread.join();
         EXPECT_TRUE(started);
@@ -475,6 +480,7 @@ TEST_F(PythonRenderFlushTest, ARenderHoldingTheNodePastTheAbortTimeoutFailsTheRe
 
 // The holder stands in for a frame that never ends while a Write renders downstream, whose own
 // frames then wait on the node: a wait that restarted while that Write renders would never end.
+// The edit is queued before the Write starts, since the Write's render refuses it afterwards.
 TEST_F(PythonRenderFlushTest, AStuckRenderHoldingTheNodeWhileAWriteRendersDownstreamFailsTheRender)
 {
     OutputEffectInstance* backgroundEffect = NULL;
@@ -492,18 +498,17 @@ TEST_F(PythonRenderFlushTest, AStuckRenderHoldingTheNodeWhileAWriteRendersDownst
     {
         RenderHolder holder(_constant, 0);
         ASSERT_TRUE(holder.waitHolding());
+        color->setValue(4., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+        ASSERT_TRUE(_constant->hasQueuedActions());
         BlockingBackgroundRender backgroundRender(backgroundEffect);
         std::thread backgroundThread([&backgroundRender]() {
             backgroundRender.blockingRender(false, 1, kBackgroundFrames, 1);
             appPTR->getAppTLS()->cleanupTLSForThread();
         });
         started = waitUntil([backgroundEffect]() { return backgroundEffect->isDoingSequentialRender(); });
-        color->setValue(4., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
-        const bool queued = _constant->hasQueuedActions();
         rendered = renderWriter(&error);
         holder.release();
         backgroundThread.join();
-        EXPECT_TRUE(queued);
     }
     EXPECT_TRUE(started);
     EXPECT_TRUE(rendered) << error;

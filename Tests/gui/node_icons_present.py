@@ -15,6 +15,8 @@ too tall for one column on the 1920x1080 screen, it must lie inside the screen's
 every entry in view and its entries flowed into more than one column, rather than scrolling.
 Curve nodes are offered only inside a Curve Network, so a network's graph is opened and every
 registered curve_* plug-in but its Output must be in that graph's toolbar with an icon.
+Every native node's spec icon must be an SVG; a node whose spec grouping starts outside NON_IMAGE_GROUPS is an
+image node; any native node on a PNG must be listed in PNG_ICON_ALLOWED, and the two kinds fail separately.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/node_icons_present.py [natron-binary]
 """
@@ -57,6 +59,22 @@ NOT_NODESPEC = frozenset({
     "PLUGINID_KERNEL_READATTRIBUTE", "PLUGINID_KERNEL_READFROMINPUT", "PLUGINID_KERNEL_WHILELOOPBEGIN",
     "PLUGINID_KERNEL_WHILELOOPEND", "PLUGINID_KERNEL_WRITEATTRIBUTE",
 })
+
+# Top-level menu groups of the nodes that are not image nodes: a node is an image node unless its spec's
+# grouping starts in one of these, so a group added later is held to the SVG rule until listed here.
+NON_IMAGE_GROUPS = frozenset({"3D", "Geometry", "USD", "VDB", "Pyro", "Particles", "Curves", "Shader", "Kernel",
+                              "Loop", "Reverse Flow Variable"})
+# Native nodes still drawing a PNG icon: the USD, geometry and built-in ones that wait for their redraw.
+# An entry whose node has gone SVG fails the test, so the list only shrinks.
+PNG_ICON_ALLOWED = frozenset({
+    "GeoCurvePoints", "ViewerProcessInput",
+    "USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDBakeTextures", "USDCamera", "USDCard",
+    "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput",
+    "USDConfigureLayer", "USDCube", "USDCylinder", "USDEditPrim", "USDEditTransform", "USDEmissiveMaterial",
+    "USDLayerBegin", "USDLayerBreak", "USDLayerEnd", "USDLensDistortion", "USDLight", "USDMerge", "USDOpenPBR",
+    "USDPreviewSurface", "USDPrune", "USDReference", "USDRender", "USDScopePrim", "USDSetAttribute",
+    "USDShaderTweak", "USDSphere", "USDVariant", "USDVolume", "USDVolumeMaterial", "USDWrite", "USDXformPrim",
+})
 CURVE_PREFIX = "curve_"
 # The Output and the Curve Viewer every curve network makes for itself are not offered in its menus.
 CURVE_UNLISTED = frozenset({"curve_Output", "curve_Viewer"})
@@ -68,6 +86,9 @@ SPEC_ASSIGN = re.compile(r"\bspec\.id\s*=\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_HELPER = re.compile(r"\bmakeSpec\(\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_INTERNAL = re.compile(r"\.internal\s*=\s*true")
 SPEC_ICON = re.compile(r"\bicon\s*=\s*([^;,]+?)\s*[;,\n]")
+SPEC_GROUPING = re.compile(r"\bgrouping\s*=\s*([^;,\n]+)")
+GROUP_DEFINE = re.compile(r"#define\s+((?:PLUGIN_GROUP_|kKernelNodeGroup)\w*)[ \t]+([^\n]+)")
+GROUP_PART = re.compile(r'"([^"]*)"|\b((?:PLUGIN_GROUP_|kKernelNodeGroup)\w*)\b')
 ICON_ROOTS = {"NATRON_IMAGES_PATH": Path("Gui") / "Resources" / "Images",
               "NATRON_ICONS_PATH": Path("Gui") / "Resources" / "Icons"}
 ICON_EXPR = re.compile(r'^(NATRON_IMAGES_PATH|NATRON_ICONS_PATH)\s*((?:"[^"]*"|PLUGINID_\w+|\s)+)$')
@@ -102,9 +123,31 @@ def call_args(text, pos):
     return args, len(text)
 
 
+def resolve_grouping(expr, group_defs, depth=0):
+    """The menu path a spec's grouping expression names, or None if a macro in it is unknown."""
+    path = ""
+    for lit, macro in GROUP_PART.findall(expr):
+        if macro:
+            if depth > 8 or macro not in group_defs:
+                return None
+            lit = resolve_grouping(group_defs[macro], group_defs, depth + 1)
+            if lit is None:
+                return None
+        path += lit
+    return path
+
+
+def icon_relpath(token, defines):
+    """Path under the icon root that a spec's icon expression names, or None if it is not a plain path."""
+    m = ICON_EXPR.match(token) if token else None
+    if m is None:
+        return None
+    return "".join(lit or defines.get(macro, "?") for lit, macro in ICON_PART.findall(m.group(2)))
+
+
 def native_plugin_ids():
     """(resolved IDs, unresolved (file, token) pairs, PLUGINID_* defined under Engine/Nodes that no spec
-    names) of the native node specs that are not internal-use-only."""
+    names, icon expressions, PLUGINID_ defines, resolved menu groupings) of the native node specs that are not internal-use-only."""
     defines, node_defines = {}, set()
     for f in (ROOT / "Engine").rglob("*.h"):
         for m in PLUGINID_DEFINE.finditer(f.read_text(errors="ignore")):
@@ -112,7 +155,9 @@ def native_plugin_ids():
             if (ROOT / "Engine" / "Nodes") in f.parents:
                 node_defines.add(m.group(1))
     ids, unresolved, named = set(), [], set()
-    icons = {}
+    icons, groupings = {}, {}
+    group_defs = {m.group(1): m.group(2) for f in [ROOT / "Global" / "Macros.h", *(ROOT / "Engine").rglob("*.h")]
+                  for m in GROUP_DEFINE.finditer(f.read_text(errors="ignore"))}
 
     def add(fname, token, icon_text):
         pid = token.strip('"') if token.startswith('"') else defines.get(token)
@@ -122,6 +167,8 @@ def native_plugin_ids():
             ids.add(pid)
             im = SPEC_ICON.search(icon_text + "\n")
             icons.setdefault(pid, im.group(1) if im else None)
+            gm = SPEC_GROUPING.search(icon_text)
+            groupings.setdefault(pid, resolve_grouping(gm.group(1), group_defs) if gm else None)
 
     for f in sorted((ROOT / "Engine" / "Nodes").rglob("*")):
         if f.suffix not in (".h", ".cpp"):
@@ -150,7 +197,7 @@ def native_plugin_ids():
             end = assigns[i + 1].start() if i + 1 < len(assigns) else len(text)
             add(f.name, m.group(1), text[m.end():end])
     uncovered = sorted(node_defines - named - NOT_NODESPEC)
-    return ids, unresolved, uncovered, icons, defines
+    return ids, unresolved, uncovered, icons, defines, groupings
 
 
 def icon_problem(token, defines):
@@ -160,9 +207,7 @@ def icon_problem(token, defines):
     m = ICON_EXPR.match(token)
     if m is None:
         return "unrecognised icon expression %s" % token
-    rel = ""
-    for lit, macro in ICON_PART.findall(m.group(2)):
-        rel += lit or defines.get(macro, "?")
+    rel = icon_relpath(token, defines)
     if not (ROOT / ICON_ROOTS[m.group(1)] / rel).is_file():
         return "missing file %s" % rel
     return None
@@ -197,7 +242,7 @@ try:
         yield ("sleep", SETTLE_MS)
 
         gt.section("native plug-ins")
-        native, unresolved, uncovered, spec_icons, defines = native_plugin_ids()
+        native, unresolved, uncovered, spec_icons, defines, groupings = native_plugin_ids()
         require(len(native) > 100, "the NodeSpec scan finds the native nodes (%d)" % len(native))
         check(not unresolved, "every NodeSpec id resolves to a plug-in ID (unresolved %r)" % unresolved)
         check(not uncovered, "every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id (missed %r)" % uncovered)
@@ -222,6 +267,23 @@ try:
         check(not bad, "every registered native node's spec names an existing icon (%r)" % bad)
         check(icon_problem(spec_icons.get("LoopEnd"), defines) is None and "LoopEnd" in expected,
               "LoopEnd is registered and has an icon")
+
+        gt.section("svg icons")
+        png = {pid: icon_relpath(spec_icons.get(pid), defines) for pid in expected}
+        png = {pid: rel for pid, rel in png.items() if rel is not None and not rel.endswith(".svg")}
+        # A spec built by a shared helper names no grouping the scan can see; it counts as an image node, so it is
+        # held to the stricter rule.
+        is_image = lambda pid: (groupings.get(pid) or "").split("/")[0] not in NON_IMAGE_GROUPS
+        image_png = sorted(pid for pid in png if is_image(pid) and pid not in PNG_ICON_ALLOWED)
+        other_png = sorted(pid for pid in png if not is_image(pid) and pid not in PNG_ICON_ALLOWED)
+        check(not image_png, "every native image node's icon is an SVG (PNG: %r)"
+              % {pid: png[pid] for pid in image_png})
+        check(not other_png, "every other native node's icon is an SVG or is in PNG_ICON_ALLOWED (PNG: %r)"
+              % {pid: png[pid] for pid in other_png})
+        stale = sorted(pid for pid in PNG_ICON_ALLOWED if pid in registered and pid not in png)
+        check(not stale, "PNG_ICON_ALLOWED names only nodes still on a PNG (now SVG: %r)" % stale)
+        report("NOTE %d native nodes still on a PNG icon, all in PNG_ICON_ALLOWED; old-beside-new contact sheets "
+               "for the redrawn ones: tools/icons/sample_sheet.py" % len(png))
 
         gt.section("shot")
         geo_menu, modify_action = None, None

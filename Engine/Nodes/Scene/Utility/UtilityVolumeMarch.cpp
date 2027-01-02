@@ -559,10 +559,47 @@ struct Cursor {
     // The ray's segment record this source's steps add to now, -1 for none, and which of its equal stretches it is.
     std::int64_t segment = -1;
     std::uint64_t stretch = 0;
+    // Per channel, the albedo over the extinction: the share of the extinction that scatters.
+    float scatterShare[3] = { 0.f, 0.f, 0.f };
+    // The optical depth of the source's last step and what that lets through, grey and, for an absorbing source, per
+    // channel, with the transmittance averaged over the step that an emitting source's emission goes by. A uniform box
+    // steps the same depth every time, so its steps share these exponentials and divisions.
+    float fadeTau = -1.f;
+    float fade = 1.f;
+    float fadeThrough = 1.f;
+    float channelFade[3] = { 1.f, 1.f, 1.f };
+    float channelThrough[3] = { 1.f, 1.f, 1.f };
+    // The emission ramp's colour at the field value it was last read at; a uniform field reads the same value every step.
+    float rampField = std::numeric_limits<float>::quiet_NaN();
+    float rampGlow[3] = { 0.f, 0.f, 0.f };
 
     double sampleT(double jitter) const
     {
         return t0 + (static_cast<double>(k) + jitter) * dt;
+    }
+
+    void refreshFades(float tau,
+                      const float extinction[3])
+    {
+        if (tau == fadeTau) {
+            return;
+        }
+        fadeTau = tau;
+        fade = std::exp(-tau);
+        if (emits) {
+            fadeThrough = (tau > 1e-4f) ? (1.f - fade) / tau : 1.f - 0.5f * tau;
+        }
+        if (!absorbs) {
+            return;
+        }
+        for (int c = 0; c < 3; ++c) {
+            const float tauC = tau * extinction[c];
+
+            channelFade[c] = std::exp(-tauC);
+            if (emits) {
+                channelThrough[c] = (tauC > 1e-4f) ? (1.f - channelFade[c]) / tauC : 1.f - 0.5f * tauC;
+            }
+        }
     }
 };
 
@@ -787,6 +824,33 @@ applyAffine(const double m[3][4],
     }
 }
 
+// The optical depth of a uniform box from the local point toward the light s; false where none of it lies between.
+bool
+uniformSelfDepth(const UtilityVolumeSource& source,
+                 const double local[3],
+                 const LightSample& s,
+                 float* depth)
+{
+    const float sigma = std::max(0.f, source.uniformDensity) * std::max(0.f, source.shading.density);
+
+    if (!(sigma > 0.f)) {
+        return false;
+    }
+
+    const double world[3] = { s.direction.x, s.direction.y, s.direction.z };
+    double toward[3];
+    double t0 = 0.;
+    double t1 = 0.;
+
+    applyAffine(source.worldToLocal, world, 0., toward);
+    if (!clipToBox(local, toward, source.boundsMin, source.boundsMax, 0., s.distance, &t0, &t1)) {
+        return false;
+    }
+    *depth = sigma * static_cast<float>(t1 - t0);
+
+    return true;
+}
+
 // What of the light arriving from s at the local point the source's own density lets through.
 float
 selfTransmittance(const UtilityVolumeSource& source,
@@ -795,23 +859,9 @@ selfTransmittance(const UtilityVolumeSource& source,
                   const LightSample& s)
 {
     if (!source.grid && !utilityVolumeIsNoisyBox(source)) {
-        const float sigma = std::max(0.f, source.uniformDensity) * std::max(0.f, source.shading.density);
+        float depth = 0.f;
 
-        if (!(sigma > 0.f)) {
-            return 1.f;
-        }
-
-        const double world[3] = { s.direction.x, s.direction.y, s.direction.z };
-        double toward[3];
-        double t0 = 0.;
-        double t1 = 0.;
-
-        applyAffine(source.worldToLocal, world, 0., toward);
-        if (!clipToBox(local, toward, source.boundsMin, source.boundsMax, 0., s.distance, &t0, &t1)) {
-            return 1.f;
-        }
-
-        return std::exp(-sigma * static_cast<float>(t1 - t0));
+        return uniformSelfDepth(source, local, s, &depth) ? std::exp(-depth) : 1.f;
     }
     if (light < source.shadows.size() && source.shadows[light]) {
         return utilityVolumeShadowAt(*source.shadows[light], local);
@@ -826,6 +876,28 @@ tintedShadow(float grey,
              const Vec3& extinction)
 {
     return Vec3(std::pow(grey, extinction.x), std::pow(grey, extinction.y), std::pow(grey, extinction.z));
+}
+
+// selfTransmittance() per channel, for the channels' own extinction. A uniform box gives each channel exp(-k depth)
+// straight from its depth, which spares the grey exponential and the three powers of it a shadow grid needs.
+Vec3
+tintedSelfTransmittance(const UtilityVolumeSource& source,
+                        std::size_t light,
+                        const double local[3],
+                        const LightSample& s,
+                        const Vec3& extinction)
+{
+    if (!source.grid && !utilityVolumeIsNoisyBox(source)) {
+        float depth = 0.f;
+
+        if (!uniformSelfDepth(source, local, s, &depth)) {
+            return Vec3(1.f, 1.f, 1.f);
+        }
+
+        return Vec3(std::exp(-depth * extinction.x), std::exp(-depth * extinction.y), std::exp(-depth * extinction.z));
+    }
+
+    return tintedShadow(selfTransmittance(source, light, local, s), extinction);
 }
 
 // Each step of each source draws its own light samples.
@@ -1255,6 +1327,11 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             cursor.noisy = utilityVolumeIsNoisyBox(source);
             cursor.anisotropic = source.shading.anisotropy != 0.f;
             cursor.absorbs = utilityVolumeAbsorbs(source.shading);
+            for (int c = 0; cursor.absorbs && c < 3; ++c) {
+                const float k = source.shading.extinction[c];
+
+                cursor.scatterShare[c] = k > 0.f ? source.shading.albedo[c] / k : 0.f;
+            }
             cursor.emissionRamp = source.shading.emissionRamp;
             cursor.glowsEverywhere = utilityVolumeRampGlowsAtZero(source.shading);
             if (source.grid) {
@@ -1406,6 +1483,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const float tau = sigma * length;
             UtilityVolumeSegment* record = (cursor.emits || tau > 0.f) ? segmentOf(cursor, t, from, to) : nullptr;
             const Vec3 extinction = cursor.absorbs ? Vec3(shading.extinction) : Vec3(1.f, 1.f, 1.f);
+            if (cursor.emits || tau > 0.f) {
+                cursor.refreshFades(tau, shading.extinction);
+            }
 
             if (cursor.absorbs && !tinted) {
                 tint = Vec3(T, T, T);
@@ -1418,21 +1498,25 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     : cursor.source->emissionFollowsDensity ? std::max(0.f, density)
                                                             : 1.f;
                 // The transmittance integrated over the stretch, as the emission is radiance per unit length.
-                const float through = T * length * ((tau > 1e-4f) ? (1.f - std::exp(-tau)) / tau : 1.f - 0.5f * tau);
+                const float through = T * length * cursor.fadeThrough;
                 const float tints[3] = { tint.x, tint.y, tint.z };
                 float glow[3] = { field, field, field };
 
                 if (cursor.emissionRamp) {
-                    utilityVolumeEmissionRamp(shading, field, glow);
+                    if (!(field == cursor.rampField)) {
+                        utilityVolumeEmissionRamp(shading, field, cursor.rampGlow);
+                        cursor.rampField = field;
+                    }
+                    glow[0] = cursor.rampGlow[0];
+                    glow[1] = cursor.rampGlow[1];
+                    glow[2] = cursor.rampGlow[2];
                 }
 
                 for (int c = 0; c < 3; ++c) {
                     float reach = through;
 
                     if (cursor.absorbs) {
-                        const float tauC = tau * shading.extinction[c];
-
-                        reach = tints[c] * length * ((tauC > 1e-4f) ? (1.f - std::exp(-tauC)) / tauC : 1.f - 0.5f * tauC);
+                        reach = tints[c] * length * cursor.channelThrough[c];
                     }
 
                     const float lit = reach * glow[c] * shading.emission[c];
@@ -1447,7 +1531,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                 continue;
             }
 
-            const float segment = T * (1.f - std::exp(-tau));
+            const float segment = T * (1.f - cursor.fade);
 
             // Per channel, the share of the extinction that scatters, where the absorption colour makes it differ.
             Vec3 absorbedWeight;
@@ -1457,9 +1541,7 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                 float w[3];
 
                 for (int c = 0; c < 3; ++c) {
-                    const float k = shading.extinction[c];
-
-                    w[c] = k > 0.f ? shading.albedo[c] / k * (tints[c] * (1.f - std::exp(-tau * k))) : 0.f;
+                    w[c] = cursor.scatterShare[c] * (tints[c] * (1.f - cursor.channelFade[c]));
                 }
                 absorbedWeight = Vec3(w[0], w[1], w[2]);
             }
@@ -1506,8 +1588,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
                     const float phase = cursor.anisotropic ? utilityVolumeHenyeyGreenstein(dot(s.direction, along), shading.anisotropy) : 0.f;
                     const Vec3 lightScatter = !cursor.anisotropic ? scatter : cursor.absorbs ? absorbedWeight * phase
                                                                                              : Vec3(shading.albedo) * (segment * phase);
-                    const float lightThrough = castsShadows ? selfTransmittance(*cursor.source, l, p, s) : 1.f;
-                    const Vec3 contribution = cursor.absorbs ? s.weight * lightScatter * tintedShadow(lightThrough, extinction) : s.weight * lightScatter * lightThrough;
+                    const Vec3 contribution = !cursor.absorbs ? s.weight * lightScatter * (castsShadows ? selfTransmittance(*cursor.source, l, p, s) : 1.f)
+                        : castsShadows                        ? s.weight * lightScatter * tintedSelfTransmittance(*cursor.source, l, p, s, extinction)
+                                                              : s.weight * lightScatter;
 
                     if (!(contribution.x > 0.f || contribution.y > 0.f || contribution.z > 0.f) || !std::isfinite(contribution.x) || !std::isfinite(contribution.y)
                         || !std::isfinite(contribution.z)) {
@@ -1548,11 +1631,11 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             }
             const float before = total();
 
-            const float fade = std::exp(-tau);
+            const float fade = cursor.fade;
 
             T *= fade;
             if (cursor.absorbs) {
-                tint = Vec3(tint.x * std::exp(-tau * extinction.x), tint.y * std::exp(-tau * extinction.y), tint.z * std::exp(-tau * extinction.z));
+                tint = Vec3(tint.x * cursor.channelFade[0], tint.y * cursor.channelFade[1], tint.z * cursor.channelFade[2]);
                 cap = std::max(tint.x, std::max(tint.y, tint.z));
             } else if (tinted) {
                 tint = tint * fade;

@@ -131,29 +131,50 @@ float shadowAt(uint index, float3 p)
     return lerpf(lerpf(x00, x01, w.y), lerpf(x10, x11, w.y), w.z);
 }
 
+// uniformSelfDepth() in UtilityVolumeMarch.cpp: a uniform box's optical depth from local toward the light sample.
+bool uniformSelfDepth(uint s, float3 local, LightSample sample, out float depth)
+{
+    const uint at = s * kSourceRows;
+    const float sigma = max(0.0, sources[at + kRowBoundsMaxDensity].w) * max(0.0, sources[at + kRowAlbedoDensity].w);
+
+    depth = 0.0;
+    if (!(sigma > 0.0))
+        return false;
+
+    float t0 = 0.0;
+    float t1 = sample.distance;
+
+    if (!clipToBox(local, affineVector(at + kRowWorldToLocal, sample.direction), sources[at + kRowBoundsMinStep].xyz, sources[at + kRowBoundsMaxDensity].xyz, t0, t1))
+        return false;
+    depth = sigma * (t1 - t0);
+
+    return true;
+}
+
 // The part of the light toward s's sample that the source's own medium lets through.
 float selfTransmittance(uint s, uint l, bool noisy, float3 local, LightSample sample)
 {
-    const uint at = s * kSourceRows;
-    const uint4 words = sourceWords[s];
+    if (sourceWords[s].x == kNoVolumeGrid && !noisy) {
+        float depth;
 
-    if (words.x == kNoVolumeGrid && !noisy) {
-        const float sigma = max(0.0, sources[at + kRowBoundsMaxDensity].w) * max(0.0, sources[at + kRowAlbedoDensity].w);
-
-        if (!(sigma > 0.0))
-            return 1.0;
-
-        float t0 = 0.0;
-        float t1 = sample.distance;
-
-        if (!clipToBox(local, affineVector(at + kRowWorldToLocal, sample.direction), sources[at + kRowBoundsMinStep].xyz, sources[at + kRowBoundsMaxDensity].xyz, t0, t1))
-            return 1.0;
-        return exp(-sigma * (t1 - t0));
+        return uniformSelfDepth(s, local, sample, depth) ? exp(-depth) : 1.0;
     }
 
     const uint grid = sourceLights[s * params.lightCount + l];
 
     return grid == kVolumeUnlit || grid == kVolumeNoShadowGrid ? 1.0 : shadowAt(grid, local);
+}
+
+// tintedSelfTransmittance() in UtilityVolumeMarch.cpp: a uniform box gives each channel exp(-k depth) from its depth.
+float3 tintedSelfTransmittance(uint s, uint l, bool noisy, float3 local, LightSample sample, float3 extinction)
+{
+    if (sourceWords[s].x == kNoVolumeGrid && !noisy) {
+        float depth;
+
+        return uniformSelfDepth(s, local, sample, depth) ? exp(-depth * extinction) : float3(1.0);
+    }
+
+    return tintedShadow(selfTransmittance(s, l, noisy, local, sample), extinction);
 }
 
 bool openCursor(uint s, float3 o, float3 d, float tMin, float tMax, float worldLength, out Cursor c)
@@ -235,11 +256,10 @@ uint4 crossed(uint4 st, float before, float after, uint source, float alongRay)
     return st;
 }
 
-// One step's extinction. The per-channel transmittance is only kept once tinted, so grey volumes pay for T alone.
-void attenuate(inout uint4 st, inout float T, inout float3 tint, bool tinted, float tau, float3 extinction, bool absorbs, uint source, float alongRay)
+// One step's extinction, fade = exp(-tau) grey and left per channel. The per-channel transmittance is only kept once
+// tinted, so grey volumes pay for T alone.
+void attenuate(inout uint4 st, inout float T, inout float3 tint, bool tinted, float fade, float3 left, uint source, float alongRay)
 {
-    const float fade = exp(-tau);
-    const float3 left = absorbs ? exp(-tau * extinction) : float3(fade);
     const float after = T * fade;
 
     st = crossed(st, totalT(T, tint, tinted), totalT(after, tint * left, tinted), source, alongRay);
@@ -388,6 +408,10 @@ void marchRay(uint id, bool lit)
         const bool resumed = lit && st.y != 0;
         const float3 extinction = cursor.absorbs ? sources[at + kRowExtinction].xyz : float3(1.0);
 
+        // One exponential grey and one per channel serve the step's emission, scattering and extinction alike.
+        const float fade = exp(-tau);
+        const float3 left = cursor.absorbs ? exp(-tau * extinction) : float3(fade);
+
         if (cursor.absorbs && !tinted) {
             tint = float3(T);
             tinted = true;
@@ -398,7 +422,7 @@ void marchRay(uint id, bool lit)
             const float field = cursor.emissionGrid != kNoVolumeGrid ? max(0.0, trilinear(emissionAcc, pe))
                 : (words.z & kSourceEmissionFollowsDensity) != 0 ? max(0.0, density)
                 : 1.0;
-            const float through = T * segmentLength * ((tau > 1e-4) ? (1.0 - exp(-tau)) / tau : 1.0 - 0.5 * tau);
+            const float through = T * segmentLength * ((tau > 1e-4) ? (1.0 - fade) / tau : 1.0 - 0.5 * tau);
             const float3 emission = sources[at + kRowEmissionAmplitude].xyz;
             float3 reach = float3(through);
             const float3 glow = (words.z & kSourceEmissionRamp) != 0 ? emissionRampColor(at, field) : float3(field);
@@ -406,8 +430,8 @@ void marchRay(uint id, bool lit)
             if (cursor.absorbs) {
                 const float3 tauC = tau * extinction;
 
-                reach = tint * segmentLength * float3(tauC.x > 1e-4 ? (1.0 - exp(-tauC.x)) / tauC.x : 1.0 - 0.5 * tauC.x, tauC.y > 1e-4 ? (1.0 - exp(-tauC.y)) / tauC.y : 1.0 - 0.5 * tauC.y,
-                                                         tauC.z > 1e-4 ? (1.0 - exp(-tauC.z)) / tauC.z : 1.0 - 0.5 * tauC.z);
+                reach = tint * segmentLength * float3(tauC.x > 1e-4 ? (1.0 - left.x) / tauC.x : 1.0 - 0.5 * tauC.x, tauC.y > 1e-4 ? (1.0 - left.y) / tauC.y : 1.0 - 0.5 * tauC.y,
+                                                         tauC.z > 1e-4 ? (1.0 - left.z) / tauC.z : 1.0 - 0.5 * tauC.z);
             }
             out.x += reach.x * glow.x * emission.x;
             out.y += reach.y * glow.y * emission.y;
@@ -419,12 +443,12 @@ void marchRay(uint id, bool lit)
         }
         if (!lit) {
             cursors[s * count + id] = k + 1u;
-            attenuate(st, T, tint, tinted, tau, extinction, cursor.absorbs, s, t / rayTMax);
+            attenuate(st, T, tint, tinted, fade, left, s, t / rayTMax);
             continue;
         }
 
-        const float segment = T * (1.0 - exp(-tau));
-        const float3 absorbedWeight = cursor.absorbs ? select(extinction > float3(0.0), albedo / max(extinction, float3(1e-30)), float3(0.0)) * (tint * (float3(1.0) - exp(-tau * extinction))) : float3(0.0);
+        const float segment = T * (1.0 - fade);
+        const float3 absorbedWeight = cursor.absorbs ? select(extinction > float3(0.0), albedo / max(extinction, float3(1e-30)), float3(0.0)) * (tint * (float3(1.0) - left)) : float3(0.0);
         const float3 scatter = cursor.absorbs ? absorbedWeight * inverseFourPi : albedo * (segment * inverseFourPi);
         const float3 domes = sources[at + kRowDomes].xyz;
 
@@ -450,8 +474,9 @@ void marchRay(uint id, bool lit)
                 const bool castsShadows = (light.kind.y & kLightCastsShadows) != 0;
                 const float phase = cursor.anisotropic ? henyeyGreenstein(dot(sample.direction, d / worldLength), sources[at + kRowDomes].w) : 0.0;
                 const float3 lightScatter = !cursor.anisotropic ? scatter : cursor.absorbs ? absorbedWeight * phase : albedo * (segment * phase);
-                const float lightThrough = castsShadows ? selfTransmittance(s, l, cursor.noisy, p, sample) : 1.0;
-                const float3 contribution = cursor.absorbs ? sample.weight * lightScatter * tintedShadow(lightThrough, extinction) : sample.weight * lightScatter * lightThrough;
+                const float3 contribution = !cursor.absorbs ? sample.weight * lightScatter * (castsShadows ? selfTransmittance(s, l, cursor.noisy, p, sample) : 1.0)
+                    : castsShadows ? sample.weight * lightScatter * tintedSelfTransmittance(s, l, cursor.noisy, p, sample, extinction)
+                    : sample.weight * lightScatter;
 
                 if (!any(contribution > float3(0.0)) || !finite3(contribution))
                     continue;
@@ -474,7 +499,7 @@ void marchRay(uint id, bool lit)
         st.y = 0u;
         cursors[s * count + id] = k + 1u;
 
-        attenuate(st, T, tint, tinted, tau, extinction, cursor.absorbs, s, t / rayTMax);
+        attenuate(st, T, tint, tinted, fade, left, s, t / rayTMax);
     }
     if (ended) {
         out.w = 1.0 - totalT(T, tint, tinted);

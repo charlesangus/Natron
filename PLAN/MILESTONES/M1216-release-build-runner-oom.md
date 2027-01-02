@@ -42,3 +42,4 @@ The hosted runner is never killed for memory during the release build's compile,
 
 ## Decisions
 - 2027-01-02 — P1.T1 and P2.T1 landed together in 1a30131f80 (milestone/m1216-release-build-runner-oom): sampler + per-TU TSV under CI; natron_heavy pool (85 pooled objects in a natron-dev configure, incl. 12 test objects listed by hand in Tests/CMakeLists.txt). Gate run 53253314913 (release, cold local ccache).
+- 2027-01-02 — Cold gate run 53253745971 built but peaked at 13872 MiB (swap 225). Three TUs exceed 5 GB (GeoVDBConvert >=8.6, VDBAnalysis 6.7, SceneViewport 5.9 GB), all already pooled; ninja pools can't keep a huge TU off a 4.4 GB one, and a second depth-1 pool would raise the worst case. Chosen: every >2.5 GB TU into natron_heavy, a weighted 2-token lock in tu-memory-launcher.sh (huge takes both), and -fno-var-tracking-assignments on the huge TUs. -j3 rejected (misses the ~10% compile-time bound).

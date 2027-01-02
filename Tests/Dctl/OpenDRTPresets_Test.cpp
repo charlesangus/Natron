@@ -44,7 +44,7 @@ using namespace OpenDRT;
 using dctl::float3;
 
 std::map<std::string, double>
-snapshot(const Settings& s)
+snapshot(const OpenDRT::Settings& s)
 {
     const dctl::DctlProgram& p = dctl::openDrtStickshiftProgram();
     setOpenDrtStickshift(p, s);
@@ -57,8 +57,8 @@ snapshot(const Settings& s)
 }
 
 std::set<std::string>
-changedParams(const Settings& before,
-              const Settings& after)
+changedParams(const OpenDRT::Settings& before,
+              const OpenDRT::Settings& after)
 {
     const std::map<std::string, double> a = snapshot(before);
     const std::map<std::string, double> b = snapshot(after);
@@ -72,10 +72,10 @@ changedParams(const Settings& before,
 }
 
 // A state in which every control differs from what any preset writes.
-Settings
+OpenDRT::Settings
 scrambled()
 {
-    Settings s;
+    OpenDRT::Settings s;
     s.inputGamut = InputGamut::ArriWideGamut4;
     s.inputTransferFunction = InputTransfer::ArriLogC4;
     s.displayPeakLuminance = 555.0f;
@@ -176,7 +176,7 @@ TEST(OpenDRTPresets, LabelsMatchTheDctlMenus)
 
 TEST(OpenDRTPresets, DefaultsAreTheStandardLookWithRec1886)
 {
-    Settings applied = scrambled();
+    OpenDRT::Settings applied = scrambled();
     applied.inputGamut = InputGamut::FilmlightEGamut;
     applied.inputTransferFunction = InputTransfer::Linear;
     applied.hdrGreyBoost = 0.13f;
@@ -185,14 +185,14 @@ TEST(OpenDRTPresets, DefaultsAreTheStandardLookWithRec1886)
     applied.tonescaleOverlay = false;
     applyLook(applied, LookPreset::Standard);
     applyDisplayEncoding(applied, DisplayEncodingPreset::Rec1886);
-    EXPECT_EQ(snapshot(applied), snapshot(Settings()));
+    EXPECT_EQ(snapshot(applied), snapshot(OpenDRT::Settings()));
 }
 
 TEST(OpenDRTPresets, DefaultsMatchTheDctlDefaultsBesidesTheInput)
 {
     const dctl::DctlProgram& preset = dctl::openDrtProgram();
     OpenDrtResetOnExit reset(preset);
-    const Settings s;
+    const OpenDRT::Settings s;
     EXPECT_EQ(static_cast<float>(preset.paramDefault("tn_Lp")), s.displayPeakLuminance);
     EXPECT_EQ(static_cast<float>(preset.paramDefault("tn_gb")), s.hdrGreyBoost);
     EXPECT_EQ(static_cast<float>(preset.paramDefault("pt_hdr")), s.hdrPurity);
@@ -232,31 +232,31 @@ TEST(OpenDRTPresets, EachPresetWritesOnlyItsOwnControls)
         "_display_gamut",
         "_eotf",
     };
-    const Settings base = scrambled();
+    const OpenDRT::Settings base = scrambled();
 
     for (int i = 0; i < kLookPresetCount; ++i) {
-        Settings s = base;
+        OpenDRT::Settings s = base;
         applyLook(s, static_cast<LookPreset>(i));
         for (const std::string& name : changedParams(base, s)) {
             EXPECT_EQ(0u, notLook.count(name)) << lookPresetLabel(static_cast<LookPreset>(i)) << " wrote " << name;
         }
     }
     for (int i = 0; i < kTonescalePresetCount; ++i) {
-        Settings s = base;
+        OpenDRT::Settings s = base;
         applyTonescale(s, static_cast<TonescalePreset>(i));
         for (const std::string& name : changedParams(base, s)) {
             EXPECT_EQ(1u, tonescaleParams.count(name)) << tonescalePresetLabel(static_cast<TonescalePreset>(i)) << " wrote " << name;
         }
     }
     for (int i = 0; i < kDisplayEncodingPresetCount; ++i) {
-        Settings s = base;
+        OpenDRT::Settings s = base;
         applyDisplayEncoding(s, static_cast<DisplayEncodingPreset>(i));
         for (const std::string& name : changedParams(base, s)) {
             EXPECT_EQ(1u, displayParams.count(name)) << displayEncodingPresetLabel(static_cast<DisplayEncodingPreset>(i)) << " wrote " << name;
         }
         EXPECT_TRUE(s.clamp) << displayEncodingPresetLabel(static_cast<DisplayEncodingPreset>(i));
     }
-    Settings s = base;
+    OpenDRT::Settings s = base;
     applyCreativeWhite(s, CreativeWhite::D50, 0.5f);
     EXPECT_EQ((std::set<std::string> { "_cwp", "_cwp_lm" }), changedParams(base, s));
 }
@@ -265,7 +265,7 @@ TEST(OpenDRTPresets, HdrEncodingsSetThePeakLuminanceTo1000)
 {
     for (int i = 0; i < kDisplayEncodingPresetCount; ++i) {
         const DisplayEncodingPreset e = static_cast<DisplayEncodingPreset>(i);
-        Settings s;
+        OpenDRT::Settings s;
         s.displayPeakLuminance = 555.0f;
         applyDisplayEncoding(s, e);
         const bool hdr = e == DisplayEncodingPreset::Rec2100Pq || e == DisplayEncodingPreset::Rec2100Hlg || e == DisplayEncodingPreset::DolbyPq;
@@ -290,7 +290,7 @@ TEST(OpenDRTPresets, AppliedSettingsReproducePresetMode)
         for (int ts = 0; ts <= kTonescalePresetCount; ++ts) {
             for (int enc = 0; enc < kDisplayEncodingPresetCount; ++enc) {
                 for (int cwp = 0; cwp <= kCreativeWhiteCount; ++cwp) {
-                    Settings s;
+                    OpenDRT::Settings s;
                     applyLook(s, static_cast<LookPreset>(look));
                     if (ts > 0) {
                         applyTonescale(s, static_cast<TonescalePreset>(ts - 1));

@@ -53,11 +53,11 @@ const float3 kInputs[] = {
     { 4.0f, 6.0f, 9.0f },
 };
 
-Settings
+OpenDRT::Settings
 overlaySettings(LookPreset look,
                 DisplayEotf eotf)
 {
-    Settings s;
+    OpenDRT::Settings s;
     applyLook(s, look);
     s.displayEotf = eotf;
     if (eotf == DisplayEotf::PQ || eotf == DisplayEotf::HLG) {
@@ -86,13 +86,13 @@ TEST(OpenDRTOverlay, GridMatchesTheDctlWithRowsFlipped)
     int onCurve = 0;
     for (LookPreset look : { LookPreset::Standard, LookPreset::Umbra }) {
         for (int eotf = 0; eotf < kDisplayEotfCount; ++eotf) {
-            const Settings s = overlaySettings(look, static_cast<DisplayEotf>(eotf));
+            const OpenDRT::Settings s = overlaySettings(look, static_cast<DisplayEotf>(eotf));
             setOpenDrtStickshift(stick, s);
             Frame frame;
             frame.width = kWidth;
             frame.height = kHeight;
             const Baked baked = bake(s, frame);
-            Settings plain = s;
+            OpenDRT::Settings plain = s;
             plain.tonescaleOverlay = false;
             const Baked bakedPlain = bake(plain, frame);
             for (const float3& in : kInputs) {
@@ -127,7 +127,7 @@ TEST(OpenDRTOverlay, HalfRenderScaleDrawsTheSameCurve)
     int onCurve = 0;
     for (LookPreset look : { LookPreset::Standard, LookPreset::Umbra }) {
         for (int eotf = 0; eotf < kDisplayEotfCount; ++eotf) {
-            const Settings s = overlaySettings(look, static_cast<DisplayEotf>(eotf));
+            const OpenDRT::Settings s = overlaySettings(look, static_cast<DisplayEotf>(eotf));
             Frame full;
             full.width = kWidth;
             full.height = kHeight;
@@ -135,7 +135,7 @@ TEST(OpenDRTOverlay, HalfRenderScaleDrawsTheSameCurve)
             half.renderScale = 0.5;
             const Baked bakedFull = bake(s, full);
             const Baked bakedHalf = bake(s, half);
-            Settings plain = s;
+            OpenDRT::Settings plain = s;
             plain.tonescaleOverlay = false;
             const Baked bakedPlain = bake(plain, full);
             for (const float3& in : kInputs) {

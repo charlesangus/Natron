@@ -136,7 +136,7 @@ deviceRender(GpuParityRuntime& runtime,
 
 // Holds the GPU's code values to the reference's in display light and reports up to five failures.
 void
-expectDisplayLightMatches(const Settings& s,
+expectDisplayLightMatches(const OpenDRT::Settings& s,
                           const float3& in,
                           const float3& reference,
                           const float3& gpu,
@@ -158,7 +158,7 @@ expectDisplayLightMatches(const Settings& s,
 // DCTL's preset program.
 bool
 checkSettings(GpuParityRuntime& runtime,
-              const Settings& s,
+              const OpenDRT::Settings& s,
               const std::vector<float3>& samples,
               const dctl::DctlProgram* preset,
               OpenDrtErrorStats& cpuStats,
@@ -183,7 +183,7 @@ checkSettings(GpuParityRuntime& runtime,
 
 void
 setPresetProgram(const dctl::DctlProgram& p,
-                 const Settings& s,
+                 const OpenDRT::Settings& s,
                  int look,
                  int tonescale,
                  int encoding)
@@ -220,7 +220,7 @@ TEST(OpenDRTGpu, LooksAndEncodingsMatchCpuAndDctl)
     OpenDrtErrorStats dctlStats;
     for (int look = 0; look < kLookPresetCount; ++look) {
         for (int enc = 0; enc < kDisplayEncodingPresetCount; ++enc) {
-            Settings s;
+            OpenDRT::Settings s;
             applyLook(s, static_cast<LookPreset>(look));
             applyDisplayEncoding(s, static_cast<DisplayEncodingPreset>(enc));
             setPresetProgram(preset, s, look, 0, enc);
@@ -249,7 +249,7 @@ TEST(OpenDRTGpu, TonescalePresetsMatchCpuAndDctl)
     const int look = static_cast<int>(LookPreset::Standard);
     const int enc = static_cast<int>(DisplayEncodingPreset::Rec1886);
     for (int ts = 0; ts < kTonescalePresetCount; ++ts) {
-        Settings s;
+        OpenDRT::Settings s;
         applyLook(s, LookPreset::Standard);
         applyTonescale(s, static_cast<TonescalePreset>(ts));
         applyDisplayEncoding(s, DisplayEncodingPreset::Rec1886);
@@ -280,7 +280,7 @@ TEST(OpenDRTGpu, InputGamutsAndTransfersMatchCpu)
     OpenDrtErrorStats unused;
     for (int g = 0; g < kInputGamutCount; ++g) {
         for (int t = 0; t < kInputTransferCount; ++t) {
-            Settings s;
+            OpenDRT::Settings s;
             s.inputGamut = static_cast<InputGamut>(g);
             s.inputTransferFunction = static_cast<InputTransfer>(t);
             ASSERT_TRUE(checkSettings(*runtime, s, samples, nullptr, stats, unused, "input gamut " + std::to_string(g) + " transfer " + std::to_string(t)));
@@ -303,7 +303,7 @@ TEST(OpenDRTGpu, PurityCompressHighOffAndClampOffMatchCpu)
     OpenDrtErrorStats unused;
     for (int enc = 0; enc < kDisplayEncodingPresetCount; ++enc) {
         for (int variant = 0; variant < 3; ++variant) {
-            Settings s;
+            OpenDRT::Settings s;
             applyDisplayEncoding(s, static_cast<DisplayEncodingPreset>(enc));
             s.enablePurityCompressHigh = variant != 0;
             s.clamp = variant != 1;
@@ -339,7 +339,7 @@ TEST(OpenDRTGpu, OverlayGridMatchesCpu)
     for (LookPreset look : { LookPreset::Standard, LookPreset::Umbra }) {
         for (int eotf = 0; eotf < kDisplayEotfCount; ++eotf) {
             for (double scale : { 1.0, 0.5 }) {
-                Settings s;
+                OpenDRT::Settings s;
                 applyLook(s, look);
                 s.displayEotf = static_cast<DisplayEotf>(eotf);
                 if (s.displayEotf == DisplayEotf::PQ || s.displayEotf == DisplayEotf::HLG) {

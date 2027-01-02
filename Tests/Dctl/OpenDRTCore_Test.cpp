@@ -78,7 +78,7 @@ TEST_P(OpenDRTCoreTonescale, RenderMatchesTheStickshiftProgram)
     for (int enc = 0; enc < kDisplayEncodingPresetCount; ++enc) {
         for (float peak : kPeaks) {
             for (int cwp = 0; cwp < kCreativeWhiteCount; ++cwp) {
-                Settings s;
+                OpenDRT::Settings s;
                 applyLook(s, LookPreset::Base);
                 applyTonescale(s, static_cast<TonescalePreset>(ts));
                 applyCreativeWhite(s, static_cast<CreativeWhite>(cwp), 0.25f);
@@ -108,7 +108,7 @@ TEST(OpenDRTCore, EveryDisplayGamutAndEotfMatches)
         OpenDrtErrorStats stats;
         for (int gamut = 0; gamut < kDisplayGamutCount; ++gamut) {
             for (int clamp = 0; clamp < 2; ++clamp) {
-                Settings s = withoutOptionalModules(Settings());
+                OpenDRT::Settings s = withoutOptionalModules(OpenDRT::Settings());
                 s.displayGamut = static_cast<DisplayGamut>(gamut);
                 s.displayEotf = static_cast<DisplayEotf>(eotf);
                 s.clamp = clamp != 0;
@@ -130,7 +130,7 @@ TEST(OpenDRTCore, EveryInputGamutAndTransferMatches)
     OpenDrtErrorStats stats;
     for (int gamut = 0; gamut < kInputGamutCount; ++gamut) {
         for (int tf = 0; tf < kInputTransferCount; ++tf) {
-            Settings s = withoutOptionalModules(Settings());
+            OpenDRT::Settings s = withoutOptionalModules(OpenDRT::Settings());
             s.inputGamut = static_cast<InputGamut>(gamut);
             s.inputTransferFunction = static_cast<InputTransfer>(tf);
             std::ostringstream label;

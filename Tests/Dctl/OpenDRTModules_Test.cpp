@@ -49,17 +49,17 @@ using dctl::float3;
 
 struct Module {
     const char* name;
-    bool Settings::* enable;
+    bool OpenDRT::Settings::* enable;
 };
 
 const Module kModules[] = {
-    { "Brilliance", &Settings::enableBrilliance },
-    { "Post Brilliance", &Settings::enablePostBrilliance },
-    { "Purity Softclip", &Settings::enablePuritySoftclip },
-    { "Mid Purity", &Settings::enableMidPurity },
-    { "Hue Contrast", &Settings::enableHueContrast },
-    { "Hueshift RGB", &Settings::enableHueshiftRgb },
-    { "Hueshift CMY", &Settings::enableHueshiftCmy },
+    { "Brilliance", &OpenDRT::Settings::enableBrilliance },
+    { "Post Brilliance", &OpenDRT::Settings::enablePostBrilliance },
+    { "Purity Softclip", &OpenDRT::Settings::enablePuritySoftclip },
+    { "Mid Purity", &OpenDRT::Settings::enableMidPurity },
+    { "Hue Contrast", &OpenDRT::Settings::enableHueContrast },
+    { "Hueshift RGB", &OpenDRT::Settings::enableHueshiftRgb },
+    { "Hueshift CMY", &OpenDRT::Settings::enableHueshiftCmy },
 };
 
 const DisplayEncodingPreset kEncodings[] = { DisplayEncodingPreset::Rec1886, DisplayEncodingPreset::DciP3D60, DisplayEncodingPreset::Rec2100Pq, DisplayEncodingPreset::Rec2100Hlg };
@@ -99,7 +99,7 @@ TEST_P(OpenDRTModulesAlone, EachModuleAloneMatches)
     OpenDrtErrorStats stats;
     for (int look = 0; look < kLookPresetCount; ++look) {
         for (DisplayEncodingPreset enc : kEncodings) {
-            Settings s;
+            OpenDRT::Settings s;
             applyLook(s, static_cast<LookPreset>(look));
             applyDisplayEncoding(s, enc);
             s = withoutOptionalModules(s);
@@ -123,7 +123,7 @@ TEST(OpenDRTModules, EveryLookWithAllItsModulesMatches)
     OpenDrtErrorStats stats;
     for (int look = 0; look < kLookPresetCount; ++look) {
         for (int enc = 0; enc < kDisplayEncodingPresetCount; ++enc) {
-            Settings s;
+            OpenDRT::Settings s;
             applyLook(s, static_cast<LookPreset>(look));
             applyDisplayEncoding(s, static_cast<DisplayEncodingPreset>(enc));
             std::ostringstream label;
@@ -147,7 +147,7 @@ TEST(OpenDRTModules, EverySliderAtItsLimitsMatches)
         ASSERT_TRUE(range != ranges.end()) << slider.param;
         for (double limit : { range->second.first, range->second.second }) {
             for (DisplayEncodingPreset enc : kEncodings) {
-                Settings s;
+                OpenDRT::Settings s;
                 applyLook(s, LookPreset::Standard);
                 applyDisplayEncoding(s, enc);
                 s.enableContrastHigh = true;
@@ -179,13 +179,13 @@ TEST(OpenDRTModules, PurityCompressHighOffLeavesOnlyMidPurity)
     int changed = 0;
     for (int look = 0; look < kLookPresetCount; ++look) {
         for (DisplayEncodingPreset enc : kEncodings) {
-            Settings on;
+            OpenDRT::Settings on;
             applyLook(on, static_cast<LookPreset>(look));
             applyDisplayEncoding(on, enc);
-            Settings off = on;
+            OpenDRT::Settings off = on;
             off.enablePurityCompressHigh = false;
 
-            Settings limitless = on;
+            OpenDRT::Settings limitless = on;
             limitless.purityLimitLow = 1e30f;
             setOpenDrtStickshift(stick, limitless);
             const Baked bakedOff = bake(off);
@@ -213,9 +213,9 @@ TEST(OpenDRTModules, PurityCompressHighOffLeavesOnlyMidPurity)
 
 TEST(OpenDRTModules, PurityCompressHighOffIgnoresThePurityLimits)
 {
-    Settings a;
+    OpenDRT::Settings a;
     a.enablePurityCompressHigh = false;
-    Settings b = a;
+    OpenDRT::Settings b = a;
     b.purityLimitLow = 0.9f;
     b.purityLimitLowR = 0.1f;
     b.purityLimitLowG = 0.7f;

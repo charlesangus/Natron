@@ -428,28 +428,34 @@ GeoSolverEnd::commitOutput(const GeoSimSeries& series,
                            const GeoDetailConstPtr& solved,
                            bool retainOnlySolved)
 {
-    std::lock_guard<std::mutex> commit(_commitMutex);
-    if (_resetGeneration.load() != resetGeneration) {
-        return false;
-    }
-    // An edit not yet hashed is left to onNodeHashChanged, which drops what this commits.
-    const bool edited = _nodeHashKnown && (_nodeHash != series.hash);
-    const bool reset = _resetFromHashKnown && (_resetFromHash == series.hash);
-    if (edited || reset) {
-        return false;
-    }
-    if (solved) {
-        _simCache->insert(series, frame, solved);
-        if (retainOnlySolved) {
-            _simCache->retainOnly(series, frame);
+    // Written after the commit lock is released: a reset or an edit on the main thread waits on
+    // that lock, and must not wait on the disk too.
+    GeoSimCache::DeferredSpills spills;
+    {
+        std::lock_guard<std::mutex> commit(_commitMutex);
+        if (_resetGeneration.load() != resetGeneration) {
+            return false;
         }
-    }
-    QMutexLocker locker(&_outputMutex);
+        // An edit not yet hashed is left to onNodeHashChanged, which drops what this commits.
+        const bool edited = _nodeHashKnown && (_nodeHash != series.hash);
+        const bool reset = _resetFromHashKnown && (_resetFromHash == series.hash);
+        if (edited || reset) {
+            return false;
+        }
+        if (solved) {
+            _simCache->insertDeferringSpills(series, frame, solved, &spills);
+            if (retainOnlySolved) {
+                _simCache->retainOnly(series, frame);
+            }
+        }
+        QMutexLocker locker(&_outputMutex);
 
-    _outputSeries = series;
-    _outputFrame = frame;
-    _outputKept = kept;
-    _hasOutput = true;
+        _outputSeries = series;
+        _outputFrame = frame;
+        _outputKept = kept;
+        _hasOutput = true;
+    }
+    _simCache->writeDeferredSpills(&spills);
 
     return true;
 }
@@ -796,9 +802,12 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
         postSolveNote();
         {
-            QMutexLocker locker(&_outputMutex);
-            _outputKept = false;
-            _outputFrame = frame;
+            std::lock_guard<std::mutex> commit(_commitMutex);
+            if (_resetGeneration.load() == resetGeneration) {
+                QMutexLocker locker(&_outputMutex);
+                _outputKept = false;
+                _outputFrame = frame;
+            }
         }
 
         return eStatusOK;
@@ -867,7 +876,8 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         if (evaluateSource((double)s.startFrame, &previous) != eStatusOK) {
             return eStatusFailed;
         }
-        // Recorded as the output, kept, until a frame after it is solved: it is in the cache.
+        // commitOutput has no insert-only form; kept is true of the start frame once it is
+        // cached, and the first frame solved after it replaces the record.
         if (!commitOutput(series, resetGeneration, from, true, previous)) {
             return eStatusFailed;
         }

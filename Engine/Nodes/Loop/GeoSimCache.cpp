@@ -289,6 +289,30 @@ GeoSimCache::insert(const GeoSimSeries& series,
 }
 
 void
+GeoSimCache::insertDeferringSpills(const GeoSimSeries& series,
+                                   int frame,
+                                   const GeoDetailConstPtr& detail,
+                                   DeferredSpills* deferred)
+{
+    if (!detail) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    insertLocked(series, frame, detail);
+    evictLocked(Key(series, frame), &deferred->writes);
+}
+
+void
+GeoSimCache::writeDeferredSpills(DeferredSpills* deferred)
+{
+    std::vector<SpillWrite> writes;
+
+    writes.swap(deferred->writes);
+    writeSpills(writes);
+}
+
+void
 GeoSimCache::insertLocked(const GeoSimSeries& series,
                           int frame,
                           const GeoDetailConstPtr& detail)

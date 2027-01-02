@@ -1206,7 +1206,7 @@ future core work has solid ground to build on.
 | M1133 | Anchor UAT Round 2 Fixes | done | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
 | M1135 | Vector Node Icon Drawing | done | - | natron-executor-3 | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
 | M1136 | Icon Accent Style | done | M1135 | natron-executor-3 | E10 | F69 |  | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |
-| M1137 | Image Node Icons Redrawn | todo | M1136 |  | E10 | F69 |  | [M1137-image-node-icons-redrawn.md](PLAN/MILESTONES/M1137-image-node-icons-redrawn.md) |
+| M1137 | Image Node Icons Redrawn | doing | M1136 | natron-executor-3 | E10 | F69 |  | [M1137-image-node-icons-redrawn.md](PLAN/MILESTONES/M1137-image-node-icons-redrawn.md) |
 | M1138 | USD And Built-In Icons Redrawn | todo | M1137, M825, M896 |  | E10 | F69 |  | [M1138-usd-and-built-in-icons-redrawn.md](PLAN/MILESTONES/M1138-usd-and-built-in-icons-redrawn.md) |
 | M1139 | Lookdev Stage Toolset | todo | - |  | E22 | F70 |  | [M1139-lookdev-stage-toolset.md](PLAN/MILESTONES/M1139-lookdev-stage-toolset.md) |
 | M1140 | High-Res Pyro Toolset Base | todo | M1139, M896 |  | E22 | F70 |  | [M1140-high-res-pyro-toolset-base.md](PLAN/MILESTONES/M1140-high-res-pyro-toolset-base.md) |

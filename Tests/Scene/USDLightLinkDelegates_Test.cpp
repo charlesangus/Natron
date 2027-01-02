@@ -426,13 +426,25 @@ renderFrame(const DelegateCase& delegate,
     return true;
 }
 
-// Renders usda on an engine of its own. False after a gtest failure.
+// Renders usda on an engine of its own. False after a gtest failure. An engine made afresh renders a scene
+// alike every time, so a scene that several cases render fresh is rendered once, sparing the suite a
+// delegate's engine start-up and render for each repeat.
 bool
 renderFresh(const DelegateCase& delegate,
             const std::string& usda,
             Frame* frame,
             int threads = 0)
 {
+    static std::map<std::string, Frame> renders;
+    const std::string key = delegate.id + '\n' + std::to_string(threads) + '\n' + usda;
+    const std::map<std::string, Frame>::const_iterator found = renders.find(key);
+
+    if (found != renders.end()) {
+        *frame = found->second;
+
+        return true;
+    }
+
     const PXR_NS::SdfLayerRefPtr layer = parseScene(usda);
 
     if (!layer) {
@@ -443,6 +455,9 @@ renderFresh(const DelegateCase& delegate,
     const bool rendered = renderFrame(delegate, layer, &owner, threads, frame);
 
     HydraRender::release(&owner);
+    if (rendered) {
+        renders[key] = *frame;
+    }
 
     return rendered;
 }
@@ -841,8 +856,12 @@ expectLiveEditsMatchFresh(const DelegateCase& delegate,
 }
 } // anon namespace
 
+// One ctest entry runs a whole suite, and most cases render each bundled delegate several times, so the
+// cases are spread over two suites to keep each entry inside the test time budget. The separate-links case
+// sits with the constants, whose fresh renders it reuses.
+//
 // One test for every delegate, so that a failure shows what each of them does.
-TEST(USDLightLinkDelegates, TheConstantsMatchWhatEachDelegateRenders)
+TEST(USDLightLinkDelegatesPart1, TheConstantsMatchWhatEachDelegateRenders)
 {
     const std::vector<DelegateCase> delegates = bundledDelegates();
 
@@ -872,7 +891,7 @@ TEST(USDLightLinkDelegates, TheConstantsMatchWhatEachDelegateRenders)
     }
 }
 
-TEST(USDLightLinkDelegates, LightAndShadowLinksAreSeparateForDistantAndLocalLights)
+TEST(USDLightLinkDelegatesPart1, LightAndShadowLinksAreSeparateForDistantAndLocalLights)
 {
     const std::string links = lightExcludes("/World/B") + shadowExcludes("/World/A");
 
@@ -883,7 +902,7 @@ TEST(USDLightLinkDelegates, LightAndShadowLinksAreSeparateForDistantAndLocalLigh
     }
 }
 
-TEST(USDLightLinkDelegates, ALinkToAPointInstancerHoldsForAllItsInstances)
+TEST(USDLightLinkDelegatesPart2, ALinkToAPointInstancerHoldsForAllItsInstances)
 {
     for (const DelegateCase& delegate : linkingDelegates()) {
         Levels unlinked;
@@ -901,7 +920,7 @@ TEST(USDLightLinkDelegates, ALinkToAPointInstancerHoldsForAllItsInstances)
     }
 }
 
-TEST(USDLightLinkDelegates, ALinkExcludingANativeInstanceHoldsForTheInstancesNestedInIt)
+TEST(USDLightLinkDelegatesPart2, ALinkExcludingANativeInstanceHoldsForTheInstancesNestedInIt)
 {
     for (const DelegateCase& delegate : linkingDelegates()) {
         if (!linksEachInstance(delegate.id)) {
@@ -913,7 +932,7 @@ TEST(USDLightLinkDelegates, ALinkExcludingANativeInstanceHoldsForTheInstancesNes
     }
 }
 
-TEST(USDLightLinkDelegates, LinkEditsOnALiveEngineMatchAFreshRender)
+TEST(USDLightLinkDelegatesPart2, LinkEditsOnALiveEngineMatchAFreshRender)
 {
     const std::string scene = overGround(ballPair(false), distantSun(lightExcludes("/World/B")) + fillLight());
     const std::vector<LiveEdit> edits = {
@@ -939,7 +958,7 @@ TEST(USDLightLinkDelegates, LinkEditsOnALiveEngineMatchAFreshRender)
     }
 }
 
-TEST(USDLightLinkDelegates, InstanceEditsOnALiveEngineMatchAFreshRender)
+TEST(USDLightLinkDelegatesPart2, InstanceEditsOnALiveEngineMatchAFreshRender)
 {
     const std::string scene = overGround(ballPrim("A", -kBallX, true), distantSun(lightExcludes("/World/B")));
     const std::vector<LiveEdit> edits = {
@@ -963,7 +982,7 @@ TEST(USDLightLinkDelegates, InstanceEditsOnALiveEngineMatchAFreshRender)
     }
 }
 
-TEST(USDLightLinkDelegates, CyclesRendersALinkedDomeLightAsAnUnlinkedOne)
+TEST(USDLightLinkDelegatesPart2, CyclesRendersALinkedDomeLightAsAnUnlinkedOne)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -1246,7 +1265,7 @@ expectGridQuad(const LinkGrid& grid,
 } // anon namespace
 
 // Six lights give 63 combinations that leave out at least one of them, which is all that Cycles numbers.
-TEST(USDLightLinkDelegates, CyclesKeepsEveryLinkWhenTheCombinationsJustFit)
+TEST(USDLightLinkDelegatesPart2, CyclesKeepsEveryLinkWhenTheCombinationsJustFit)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -1271,7 +1290,7 @@ TEST(USDLightLinkDelegates, CyclesKeepsEveryLinkWhenTheCombinationsJustFit)
 
 // A seventh light that leaves out every quad makes the 64 combinations of the other six one too many. The last of
 // them in Cycles' order has no set, so it is lit by every light, the seventh among them.
-TEST(USDLightLinkDelegates, CyclesLightsTheCombinationPastTheLimitByEveryLight)
+TEST(USDLightLinkDelegatesPart2, CyclesLightsTheCombinationPastTheLimitByEveryLight)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;

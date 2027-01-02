@@ -74,7 +74,7 @@ lightInput(const PXR_NS::UsdPrim& prim,
 
 } // anon namespace
 
-TEST(DelegateLightFeatures, IntegratorReproducesTheDiskAndRectLevels)
+TEST(DelegateLightFeaturesPart1, IntegratorReproducesTheDiskAndRectLevels)
 {
     std::size_t checked = 0;
     for (const LightCase& c : lightCases("unused.exr", 1.)) {
@@ -119,7 +119,7 @@ TEST(DelegateLightFeatures, IntegratorReproducesTheDiskAndRectLevels)
     EXPECT_EQ(4u, checked);
 }
 
-TEST(DelegateLightFeatures, ShapingReferencesMatchHandValues)
+TEST(DelegateLightFeaturesPart1, ShapingReferencesMatchHandValues)
 {
     EXPECT_NEAR(1., coneFactor(5., 20., 0.5), 1e-12);
     EXPECT_NEAR(0.84375, coneFactor(12.5, 20., 0.5), 1e-12);
@@ -161,7 +161,7 @@ TEST(DelegateLightFeatures, ShapingReferencesMatchHandValues)
     EXPECT_LT(cool[0], cool[2]);
 }
 
-TEST(DelegateLightFeatures, IesFileHoldsTheProfile)
+TEST(DelegateLightFeaturesPart1, IesFileHoldsTheProfile)
 {
     IesProfile profile;
     profile.angles = { 0., 90., 180. };
@@ -277,7 +277,7 @@ sampleDome(const DomeTexture& texture,
 
 } // anon namespace
 
-TEST(DelegateLightFeatures, DomeTexturesHoldTheEnvironmentAtEachAxis)
+TEST(DelegateLightFeaturesPart1, DomeTexturesHoldTheEnvironmentAtEachAxis)
 {
     const PXR_NS::GfVec3d away = environmentColour(PXR_NS::GfVec3d(0., 0., -1.));
     const PXR_NS::GfVec3d toward = environmentColour(PXR_NS::GfVec3d(0., 0., 1.));
@@ -309,7 +309,7 @@ TEST(DelegateLightFeatures, DomeTexturesHoldTheEnvironmentAtEachAxis)
     }
 }
 
-TEST(DelegateLightFeatures, DomeMappingsInvertEachOther)
+TEST(DelegateLightFeaturesPart1, DomeMappingsInvertEachOther)
 {
     const DomeTextureFormatEnum formats[] = { eDomeTextureFormatLatlong, eDomeTextureFormatMirroredBall, eDomeTextureFormatAngular, eDomeTextureFormatCubeMapVerticalCross };
     const PXR_NS::GfVec3d directions[] = { PXR_NS::GfVec3d(0.3, 0.4, 0.866), PXR_NS::GfVec3d(-0.7, 0.2, 0.3), PXR_NS::GfVec3d(0.1, -0.8, -0.4), PXR_NS::GfVec3d(0.5, 0.5, -0.6) };
@@ -440,8 +440,18 @@ struct WeightedScene {
     std::string usda;
 };
 
+// Groups of cases that share no frame with another group, so that a delegate's cases can be spread
+// over several tests without rendering any frame twice.
+enum FeatureSetEnum {
+    eFeatureSetLightInputs,
+    eFeatureSetSpotShaping,
+    eFeatureSetIes,
+    eFeatureSetShadowsAndDomes,
+};
+
 struct FeatureCase {
     std::string name;
+    FeatureSetEnum set = eFeatureSetLightInputs;
     std::string usda;
     int size = kSize;
     std::vector<FeatureProbe> probes;
@@ -705,6 +715,12 @@ std::vector<FeatureCase>
 featureCases(const FeatureFixtures& fixtures)
 {
     std::vector<FeatureCase> cases;
+    std::size_t grouped = 0;
+    const auto group = [&cases, &grouped](FeatureSetEnum set) {
+        for (; grouped < cases.size(); ++grouped) {
+            cases[grouped].set = set;
+        }
+    };
     const std::string none;
 
     {
@@ -764,6 +780,7 @@ featureCases(const FeatureFixtures& fixtures)
         off.referenceFloor = 0.05 * kDiffuseLevel;
         cases.push_back(off.expect(matches(), matches(), matches()));
     }
+    group(eFeatureSetLightInputs);
 
     const double spot = spotIntensity();
     const std::string unshapedSpot = litCard(spotLight(none, spot), 1., spotCard());
@@ -799,6 +816,7 @@ featureCases(const FeatureFixtures& fixtures)
                                     litCard(spotLight("        float inputs:shaping:focus = 4\n", spot), 1., spotCard()), unshapedFloor(angles, spot, false))
                             .expect(ignoredFeature("Storm's lighting has no focus tint"), matches(), ignoredFeature("MoonRay's spot light has no focus")));
     }
+    group(eFeatureSetSpotShaping);
     {
         const IesProfile& profile = fixtures.profile;
         const std::vector<double> angles = { 5., 15., 25. };
@@ -833,6 +851,7 @@ featureCases(const FeatureFixtures& fixtures)
             cases[i].within(0.08, "Cycles interpolates IES profiles cubically between their angles where the reference is linear, which on this 45 degree profile parts them by up to 7%");
         }
     }
+    group(eFeatureSetIes);
 
     {
         CardOptions shaded;
@@ -879,6 +898,7 @@ featureCases(const FeatureFixtures& fixtures)
                                 .expect(latlongOnly, cycles, latlongOnly));
         }
     }
+    group(eFeatureSetShadowsAndDomes);
 
     return cases;
 }
@@ -959,11 +979,15 @@ void
 expectFeatures(const char* delegate,
                const std::string& renderer,
                const RenderSettings& settings,
-               Expectation FeatureCase::* expectation)
+               Expectation FeatureCase::* expectation,
+               const std::vector<FeatureSetEnum>& sets = { eFeatureSetLightInputs, eFeatureSetSpotShaping, eFeatureSetIes, eFeatureSetShadowsAndDomes })
 {
     const FeatureFixtures fixtures;
     FrameCache cache(renderer, settings);
     for (const FeatureCase& c : featureCases(fixtures)) {
+        if (std::find(sets.begin(), sets.end(), c.set) == sets.end()) {
+            continue;
+        }
         const Expectation& e = c.*expectation;
         const std::vector<float>* frame = cache.frame(c.usda, c.size);
         if (!frame) {
@@ -1059,7 +1083,7 @@ expectFeatures(const char* delegate,
 }
 } // anon namespace
 
-TEST(DelegateLightFeatures, StormMatchesUsdLux)
+TEST(DelegateLightFeaturesPart1, StormMatchesUsdLux)
 {
     if (!stormOrSkip()) {
         return;
@@ -1067,7 +1091,7 @@ TEST(DelegateLightFeatures, StormMatchesUsdLux)
     expectFeatures("Storm", kRenderDelegateStormId, RenderSettings(), &FeatureCase::storm);
 }
 
-TEST(DelegateLightFeatures, CyclesMatchesUsdLux)
+TEST(DelegateLightFeaturesPart1, CyclesMatchesUsdLux)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -1075,10 +1099,20 @@ TEST(DelegateLightFeatures, CyclesMatchesUsdLux)
     expectFeatures("Cycles", kRenderDelegateCyclesId, cyclesSettings(true), &FeatureCase::cycles);
 }
 
-TEST(DelegateLightFeatures, MoonRayMatchesUsdLux)
+// One ctest entry runs a whole suite, and MoonRay's cases together render longer than the test time
+// budget allows one entry, so they are split over two suites by sets that share no frame.
+TEST(DelegateLightFeaturesPart2, MoonRayMatchesUsdLuxOnLightInputsAndSpotShaping)
 {
     if (!moonRayOrSkip()) {
         return;
     }
-    expectFeatures("MoonRay", kMoonRayRendererId, moonRaySettings(), &FeatureCase::moonRay);
+    expectFeatures("MoonRay", kMoonRayRendererId, moonRaySettings(), &FeatureCase::moonRay, { eFeatureSetLightInputs, eFeatureSetSpotShaping });
+}
+
+TEST(DelegateLightFeaturesPart3, MoonRayMatchesUsdLuxOnIesShadowsAndDomes)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    expectFeatures("MoonRay", kMoonRayRendererId, moonRaySettings(), &FeatureCase::moonRay, { eFeatureSetIes, eFeatureSetShadowsAndDomes });
 }

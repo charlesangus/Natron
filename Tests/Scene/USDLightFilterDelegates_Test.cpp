@@ -813,8 +813,8 @@ renderGraphFresh(const DelegateCase& delegate,
 }
 } // anon namespace
 
-// The node-driven cases need a project for their nodes. The probe's own case shares their fixture, as gtest
-// takes one fixture per suite and the suite's ctest entry is what requires every bundled delegate.
+// The node-driven cases need a project for their nodes; the probe's case shares the fixture, as each part's
+// ctest entry is what requires every bundled delegate.
 class USDLightFilterDelegates
     : public BaseTest {
 protected:
@@ -848,8 +848,14 @@ protected:
     }
 };
 
+// One ctest entry runs a whole suite, and every case renders each bundled delegate several times, so the
+// probe's case and the node-driven ones, which take about as long, are split over two suites to keep each
+// entry inside the test time budget.
+class USDLightFilterDelegatesPart1 : public USDLightFilterDelegates { };
+class USDLightFilterDelegatesPart2 : public USDLightFilterDelegates { };
+
 // One test for every delegate, so that a failure shows what each of them does.
-TEST_F(USDLightFilterDelegates, TheConstantsMatchWhatEachDelegateRenders)
+TEST_F(USDLightFilterDelegatesPart1, TheConstantsMatchWhatEachDelegateRenders)
 {
     const std::vector<DelegateCase> delegates = bundledDelegates();
     const bool typedAvailable = typedFilterAvailable();
@@ -891,7 +897,7 @@ TEST_F(USDLightFilterDelegates, TheConstantsMatchWhatEachDelegateRenders)
     }
 }
 
-TEST_F(USDLightFilterDelegates, NodeAuthoredFiltersRenderAsTheConstantsSay)
+TEST_F(USDLightFilterDelegatesPart2, NodeAuthoredFiltersRenderAsTheConstantsSay)
 {
     FilterGraph graph;
     ASSERT_TRUE(makeGraph(&graph));
@@ -948,7 +954,7 @@ TEST_F(USDLightFilterDelegates, NodeAuthoredFiltersRenderAsTheConstantsSay)
     }
 }
 
-TEST_F(USDLightFilterDelegates, AFalloffEditOnALiveEngineMatchesAFreshRender)
+TEST_F(USDLightFilterDelegatesPart2, AFalloffEditOnALiveEngineMatchesAFreshRender)
 {
     FilterGraph graph;
     ASSERT_TRUE(makeGraph(&graph));
@@ -991,7 +997,7 @@ TEST_F(USDLightFilterDelegates, AFalloffEditOnALiveEngineMatchesAFreshRender)
 
 // The filter sits beside the excluded ball under /World, so the render shows whether its Excludes path
 // still names the ball once the filter is placed under the light.
-TEST_F(USDLightFilterDelegates, AFilterInputRendersAsTheKnobAttachedFilter)
+TEST_F(USDLightFilterDelegatesPart2, AFilterInputRendersAsTheKnobAttachedFilter)
 {
     static const char* const kNestedFilterPath = "/World/Decay";
     FilterGraph graph;

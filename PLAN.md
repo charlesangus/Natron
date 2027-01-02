@@ -1292,7 +1292,7 @@ future core work has solid ground to build on.
 | M1220 | Storm MaterialX Live UDIM Textures | todo | - |  |  |  |  | [M1220-storm-materialx-live-udim-textures.md](PLAN/MILESTONES/M1220-storm-materialx-live-udim-textures.md) |
 | M1221 | Concave Faces Display Correctly | todo | - |  |  |  |  | [M1221-concave-faces-display-correctly.md](PLAN/MILESTONES/M1221-concave-faces-display-correctly.md) |
 | M1222 | USDScatterInstances Remove Overlaps | todo | M792, M793 |  |  |  |  | [M1222-usdscatterinstances-remove-overlaps.md](PLAN/MILESTONES/M1222-usdscatterinstances-remove-overlaps.md) |
-| M1223 | Lint On Pushes To Main | todo | - |  | E2 |  |  | [M1223-lint-on-pushes-to-main.md](PLAN/MILESTONES/M1223-lint-on-pushes-to-main.md) |
+| M1223 | Lint On Pushes To Main | doing | - | natron-executor-1 | E2 |  |  | [M1223-lint-on-pushes-to-main.md](PLAN/MILESTONES/M1223-lint-on-pushes-to-main.md) |
 
 # Epics
 

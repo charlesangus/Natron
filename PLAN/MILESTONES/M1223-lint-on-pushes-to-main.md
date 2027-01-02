@@ -27,3 +27,4 @@ M1058 - Leaner CI removed every push-to-main trigger, Lint among them, so two PR
   - size: M
 
 **Verification gate:** PR CI green. After the merge, the push to `main` produces a green `Lint` run (event `push`) whose Format step diffed against the push's `before` sha, and no `Build and test` or cache-warm run started for that push.
+- 2027-01-02 — Claimed by natron-executor-1 at the user's request, to merge after F38 - Scene Authoring And Lighting. Overlaps M388 - Docs Site Scaffold in `checks.yml` (it adds a Docs job; this changes `on:`, concurrency and the Format step); started anyway, second to land rebases (user rule 2026-12-31).

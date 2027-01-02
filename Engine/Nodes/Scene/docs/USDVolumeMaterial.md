@@ -93,34 +93,44 @@ The controls follow the principled volume model. Where a renderer cannot honour
 a control exactly the node writes the nearest mapping, and the control's tooltip
 says what it is.
 
-| Control | Default | Cycles | MoonRay | Storm |
-|---|---|---|---|---|
-| Density | 1 | `density` | `attenuation_intensity` | scales extinction and scattering |
-| Color | 0.5 grey | `color` | `diffuse_color`, Color divided by the extinction colour | luminance only, plus a fill glow of the colour |
-| Absorption Color | black | `absorption_color` | `attenuation_color`, the extinction colour | luminance only |
-| Anisotropy | 0 | `anisotropy` | `anisotropy` | Henyey-Greenstein phase |
-| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid: Emission Color; Ramp: `RampMap` of the emission grid into `emission_color`; Blackbody: `RampMap` of the Planck colour into `emission_color` | as Cycles, Blackbody by the Planck function |
-| Emission Strength | 0 | `emission_strength`, times the emission grid in the Grid mode | `emission_intensity` | scales the emission |
-| Emission Color | white | `emission_color` | `emission_color` | emission colour |
-| Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | `RampMap`, 20 evenly spaced colours | 16 evenly spaced stops |
-| Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | the `RampMap` positions | maps the grid onto the stops |
-| Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read |
-| Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read |
-| Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read |
-| Temperature Field | `temperature` | the attribute read in the Blackbody mode | `OpenVdbMap` `grid_name` | the field read in the Blackbody mode |
-| Kelvin Min | 0 | `map_range` `to_min`, `clamp` `min` | the ramp's first colour | the kelvin of 0, a clamp bound |
-| Kelvin Max | 3000 | `map_range` `to_max`, `clamp` `max` | the ramp's last colour | the kelvin of 1, a clamp bound |
-| Intensity | 1 | times the blackbody's luminance | `emission_intensity` | scales the blackbody's light |
-| Normalize | on | writes or leaves out `CyclesKelvin` | the ramp's positions, 0 to 1 or kelvin | `blackbodyNormalize` |
-| Second Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read |
-| Second Emission Mode | Color | Color: grid x Second Emission Color; Ramp: colour from the ramp | as Cycles, the ramp a `RampMap` | as Cycles |
-| Second Emission Color | white | the colour scaled by the grid | the `OpMap` factor | the colour scaled by the grid |
-| Second Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | `RampMap`, 20 evenly spaced colours | 16 evenly spaced stops |
-| Second Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | the `RampMap` positions | maps the grid onto the stops |
-| Second Emission Strength | 1 | scales the second emission | scales the second emission | `secondEmissionStrength` |
-| Scatter Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read |
-| Scatter Emission Color | orange (1, 0.45, 0.15) | the colour scaled by the grid | the `OpMap` factor | `scatterEmissionColor` |
-| Scatter Emission Strength | 1 | scales the scatter emission | scales the scatter emission | `scatterEmissionStrength` |
+| Control | Default | Cycles | MoonRay | Storm | Natron Utility |
+|---|---|---|---|---|---|
+| Density | 1 | `density` | `attenuation_intensity` | scales extinction and scattering | honoured |
+| Color | 0.5 grey | `color` | `diffuse_color`, Color divided by the extinction colour | luminance only, plus a fill glow of the colour | honoured, the albedo in every channel |
+| Absorption Color | black | `absorption_color` | `attenuation_color`, the extinction colour | luminance only | honoured, per channel |
+| Anisotropy | 0 | `anisotropy` | `anisotropy` | Henyey-Greenstein phase | honoured, clamped to -0.99 to 0.99 |
+| Emission Mode | Grid | Grid: grid x Emission Color; Ramp: colour from the ramp; Blackbody: `blackbody` | Grid: Emission Color; Ramp: `RampMap` of the emission grid into `emission_color`; Blackbody: `RampMap` of the Planck colour into `emission_color` | as Cycles, Blackbody by the Planck function | Grid and Ramp honoured; Blackbody ignored |
+| Emission Strength | 0 | `emission_strength`, times the emission grid in the Grid mode | `emission_intensity` | scales the emission | honoured |
+| Emission Color | white | `emission_color` | `emission_color` | emission colour | honoured; not read in the Ramp mode |
+| Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | `RampMap`, 20 evenly spaced colours | 16 evenly spaced stops | honoured, as Storm's 16 stops |
+| Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | the `RampMap` positions | maps the grid onto the stops | honoured |
+| Density Grid | `density` | `density_attribute` | always the field bound as `field:density` | the field read | honoured |
+| Emission Grid | empty | the attribute read | the field bound as `field:emission`, else the density field | the field read | honoured |
+| Emission Color Field | empty | the attribute whose colour is `emission_color` | ignored: the field bound as `field:emission` | the colour field read | ignored |
+| Temperature Field | `temperature` | the attribute read in the Blackbody mode | `OpenVdbMap` `grid_name` | the field read in the Blackbody mode | ignored |
+| Kelvin Min | 0 | `map_range` `to_min`, `clamp` `min` | the ramp's first colour | the kelvin of 0, a clamp bound | ignored |
+| Kelvin Max | 3000 | `map_range` `to_max`, `clamp` `max` | the ramp's last colour | the kelvin of 1, a clamp bound | ignored |
+| Intensity | 1 | times the blackbody's luminance | `emission_intensity` | scales the blackbody's light | ignored |
+| Normalize | on | writes or leaves out `CyclesKelvin` | the ramp's positions, 0 to 1 or kelvin | `blackbodyNormalize` | ignored |
+| Second Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read | ignored |
+| Second Emission Mode | Color | Color: grid x Second Emission Color; Ramp: colour from the ramp | as Cycles, the ramp a `RampMap` | as Cycles | ignored |
+| Second Emission Color | white | the colour scaled by the grid | the `OpMap` factor | the colour scaled by the grid | ignored |
+| Second Emission Color Ramp | black, red, orange, yellow-white | `rgb_ramp`, 256 evenly spaced colours | `RampMap`, 20 evenly spaced colours | 16 evenly spaced stops | ignored |
+| Second Emission Range | 0 to 1 | `map_range` `from_min`, `from_max` | the `RampMap` positions | maps the grid onto the stops | ignored |
+| Second Emission Strength | 1 | scales the second emission | scales the second emission | `secondEmissionStrength` | ignored |
+| Scatter Emission Field | empty | the attribute read | `OpenVdbMap` `grid_name` | the field read | ignored |
+| Scatter Emission Color | orange (1, 0.45, 0.15) | the colour scaled by the grid | the `OpMap` factor | `scatterEmissionColor` | ignored |
+| Scatter Emission Strength | 1 | scales the scatter emission | scales the scatter emission | `scatterEmissionStrength` | ignored |
+
+Natron Utility reads the Storm shader's inputs. It honours Density, Color,
+Absorption Color, Anisotropy, the Grid and Ramp emission modes with Emission
+Strength, Emission Color, Emission Color Ramp and Emission Range, and the
+Density Grid and Emission Grid, on the CPU and the GPU. It does not compute a
+blackbody colour, does not read an Emission Color Field, and adds no second or
+scatter emission, so those controls change nothing in its render. Storm's fill
+glow of Color is not added either: in the Ray Render Mode Utility lights the
+volume, so its colour comes from the light it scatters. In Raster it is unlit,
+showing only its darkening and emission (see USDRender).
 
 **Density** multiplies the density grid's values: 0 leaves only the emission.
 

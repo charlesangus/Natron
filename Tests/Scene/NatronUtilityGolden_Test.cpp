@@ -56,6 +56,8 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDFogBox.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
@@ -487,6 +489,103 @@ writeNearFarSpheresScene(const std::string& scenePath)
     return file.write(usda.data(), (qint64)usda.size()) == (qint64)usda.size();
 }
 
+bool
+writeUsda(const std::string& scenePath,
+          const std::string& usda)
+{
+    QFile file(QString::fromStdString(scenePath));
+
+    if (!file.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+
+    return file.write(usda.data(), (qint64)usda.size()) == (qint64)usda.size();
+}
+
+// The committed smoke sphere, unbound so it takes the viewer's default volume material, lit from
+// the upper right and front by a small sphere light, before a grey backdrop that shows its
+// transmittance and the light it lets through.
+bool
+writeSmokeScene(const std::string& scenePath)
+{
+    const std::string usda = std::string("#usda 1.0\n"
+                                         "(\n"
+                                         "    defaultPrim = \"World\"\n"
+                                         "    upAxis = \"Y\"\n"
+                                         ")\n"
+                                         "def Xform \"World\" {\n"
+                                         "    def Camera \"Cam\" {\n"
+                                         "        float focalLength = 35\n"
+                                         "        double3 xformOp:translate = (-0.625, 0, 4)\n"
+                                         "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                         "    }\n"
+                                         "    def Volume \"Smoke\" {\n"
+                                         "        rel field:density = </World/Smoke/density>\n"
+                                         "        def OpenVDBAsset \"density\" {\n"
+                                         "            asset filePath = @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb@\n"
+                                         "            token fieldName = \"density\"\n"
+                                         "        }\n"
+                                         "    }\n")
+        + diffuseMaterial("Grey", "(0.5, 0.5, 0.5)")
+        + "    def Mesh \"Backdrop\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+          "        int[] faceVertexCounts = [4]\n"
+          "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+          "        point3f[] points = [(-4, -3, -1), (3, -3, -1), (3, 3, -1), (-4, 3, -1)]\n"
+          "        uniform token subdivisionScheme = \"none\"\n"
+          "        rel material:binding = </World/Grey>\n"
+          "    }\n"
+          "    def SphereLight \"Key\" {\n"
+          "        float inputs:intensity = 2000\n"
+          "        float inputs:radius = 0.1\n"
+          "        double3 xformOp:translate = (1, 1.5, 2)\n"
+          "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+          "    }\n"
+          "}\n";
+
+    return writeUsda(scenePath, usda);
+}
+
+// A spot above the fog box shining straight down through a square hole in a horizontal card at
+// y = 3, above the box and out of the camera's view: the hole lets a shaft about 3 units wide down
+// the middle of the haze, and the card shadows the haze to either side of it.
+bool
+writeShaftScene(const std::string& scenePath)
+{
+    const std::string usda = "#usda 1.0\n"
+                             "(\n"
+                             "    defaultPrim = \"World\"\n"
+                             "    upAxis = \"Y\"\n"
+                             ")\n"
+                             "def Xform \"World\" {\n"
+                             "    def Camera \"Cam\" {\n"
+                             "        float focalLength = 35\n"
+                             "        double3 xformOp:translate = (0, 0, 10)\n"
+                             "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                             "    }\n"
+                             "    def Mesh \"Card\" {\n"
+                             "        int[] faceVertexCounts = [4, 4, 4, 4]\n"
+                             "        int[] faceVertexIndices = [0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]\n"
+                             "        point3f[] points = [(-5, 3, -5), (5, 3, -5), (5, 3, 5), (-5, 3, 5), "
+                             "(-0.75, 3, -0.75), (0.75, 3, -0.75), (0.75, 3, 0.75), (-0.75, 3, 0.75)]\n"
+                             "        float3[] extent = [(-5, 3, -5), (5, 3, 5)]\n"
+                             "        uniform token subdivisionScheme = \"none\"\n"
+                             "        uniform bool doubleSided = 1\n"
+                             "    }\n"
+                             "    def SphereLight \"Spot\" (\n"
+                             "        prepend apiSchemas = [\"ShapingAPI\"]\n"
+                             "    ) {\n"
+                             "        float inputs:intensity = 20000\n"
+                             "        float inputs:radius = 0.1\n"
+                             "        float inputs:shaping:cone:angle = 25\n"
+                             "        double3 xformOp:translate = (0, 6, 0)\n"
+                             "        float3 xformOp:rotateXYZ = (-90, 0, 0)\n"
+                             "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                             "    }\n"
+                             "}\n";
+
+    return writeUsda(scenePath, usda);
+}
+
 #ifdef NATRON_HAVE_GPU
 // Puts a GPU context of the test's own in the application's place while it lives, able to pick a
 // CPU-type device.
@@ -638,9 +737,71 @@ protected:
         HydraRender::releaseAll();
     }
 
-    // USDRead of scene, the reference scene by default, through a USDRenderSettings framing its
-    // camera at the golden window's size, into a Natron Utility USDRender.
-    NodePtr createRender(const std::string& scene = kFixture)
+    // The smoke sphere under its light, on device.
+    void checkSmoke(const char* device,
+                    const std::string& caseName)
+    {
+        QTemporaryDir dir;
+
+        ASSERT_TRUE(dir.isValid());
+        const std::string scene = dir.filePath(QString::fromUtf8("smoke.usda")).toStdString();
+
+        ASSERT_TRUE(writeSmokeScene(scene));
+        setUtilitySettings(device, false);
+
+        NodePtr render = createRender(scene, false);
+
+        ASSERT_TRUE(render != nullptr);
+        GoldenPlaneAcceptance acceptance;
+
+        acceptance["depth"] = sameDepth;
+        acceptance["rgba"] = sameColour;
+        EXPECT_TRUE(checkGolden(render, kGroup, caseName, 0, 1., acceptance));
+        HydraRender::releaseAll();
+    }
+
+    // A USDFogBox of Size (6, 4, 2) and Density 0.5 at the origin, the spot shining down into it
+    // through the card's hole, on device.
+    void checkFogBoxShaft(const char* device,
+                          const std::string& caseName)
+    {
+        QTemporaryDir dir;
+
+        ASSERT_TRUE(dir.isValid());
+        const std::string scene = dir.filePath(QString::fromUtf8("shaft.usda")).toStdString();
+
+        ASSERT_TRUE(writeShaftScene(scene));
+        setUtilitySettings(device, false);
+
+        NodePtr fog = createNode(QString::fromUtf8(PLUGINID_NATRON_USDFOGBOX));
+
+        ASSERT_TRUE(fog != nullptr) << "USDFogBox is not registered";
+        KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(fog->getKnobByName(kUSDFogBoxParamSize));
+        KnobDoublePtr density = std::dynamic_pointer_cast<KnobDouble>(fog->getKnobByName(kUSDFogBoxParamDensity));
+
+        ASSERT_TRUE(size && density) << "missing USDFogBox knobs";
+        size->setValue(6., ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+        size->setValue(4., ViewSpec::all(), 1, eValueChangedReasonUserEdited, 0);
+        size->setValue(2., ViewSpec::all(), 2, eValueChangedReasonUserEdited, 0);
+        density->setValue(0.5, ViewSpec::all(), 0, eValueChangedReasonUserEdited, 0);
+
+        NodePtr render = createRender(scene, false, fog);
+
+        ASSERT_TRUE(render != nullptr);
+        GoldenPlaneAcceptance acceptance;
+
+        acceptance["depth"] = sameDepth;
+        acceptance["rgba"] = sameColour;
+        EXPECT_TRUE(checkGolden(render, kGroup, caseName, 0, 1., acceptance));
+        HydraRender::releaseAll();
+    }
+
+    // USDRead of scene, the reference scene by default, merged under extraScene when there is one,
+    // through a USDRenderSettings framing its camera at the golden window's size, into a Natron
+    // Utility USDRender.
+    NodePtr createRender(const std::string& scene = kFixture,
+                         bool withHeadlight = true,
+                         const NodePtr& extraScene = NodePtr())
     {
         NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
@@ -661,8 +822,9 @@ protected:
             return NodePtr();
         }
         file->setValue(scene);
-        // The scenes have no lights, so only the headlight gives the colour goldens lit shading.
-        headlight->setValue(true);
+        // The surface scenes have no lights, so only the headlight gives their colour goldens lit
+        // shading; the volume scenes bring their own light and keep the headlight out of the haze.
+        headlight->setValue(withHeadlight);
         if (!RenderSettingsTestUtils::configure(settings, "/World/Cam", kGoldenWidth, kGoldenHeight)) {
             return NodePtr();
         }
@@ -681,7 +843,20 @@ protected:
 
             return NodePtr();
         }
-        connectNodes(reader, settings, 0, true);
+        if (extraScene) {
+            NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+
+            if (!merge) {
+                ADD_FAILURE() << "USDMerge is not registered";
+
+                return NodePtr();
+            }
+            connectNodes(reader, merge, 0, true);
+            connectNodes(extraScene, merge, 1, true);
+            connectNodes(merge, settings, 0, true);
+        } else {
+            connectNodes(reader, settings, 0, true);
+        }
         connectNodes(settings, render, 0, true);
 
         return render;
@@ -761,5 +936,47 @@ TEST_F(NatronUtilityGoldenTest, DisplacedPlaneGpu)
         GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
     }
     checkDisplacedPlane(kUtilityDeviceGpu, "displacement_gpu");
+}
+#endif // NATRON_HAVE_GPU
+
+TEST_F(NatronUtilityGoldenTest, VolumeCpu)
+{
+    checkSmoke(kUtilityDeviceCpu, "volume_smoke_cpu");
+}
+
+#ifdef NATRON_HAVE_GPU
+TEST_F(NatronUtilityGoldenTest, VolumeGpu)
+{
+    OwnGpuContext gpu;
+
+    GPUTEST_DEVICE_OR_SKIP(gpu.unavailable.empty(), gpu.unavailable);
+
+    const std::string missing = WavefrontGpu::missingSupport(*gpu.runtime());
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
+    }
+    checkSmoke(kUtilityDeviceGpu, "volume_smoke_gpu");
+}
+#endif // NATRON_HAVE_GPU
+
+TEST_F(NatronUtilityGoldenTest, FogBoxShaftCpu)
+{
+    checkFogBoxShaft(kUtilityDeviceCpu, "fog_box_shaft_cpu");
+}
+
+#ifdef NATRON_HAVE_GPU
+TEST_F(NatronUtilityGoldenTest, FogBoxShaftGpu)
+{
+    OwnGpuContext gpu;
+
+    GPUTEST_DEVICE_OR_SKIP(gpu.unavailable.empty(), gpu.unavailable);
+
+    const std::string missing = WavefrontGpu::missingSupport(*gpu.runtime());
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
+    }
+    checkFogBoxShaft(kUtilityDeviceGpu, "fog_box_shaft_gpu");
 }
 #endif // NATRON_HAVE_GPU

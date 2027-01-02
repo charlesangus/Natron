@@ -99,6 +99,10 @@ match Ray's exactly:
 - Depth, `primId` and `instanceId` take the pixel's heaviest sample, as in
   Ray; they are never averaged.
 - Large frames are drawn in tiles the GPU can hold.
+- Volumes are marched unlit: they darken what lies behind them by their
+  density, tinted by Absorption Color, and add their emission, but no light,
+  dome or shadow reaches them, so a spot through fog draws no shaft and
+  Volume Dome Ambient changes nothing. Render in Ray to light them.
 
 Raster needs the GPU and the Camera projection. A frame that cannot use it
 renders as Ray and the node warns "Render Mode is Raster, but the frame was

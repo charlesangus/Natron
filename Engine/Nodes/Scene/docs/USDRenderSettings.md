@@ -149,8 +149,9 @@ with no settings says only that.
   each dome adds its average colour, times the volume's colour, evenly from
   every direction, unshadowed by surfaces and dimmed only where the volume
   already shadows itself from another light. Off, only the other lights and
-  the volume's emission light it. Changing either re-renders without
-  rebuilding the scene.
+  the volume's emission light it. In the Raster Render Mode volumes are not
+  lit at all, so only Volume Step Rate applies there. Changing either
+  re-renders without rebuilding the scene.
 - Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
   and Deformation Motion Blur to turn each kind of motion off. The shutter is
   the render camera's (see Override Shutter above).

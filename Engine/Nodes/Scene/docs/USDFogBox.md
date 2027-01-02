@@ -54,4 +54,22 @@ volume, as in USDXformPrim; the material and the guide move with it.
 A Prim Path that is not an absolute prim path sets a node error and the scene
 action fails, as does a missing volume shader.
 
+## Natron Utility
+
+Natron Utility renders the fog box exactly, from its primvars, with no voxels.
+A ray steps through the box Step Size x Volume Step Rate apart (the render
+setting, 0.25 by default), or the diagonal / 64 x Volume Step Rate when Step
+Size is 0; the box's noise is sampled at every step, so a smaller rate follows
+finer noise and takes longer. The haze thins the light reaching each sample by
+its density towards every light, so a spot light shining through an opening in
+a surface draws a lit shaft and the haze in the surface's shadow stays dark.
+With Volume Dome Ambient on, a dome light adds its average colour x Color to
+the haze from every direction; off, only the other lights and the haze's own
+emission light it.
+
+In the Raster Render Mode the haze is marched unlit: it dims what lies behind
+it by its density and adds its emission, but draws no shaft and takes no light
+from any light or dome. Render in Ray for shafts. Raster on the CPU, or on a
+GPU that cannot draw the frame, renders as Ray, and the haze is lit.
+
 Tolerance: none recorded.

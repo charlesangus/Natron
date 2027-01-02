@@ -44,6 +44,7 @@
 
 #define kGeoScatterParamGroup "group"
 #define kGeoScatterParamGenerate "generate"
+#define kGeoScatterParamScatterOnVoxelsIndependently "scatterOnVoxelsIndependently"
 #define kGeoScatterParamForceTotalCount "forceTotalCount"
 #define kGeoScatterParamTotalCount "totalCount"
 #define kGeoScatterParamDensityScale "densityScale"
@@ -51,6 +52,7 @@
 #define kGeoScatterParamDensityAttribute "densityAttribute"
 #define kGeoScatterParamOverridePrimArea "overridePrimArea"
 #define kGeoScatterParamPrimArea "primArea"
+#define kGeoScatterParamUseAreaFor2DVolumes "useAreaFor2DVolumes"
 #define kGeoScatterParamDensityTextureChannel "densityTextureChannel"
 #define kGeoScatterParamUVAttribute "UVAttribute"
 #define kGeoScatterParamCountPerPrimAttribute "countPerPrimAttribute"
@@ -107,6 +109,9 @@ enum GeoScatterTextureChannelEnum {
 struct GeoScatterParams {
     std::string group;
     GeoScatterGenerateEnum generate = eGeoScatterGenerateByDensity;
+    // By Density: each voxel of a volume rounds and places its own points, so a density change
+    // elsewhere in the volume leaves them alone. Force Total Count does not apply with it.
+    bool scatterOnVoxelsIndependently = false;
     bool forceTotalCount = true;
     int totalCount = 5000;
     double densityScale = 10.;
@@ -115,6 +120,8 @@ struct GeoScatterParams {
     bool overridePrimArea = false;
     // A number, or the name of a numeric primitive attribute.
     std::string primArea = "1";
+    // A volume one voxel thick along an axis takes the density per unit of area instead of volume.
+    bool useAreaFor2DVolumes = false;
     std::string uvAttribute = "uv";
     // A whole number, or the name of a numeric primitive attribute.
     std::string countPerPrimAttribute = "10";
@@ -163,18 +170,21 @@ GeoMatrix4 geoScatterPlaneMatrix(const GeoScatterParams& params);
 /**
  * @brief Appends to @p output points scattered over the polygons and curves (polylines and
  * Bezier curves) of @p input that params.group selects, by area on polygons and by length on
- * curves, with no primitives. @p densityTexture, when not null and valid, holds one channel that
+ * curves, and through its float and double VDB volumes, by volume times the field value where
+ * that is positive, with no primitives. Volumes get points By Density and Count per Primitive
+ * only, and only their active voxels and tiles are visited. @p densityTexture, when not null and valid, holds one channel that
  * scales the density through params.uvAttribute. The prim uvw output is, on a triangle, the
  * weights of corners 1 and 2; on a quad the bilinear (u, v) with corner 0 at (0, 0), 1 at (1, 0),
  * 2 at (1, 1) and 3 at (0, 1); on a larger polygon the weights of the second and third corners of
  * the fan triangle, with the triangle's place in the fan as the third component; on a curve its
- * parameter from 0 to 1, each segment or Bezier span taking an equal share. In the On Projection
+ * parameter from 0 to 1, each segment or Bezier span taking an equal share; in a volume the
+ * point's continuous index-space position, voxel (i, j, k) centred on (i, j, k). In the On Projection
  * Plane mode the id output is 64-bit, packing the tile and the point's number within it, so a
  * point keeps its id when the surface changes. Fails, with *errorMessage set, for a group that
  * names nothing, a missing attribute a parameter names, a Plane Scale component of 0, a tile
  * asking for more points or a surface reaching more tiles than the 64-bit id holds, or when
  * @p aborted, polled during the work, turns true. Sets *warning, when given, when Max Point
- * Limit cut the count, and clears it otherwise.
+ * Limit cut the count or volumes of other value types got no points, and clears it otherwise.
  **/
 bool scatterGeometry(const GeoDetail& input,
                      const GeoScatterParams& params,
@@ -185,7 +195,7 @@ bool scatterGeometry(const GeoDetail& input,
                      const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
- * @brief Scatters points over the polygons and curves of its input.
+ * @brief Scatters points over the polygons and curves of its input and through its volumes.
  **/
 class GeoScatter
     : public NativeEffectBase {
@@ -198,8 +208,8 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOSCATTER,
         .label = "GeoScatter",
-        .description = "Scatter points over the polygons and curves of the input geometry: by a density per unit of "
-                       "area or length, an exact count per primitive, in texture space, or dropped from a projection "
+        .description = "Scatter points over the polygons and curves of the input geometry and through its float "
+                       "volumes: by a density per unit of area, length or volume, an exact count per primitive, in texture space, or dropped from a projection "
                        "plane so they stay put when the surface changes. Density can come from an attribute and from "
                        "the Density Texture input. Points are relaxed apart, can record where they came from, their "
                        "density, radius and id, and can carry any of the input's attributes. The output is points "
@@ -257,6 +267,7 @@ private:
 
     GeoGroupKnobs _group;
     KnobChoiceWPtr _generate;
+    KnobBoolWPtr _scatterOnVoxelsIndependently;
     KnobBoolWPtr _forceTotalCount;
     KnobIntWPtr _totalCount;
     KnobDoubleWPtr _densityScale;
@@ -264,6 +275,7 @@ private:
     KnobStringWPtr _densityAttribute;
     KnobBoolWPtr _overridePrimArea;
     KnobStringWPtr _primArea;
+    KnobBoolWPtr _useAreaFor2DVolumes;
     KnobChoiceWPtr _densityTextureChannel;
     KnobStringWPtr _uvAttribute;
     KnobStringWPtr _countPerPrimAttribute;

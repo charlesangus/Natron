@@ -45,6 +45,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
+#include "Engine/Nodes/Geometry/GeoPaintSurface.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoScatter.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
@@ -104,6 +105,9 @@ handleTools()
         { PLUGINID_NATRON_GEOATTRIBPAINT,
           { QCoreApplication::translate("NodeViewerContext", "Paint"), QString::fromUtf8("lucide/brush.svg"),
             QCoreApplication::translate("NodeViewerContext", "paints the attribute on the geometry with the brush; no other tool paints.") } },
+        { PLUGINID_NATRON_GEOPAINTSURFACE,
+          { QCoreApplication::translate("NodeViewerContext", "Paint"), QString::fromUtf8("lucide/brush.svg"),
+            QCoreApplication::translate("NodeViewerContext", "paints the surface in the projection plane with the brush; no other tool paints.") } },
     };
 
     return tools;

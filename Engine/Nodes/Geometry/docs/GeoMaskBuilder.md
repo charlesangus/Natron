@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoMaskBuilder writes a point mask from 0 to 1, built from layers of 3D noise sampled at each point's position. Use it to break up scattering, colour or deformation with streaks, patches, scales or islands.
+GeoMaskBuilder writes a point mask from 0 to 1, built from layers of 3D noise sampled at each point's position. Use it to break up scattering, colour or deformation with streaks, patches, scales or islands. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Where it is stored
 

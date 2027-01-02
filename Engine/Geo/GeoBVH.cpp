@@ -307,7 +307,9 @@ geoTriangulatePolygon(const std::vector<std::array<double, 3>>& points,
             bool empty = true;
             for (std::size_t k = 0; k < m && empty; ++k) {
                 const std::uint32_t o = remaining[k];
-                if (o == a || o == b || o == c) {
+                // The copies of a corner a zero-width bridge to a hole leaves sit on the ear's
+                // corner without being inside it.
+                if (o == a || o == b || o == c || points[o] == points[a] || points[o] == points[b] || points[o] == points[c]) {
                     continue;
                 }
                 empty = !(turn(a, b, o) >= 0. && turn(b, c, o) >= 0. && turn(c, a, o) >= 0.);

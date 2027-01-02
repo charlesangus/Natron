@@ -2264,6 +2264,17 @@ public:
     void refreshAttribPaintTarget();
 
     /**
+     * @brief Sets the function that names the GeoPaintSurface node the view paints: one with its
+     * settings panel open, or null for none. While the node handle tool shows it, a left drag
+     * paints a stroke in its projection plane, Ctrl and a left drag erases, and the wheel,
+     * Shift and the wheel (finer) or Ctrl+Shift and a left drag resize the brush.
+     **/
+    void setPaintSurfaceNodeProvider(const std::function<NodePtr()>& provider);
+
+    // Reads the GeoPaintSurface node to paint again. Called when a settings panel opens or closes.
+    void refreshPaintSurfaceTarget();
+
+    /**
      * @brief Sets the function that names the GeoPin node the view pins: one with its settings
      * panel open, or null for none. While it names one whose inputs read, the view looks through
      * its camera, over its Plate input, in wireframe; a left press with no modifier on the surface

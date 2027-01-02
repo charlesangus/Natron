@@ -87,7 +87,9 @@ GeoMaskCurveSet geoMaskCurveSet(const GeoDetail& curves,
  * @brief The mask at @p position: from the signed distance
  * sd = max(inside ? dc : -dc, thickness - do), with dc and do the distances to the closed and
  * open curves and inside the even-odd test against the closed ones, (sd + offset * radius) / radius
- * clamped to 0..1, or a step at sd = 0 when radius is 0.
+ * clamped to 0..1, or a step at sd = 0 when radius is 0. An edge closed curves run along in both
+ * directions, as polygons side by side share or a polygon's cut into its hole has, is no edge for
+ * dc, so a triangulated or hole-bridged area keeps its soft edge on its outline only.
  **/
 double geoMaskCurveValue(const GeoMaskCurveSet& set,
                          const GeoMaskCurveParams& params,

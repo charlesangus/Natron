@@ -39,16 +39,9 @@
 
 #include "Engine/Geo/GeoOpenVDBTools.h"
 
-#pragma push_macro("foreach")
-#pragma push_macro("emit")
-#undef foreach
-#undef emit
-#include <openvdb/tools/Interpolation.h>
-#pragma pop_macro("emit")
-#pragma pop_macro("foreach")
-
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/GeoVDBSampler.h"
 #include "Engine/Kernel/KernelParser.h"
 
 NATRON_NAMESPACE_ENTER
@@ -203,10 +196,10 @@ forGridType(const vdb::GridBase& grid, F&& f)
 }
 
 template <class T>
-constexpr bool kIsVec = vdb::VecTraits<T>::IsVec;
+constexpr bool kIsVec = kGeoVDBIsVec<T>;
 
 template <class T>
-using ElementOf = typename vdb::VecTraits<T>::ElementType;
+using ElementOf = GeoVDBElementOf<T>;
 
 B
 kernelTypeOf(const vdb::GridBase& grid)
@@ -248,21 +241,6 @@ fromDouble(double x)
 }
 
 template <class T>
-void
-toDoubles(const T& value, double* out)
-{
-    if constexpr (kIsVec<T>) {
-        for (int c = 0; c < 3; ++c) {
-            out[c] = double(value[c]);
-        }
-    } else if constexpr (std::is_same_v<T, bool>) {
-        out[0] = value ? 1. : 0.;
-    } else {
-        out[0] = double(value);
-    }
-}
-
-template <class T>
 T
 fromDoubles(const double* in)
 {
@@ -274,43 +252,7 @@ fromDoubles(const double* in)
     }
 }
 
-// Reads one grid on one thread.
-class GridReader {
-public:
-    virtual ~GridReader() = default;
-    virtual void at(const vdb::Coord& ijk, double* out) = 0;
-    // At a continuous index-space position: trilinear for floating-point values, else the nearest voxel.
-    virtual void sample(const vdb::Vec3d& index, double* out) = 0;
-};
-
-template <class GridT>
-class TypedGridReader final : public GridReader {
-public:
-    explicit TypedGridReader(const GridT& grid)
-        : _accessor(grid.getConstUnsafeAccessor())
-    {
-    }
-
-    void at(const vdb::Coord& ijk, double* out) override
-    {
-        toDoubles(_accessor.getValue(ijk), out);
-    }
-
-    void sample(const vdb::Vec3d& index, double* out) override
-    {
-        using T = typename GridT::ValueType;
-        T value;
-        if constexpr (std::is_floating_point_v<ElementOf<T>>) {
-            vdb::tools::BoxSampler::sample(_accessor, index, value);
-        } else {
-            vdb::tools::PointSampler::sample(_accessor, index, value);
-        }
-        toDoubles(value, out);
-    }
-
-private:
-    typename GridT::ConstUnsafeAccessor _accessor;
-};
+using GridReader = GeoVDBReader;
 
 // Writes one grid on one thread, a leaf at a time. Every leaf the run visits exists in the tree
 // before the run starts, so workers on different leaves never change the tree's structure.
@@ -384,7 +326,7 @@ template <class GridT>
 std::unique_ptr<GridReader>
 makeReader(const vdb::GridBase& grid)
 {
-    return std::make_unique<TypedGridReader<GridT>>(static_cast<const GridT&>(grid));
+    return std::make_unique<GeoVDBTypedReader<GridT>>(static_cast<const GridT&>(grid));
 }
 
 struct Target {

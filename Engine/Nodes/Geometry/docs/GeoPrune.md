@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoPrune removes points by a mask. Each point in **Group** whose **Attribute** value (default `mask`, its first component) is less than or equal to its threshold is removed. A mask of 0 always removes a point and a mask of 1 always keeps it, so a painted or computed mask thins scattered points smoothly: a mask of 0.3 keeps about 30% of the points.
+GeoPrune removes points by a mask. Each point in **Group** whose **Attribute** value (default `mask`, its first component) is less than or equal to its threshold is removed. A mask of 0 always removes a point and a mask of 1 always keeps it, so a painted or computed mask thins scattered points smoothly: a mask of 0.3 keeps about 30% of the points. See [Scattering](Scattering.md) for a whole scattering setup.
 
 ## Thresholds
 

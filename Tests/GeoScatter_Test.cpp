@@ -51,6 +51,9 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoSampler.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -1008,6 +1011,336 @@ TEST(GeoScatter, AttributePatternsTransferEveryClass)
 }
 
 namespace {
+constexpr double kVoxel = 0.1;
+
+// A float volume of nx * ny * nz active voxels from index (0, 0, 0), each holding value(i, j, k).
+GeoVDBGridBaseConstPtr
+fogBlock(int nx,
+         int ny,
+         int nz,
+         const std::function<float(int, int, int)>& value)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(kVoxel));
+    openvdb::FloatGrid::Accessor access = grid->getAccessor();
+    for (int k = 0; k < nz; ++k) {
+        for (int j = 0; j < ny; ++j) {
+            for (int i = 0; i < nx; ++i) {
+                access.setValueOn(openvdb::Coord(i, j, k), value(i, j, k));
+            }
+        }
+    }
+
+    return grid;
+}
+
+GeoDetail
+volumeDetail(const GeoVDBGridBaseConstPtr& grid,
+             const char* name = "density")
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, grid, name);
+
+    return b.finish();
+}
+
+GeoScatterParams
+byVolumeDensity(double densityScale)
+{
+    GeoScatterParams params = unrelaxed();
+    params.forceTotalCount = false;
+    params.densityScale = densityScale;
+
+    return params;
+}
+
+bool
+insideBlock(const Vec3& p,
+            int nx,
+            int ny,
+            int nz)
+{
+    const int n[3] = { nx, ny, nz };
+    for (int a = 0; a < 3; ++a) {
+        if ((p[(std::size_t)a] < -0.5 * kVoxel - 1e-9) || (p[(std::size_t)a] > (n[a] - 0.5) * kVoxel + 1e-9)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+constexpr int kSphereSize = 21;
+constexpr double kSphereRadius = 8.;
+
+float
+sphereField(int i,
+            int j,
+            int k)
+{
+    const double c = 0.5 * (kSphereSize - 1);
+    const double r = std::sqrt((i - c) * (i - c) + (j - c) * (j - c) + (k - c) * (k - c));
+
+    return (float)std::max(0., 1. - r / kSphereRadius);
+}
+
+GeoDetail
+fogSphere()
+{
+    return volumeDetail(fogBlock(kSphereSize, kSphereSize, kSphereSize, sphereField));
+}
+
+double
+sphereFieldAt(const Vec3& p)
+{
+    double index[3];
+    int base[3];
+    double frac[3];
+    for (int a = 0; a < 3; ++a) {
+        index[a] = p[(std::size_t)a] / kVoxel;
+        base[a] = (int)std::floor(index[a]);
+        frac[a] = index[a] - base[a];
+    }
+    double value = 0.;
+    for (int corner = 0; corner < 8; ++corner) {
+        const int di = corner & 1;
+        const int dj = (corner >> 1) & 1;
+        const int dk = (corner >> 2) & 1;
+        const int i = base[0] + di;
+        const int j = base[1] + dj;
+        const int k = base[2] + dk;
+        if ((i < 0) || (j < 0) || (k < 0) || (i >= kSphereSize) || (j >= kSphereSize) || (k >= kSphereSize)) {
+            continue;
+        }
+        value += sphereField(i, j, k) * (di ? frac[0] : 1. - frac[0]) * (dj ? frac[1] : 1. - frac[1]) * (dk ? frac[2] : 1. - frac[2]);
+    }
+
+    return value;
+}
+} // anonymous namespace
+
+TEST(GeoScatterVolume, CountIsDensityTimesFieldTimesVolume)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 10, [](int, int, int) { return 0.5f; }));
+    const std::vector<Vec3> points = positions(scatter(input, byVolumeDensity(2000.)));
+    EXPECT_NEAR(1000., (double)points.size(), 1.);
+    for (const Vec3& p : points) {
+        EXPECT_TRUE(insideBlock(p, 10, 10, 10)) << p[0] << " " << p[1] << " " << p[2];
+    }
+}
+
+TEST(GeoScatterVolume, FogSphereCountFollowsTheFalloff)
+{
+    double sum = 0.;
+    for (int i = 0; i < kSphereSize; ++i) {
+        for (int j = 0; j < kSphereSize; ++j) {
+            for (int k = 0; k < kSphereSize; ++k) {
+                sum += sphereField(i, j, k);
+            }
+        }
+    }
+    const double density = 4000.;
+    const double expected = density * sum * kVoxel * kVoxel * kVoxel;
+    const std::vector<Vec3> points = positions(scatter(fogSphere(), byVolumeDensity(density)));
+    EXPECT_NEAR(expected, (double)points.size(), 3. * std::sqrt(expected));
+    const double centre = 0.5 * (kSphereSize - 1) * kVoxel;
+    for (const Vec3& p : points) {
+        const double r = std::sqrt((p[0] - centre) * (p[0] - centre) + (p[1] - centre) * (p[1] - centre) + (p[2] - centre) * (p[2] - centre));
+        EXPECT_LT(r, (kSphereRadius + 1.75) * kVoxel);
+        EXPECT_GT(sphereFieldAt(p), 0.);
+    }
+}
+
+TEST(GeoScatterVolume, ForceTotalCountIsExactInAVolume)
+{
+    GeoScatterParams params = unrelaxed();
+    params.totalCount = 321;
+    const GeoDetail input = volumeDetail(fogBlock(8, 8, 8, [](int i, int, int) { return (float)(i + 1); }));
+    EXPECT_EQ(321u, positions(scatter(input, params)).size());
+}
+
+TEST(GeoScatterVolume, ZeroVoxelsGetNoPoints)
+{
+    const GeoDetail input = volumeDetail(fogBlock(20, 10, 10, [](int i, int, int) { return (i < 10) ? 0.f : 1.f; }));
+    const std::vector<Vec3> points = positions(scatter(input, byVolumeDensity(2000.)));
+    EXPECT_GT(points.size(), 500u);
+    for (const Vec3& p : points) {
+        EXPECT_GE(p[0], 9.5 * kVoxel - 1e-9);
+    }
+}
+
+TEST(GeoScatterVolume, EmptyAndNegativeVolumesMakeNoPointsAndNoError)
+{
+    const GeoDetail empty = volumeDetail(fogBlock(0, 0, 0, [](int, int, int) { return 1.f; }));
+    const GeoDetail negative = volumeDetail(fogBlock(6, 6, 6, [](int, int, int) { return -1.f; }));
+    for (bool force : { false, true }) {
+        GeoScatterParams params = byVolumeDensity(1000.);
+        params.forceTotalCount = force;
+        EXPECT_TRUE(positions(scatter(empty, params)).empty()) << force;
+        EXPECT_TRUE(positions(scatter(negative, params)).empty()) << force;
+    }
+}
+
+TEST(GeoScatterVolume, OtherValueTypesAreSkippedWithAWarning)
+{
+    geoInitializeOpenVDB();
+    openvdb::Vec3SGrid::Ptr grid = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    grid->tree().setValueOn(openvdb::Coord(0, 0, 0), openvdb::Vec3s(1.f));
+    std::string warning;
+    const GeoDetail points = scatter(volumeDetail(grid, "vel"), byVolumeDensity(1000.), nullptr, &warning);
+    EXPECT_TRUE(positions(points).empty());
+    EXPECT_NE(std::string::npos, warning.find("volume")) << warning;
+}
+
+TEST(GeoScatterVolume, TheDensityAttributeScalesAVolume)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 10, [](int, int, int) { return 1.f; }));
+    GeoScatterParams params = byVolumeDensity(500.);
+    params.useDensityAttribute = true;
+    params.densityAttribute = "scale";
+    const GeoDetail scaled = withPrimitiveAttribute(input, "scale", eGeoStorageFloat32, [](GeoIndex) { return 2.; });
+    EXPECT_NEAR(1000., (double)positions(scatter(scaled, params)).size(), 1.);
+}
+
+TEST(GeoScatterVolume, UseAreaFor2DVolumesCountsALayerByArea)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 1, [](int, int, int) { return 1.f; }));
+    GeoScatterParams params = byVolumeDensity(100.);
+    EXPECT_NEAR(10., (double)positions(scatter(input, params)).size(), 1.);
+    params.useAreaFor2DVolumes = true;
+    params.relaxPoints = true;
+    const std::vector<Vec3> points = positions(scatter(input, params));
+    EXPECT_NEAR(100., (double)points.size(), 1.);
+    for (const Vec3& p : points) {
+        EXPECT_NEAR(0., p[2], 1e-9);
+    }
+}
+
+TEST(GeoScatterVolume, DensityRadiusUVWAndFieldOutputs)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 4, 4, [](int i, int, int) { return (float)(1 + i); }));
+    GeoScatterParams params = byVolumeDensity(100.);
+    params.useOutputDensityAttribute = true;
+    params.outputDensityAttribute = "rho";
+    params.useOutputRadiusAttribute = true;
+    params.usePrimUVWAttribute = true;
+    params.usePrimNumAttribute = true;
+    params.pointAttributes = "density";
+    const GeoDetail points = scatter(input, params);
+    const GeoAttribute* rho = points.findAttribute(eGeoAttribClassPoint, "rho");
+    const GeoAttribute* radius = points.findAttribute(eGeoAttribClassPoint, "pscale");
+    const GeoAttribute* uvw = points.findAttribute(eGeoAttribClassPoint, "sourceprimuv");
+    const GeoAttribute* field = points.findAttribute(eGeoAttribClassPoint, "density");
+    ASSERT_NE(nullptr, rho);
+    ASSERT_NE(nullptr, radius);
+    ASSERT_NE(nullptr, uvw);
+    ASSERT_NE(nullptr, field);
+    for (std::int32_t prim : sourcePrims(points)) {
+        EXPECT_EQ(0, prim);
+    }
+    std::size_t checked = 0;
+    points.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        const std::size_t o = (std::size_t)offset;
+        const Vec3 p = points.pointPosition(offset);
+        for (int a = 0; a < 3; ++a) {
+            EXPECT_NEAR(p[(std::size_t)a], kVoxel * uvw->get<float>(o, a), 1e-5);
+        }
+        const double x = uvw->get<float>(o, 0);
+        const double y = uvw->get<float>(o, 1);
+        const double z = uvw->get<float>(o, 2);
+        // Inside the outer half voxels the trilinear field is exactly the linear ramp.
+        if ((x < 0.) || (x > 9.) || (y < 0.) || (y > 3.) || (z < 0.) || (z > 3.)) {
+            return;
+        }
+        ++checked;
+        EXPECT_NEAR(1. + x, field->get<float>(o), 1e-4);
+        EXPECT_NEAR(100. * (1. + x), rho->get<float>(o), 1e-2);
+        EXPECT_NEAR(0.561 / std::cbrt(100. * (1. + x)), radius->get<float>(o), 1e-5);
+    });
+    EXPECT_GT(checked, 0u);
+}
+
+TEST(GeoScatterVolume, RelaxedPointsStayInTheVolumeAndSpreadOut)
+{
+    const GeoDetail input = volumeDetail(fogBlock(10, 10, 10, [](int, int, int) { return 1.f; }));
+    GeoScatterParams params = byVolumeDensity(500.);
+    const std::vector<Vec3> loose = positions(scatter(input, params));
+    params.relaxPoints = true;
+    params.relaxIterations = 20;
+    const std::vector<Vec3> relaxed = positions(scatter(input, params));
+    ASSERT_EQ(loose.size(), relaxed.size());
+    for (const Vec3& p : relaxed) {
+        EXPECT_TRUE(insideBlock(p, 10, 10, 10)) << p[0] << " " << p[1] << " " << p[2];
+    }
+    EXPECT_GT(smallestSpacing(relaxed), smallestSpacing(loose));
+}
+
+TEST(GeoScatterVolume, RelaxedPointsKeepAPositiveField)
+{
+    GeoScatterParams params = byVolumeDensity(3000.);
+    params.relaxPoints = true;
+    params.relaxIterations = 20;
+    const std::vector<Vec3> points = positions(scatter(fogSphere(), params));
+    EXPECT_GT(points.size(), 100u);
+    for (const Vec3& p : points) {
+        EXPECT_GT(sphereFieldAt(p), 0.) << p[0] << " " << p[1] << " " << p[2];
+    }
+}
+
+TEST(GeoScatterVolume, VoxelsScatteredIndependentlyKeepDistantPoints)
+{
+    auto make = [](float left) {
+        return volumeDetail(fogBlock(20, 6, 6, [left](int i, int, int) { return (i < 5) ? left : 1.f; }));
+    };
+    GeoScatterParams params = byVolumeDensity(3000.);
+    params.scatterOnVoxelsIndependently = true;
+    params.forceTotalCount = true;
+    params.totalCount = 7;
+    auto far = [](const std::vector<Vec3>& points) {
+        std::set<Vec3> out;
+        for (const Vec3& p : points) {
+            if (p[0] > 6. * kVoxel) {
+                out.insert(p);
+            }
+        }
+
+        return out;
+    };
+    const std::vector<Vec3> before = positions(scatter(make(1.f), params));
+    const std::vector<Vec3> after = positions(scatter(make(3.f), params));
+    EXPECT_GT(before.size(), 7u);
+    EXPECT_GT(after.size(), before.size());
+    const std::set<Vec3> farBefore = far(before);
+    EXPECT_FALSE(farBefore.empty());
+    EXPECT_TRUE(farBefore == far(after));
+
+    params.useMaxPointLimit = true;
+    params.maxPointLimit = 50;
+    std::string warning;
+    EXPECT_EQ(50u, positions(scatter(make(1.f), params, nullptr, &warning)).size());
+    EXPECT_FALSE(warning.empty());
+}
+
+TEST(GeoScatterVolume, MixedInputsScatterInOnePass)
+{
+    GeoDetailBuilder b { xyGrid(2) };
+    geoAppendVDB(b, fogBlock(10, 10, 10, [](int, int, int) { return 1.f; }), "density");
+    const GeoDetail input = b.finish();
+    GeoScatterParams params = unrelaxed();
+    params.totalCount = 500;
+    params.usePrimNumAttribute = true;
+    const GeoDetail points = scatter(input, params);
+    std::set<std::int32_t> prims;
+    for (std::int32_t prim : sourcePrims(points)) {
+        prims.insert(prim);
+    }
+    EXPECT_EQ(500u, positions(points).size());
+    EXPECT_TRUE(prims.count(4));
+    EXPECT_TRUE(prims.count(0));
+}
+
+namespace {
 GeoScatterParams
 onPlane()
 {
@@ -1287,9 +1620,11 @@ TEST_F(GeoScatterNodeTest, KnobsMatchTheParameterDefaults)
     const GeoScatterParams d;
 
     const std::pair<const char*, bool> toggles[] = {
+        { kGeoScatterParamScatterOnVoxelsIndependently, d.scatterOnVoxelsIndependently },
         { kGeoScatterParamForceTotalCount, d.forceTotalCount },
         { kGeoScatterParamUseDensityAttribute, d.useDensityAttribute },
         { kGeoScatterParamOverridePrimArea, d.overridePrimArea },
+        { kGeoScatterParamUseAreaFor2DVolumes, d.useAreaFor2DVolumes },
         { kGeoScatterParamUseMaxPointLimit, d.useMaxPointLimit },
         { kGeoScatterParamUsePrimitiveSeedAttribute, d.usePrimitiveSeedAttribute },
         { kGeoScatterParamRandomizePointOrder, d.randomizePointOrder },
@@ -1423,4 +1758,143 @@ TEST_F(GeoScatterNodeTest, TheProjectionPlaneHandleShowsOnlyWhenAsked)
     ASSERT_EQ(5u, square.size());
     EXPECT_NEAR(-3., square[0][0], 1e-9);
     EXPECT_NEAR(7., square[1][0], 1e-9);
+}
+
+namespace {
+
+// One polygon per corner list, in the XY plane, each corner its own point.
+GeoDetail
+xyPolygons(const std::vector<std::vector<std::array<double, 2>>>& polygons)
+{
+    GeoDetailBuilder b;
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> vertices;
+    for (const std::vector<std::array<double, 2>>& polygon : polygons) {
+        const GeoOffset first = b.appendPoints((GeoIndex)polygon.size());
+        for (std::size_t i = 0; i < polygon.size(); ++i) {
+            b.setPointPosition(first + (GeoOffset)i, polygon[i][0], polygon[i][1], 0.);
+            vertices.push_back(first + (GeoOffset)i);
+        }
+        counts.push_back((std::int32_t)polygon.size());
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, vertices);
+
+    return b.finish();
+}
+
+// An L of area 3 starting at a corner that does not see the whole of it, so a fan from the first
+// corner reaches outside it.
+const std::vector<std::array<double, 2>> kLShape { { 2., 0. }, { 2., 1. }, { 1., 1. }, { 1., 2. }, { 0., 2. }, { 0., 0. } };
+
+// A 4 by 4 square with a 2 by 2 hole bridged in from its first corner, area 12.
+const std::vector<std::array<double, 2>> kBridgedSquare { { 0., 0. }, { 1., 1. }, { 1., 3. }, { 3., 3. }, { 3., 1. }, { 1., 1. }, { 0., 0. }, { 4., 0. }, { 4., 4. }, { 0., 4. } };
+
+// Scatters Total Count points over input without relaxing them; each point's source primitive and
+// position, in point order.
+std::vector<std::pair<std::int32_t, Vec3>>
+scatterOnPolygons(const GeoDetail& input,
+                  int totalCount)
+{
+    GeoScatterParams params;
+    params.totalCount = totalCount;
+    params.relaxPoints = false;
+    params.usePrimNumAttribute = true;
+    const GeoDetail points = scatter(input, params);
+    const std::vector<std::int32_t> prims = sourcePrims(points);
+    const std::vector<Vec3> at = positions(points);
+    std::vector<std::pair<std::int32_t, Vec3>> out;
+    for (std::size_t i = 0; i < std::min(prims.size(), at.size()); ++i) {
+        out.emplace_back(prims[i], at[i]);
+    }
+
+    return out;
+}
+
+} // namespace
+
+TEST(GeoScatterConcave, LShapedPolygonKeepsEveryPointInsideInProportionToArea)
+{
+    // A unit square beside the L takes a quarter of the points: the L's area is 3.
+    const GeoDetail input = xyPolygons({ kLShape, { { 5., 0. }, { 6., 0. }, { 6., 1. }, { 5., 1. } } });
+    const GeoSurfaceSampler sampler(input, nullptr);
+    EXPECT_NEAR(4., sampler.total(), 1e-9);
+
+    const int total = 4000;
+    const std::vector<std::pair<std::int32_t, Vec3>> points = scatterOnPolygons(input, total);
+    ASSERT_EQ((std::size_t)total, points.size());
+    int onL = 0;
+    const double tol = 1e-9;
+    for (const std::pair<std::int32_t, Vec3>& point : points) {
+        const Vec3& p = point.second;
+        EXPECT_NEAR(0., p[2], tol);
+        if (point.first == 0) {
+            ++onL;
+            EXPECT_TRUE((p[0] >= -tol) && (p[0] <= 2. + tol) && (p[1] >= -tol) && (p[1] <= 2. + tol)) << p[0] << ", " << p[1];
+            EXPECT_FALSE((p[0] > 1. + tol) && (p[1] > 1. + tol)) << "outside the L at " << p[0] << ", " << p[1];
+        } else {
+            EXPECT_EQ(1, point.first);
+            EXPECT_TRUE((p[0] >= 5. - tol) && (p[0] <= 6. + tol) && (p[1] >= -tol) && (p[1] <= 1. + tol)) << p[0] << ", " << p[1];
+        }
+    }
+    EXPECT_NEAR(0.75 * total, (double)onL, 0.05 * total);
+
+    // The same input scatters the same points.
+    EXPECT_EQ(points, scatterOnPolygons(input, total));
+}
+
+TEST(GeoScatterConcave, BridgedHolePolygonLeavesTheHoleEmpty)
+{
+    // A 2 by 2 square beside the bridged square takes a quarter of the points: its area is 12.
+    const GeoDetail input = xyPolygons({ kBridgedSquare, { { 6., 0. }, { 8., 0. }, { 8., 2. }, { 6., 2. } } });
+    const GeoSurfaceSampler sampler(input, nullptr);
+    EXPECT_NEAR(16., sampler.total(), 1e-9);
+
+    const int total = 4000;
+    const std::vector<std::pair<std::int32_t, Vec3>> points = scatterOnPolygons(input, total);
+    ASSERT_EQ((std::size_t)total, points.size());
+    int onSquare = 0;
+    const double tol = 1e-9;
+    for (const std::pair<std::int32_t, Vec3>& point : points) {
+        const Vec3& p = point.second;
+        EXPECT_NEAR(0., p[2], tol);
+        if (point.first == 0) {
+            ++onSquare;
+            EXPECT_TRUE((p[0] >= -tol) && (p[0] <= 4. + tol) && (p[1] >= -tol) && (p[1] <= 4. + tol)) << p[0] << ", " << p[1];
+            EXPECT_FALSE((p[0] > 1. + tol) && (p[0] < 3. - tol) && (p[1] > 1. + tol) && (p[1] < 3. - tol)) << "in the hole at " << p[0] << ", " << p[1];
+        } else {
+            EXPECT_EQ(1, point.first);
+            EXPECT_TRUE((p[0] >= 6. - tol) && (p[0] <= 8. + tol) && (p[1] >= -tol) && (p[1] <= 2. + tol)) << p[0] << ", " << p[1];
+        }
+    }
+    EXPECT_NEAR(0.75 * total, (double)onSquare, 0.05 * total);
+}
+
+TEST(GeoPolygonTriangles, ConvexPolygonsStayAFanAndConcaveOnesCoverTheirArea)
+{
+    const std::vector<GeoSampleVec3> pentagon { { 0., 0., 0. }, { 2., 0., 0. }, { 3., 1., 0. }, { 1., 2., 0. }, { -1., 1., 0. } };
+    const std::vector<std::array<std::size_t, 3>> fan = geoPolygonTriangles(pentagon);
+    ASSERT_EQ(3u, fan.size());
+    for (std::size_t k = 0; k < fan.size(); ++k) {
+        EXPECT_EQ(0u, fan[k][0]);
+        EXPECT_EQ(k + 1, fan[k][1]);
+        EXPECT_EQ(k + 2, fan[k][2]);
+    }
+
+    const auto signedArea = [](const std::vector<GeoSampleVec3>& c, const std::array<std::size_t, 3>& t) {
+        return 0.5 * ((c[t[1]][0] - c[t[0]][0]) * (c[t[2]][1] - c[t[0]][1]) - (c[t[1]][1] - c[t[0]][1]) * (c[t[2]][0] - c[t[0]][0]));
+    };
+    for (const std::pair<const std::vector<std::array<double, 2>>*, double>& shape :
+         { std::make_pair(&kLShape, 3.), std::make_pair(&kBridgedSquare, 12.) }) {
+        std::vector<GeoSampleVec3> corners;
+        for (const std::array<double, 2>& c : *shape.first) {
+            corners.push_back({ c[0], c[1], 0. });
+        }
+        double area = 0.;
+        for (const std::array<std::size_t, 3>& t : geoPolygonTriangles(corners)) {
+            const double a = signedArea(corners, t);
+            EXPECT_GE(a, -1e-12);
+            area += a;
+        }
+        EXPECT_NEAR(shape.second, area, 1e-9);
+    }
 }

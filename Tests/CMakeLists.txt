@@ -143,8 +143,10 @@ set(Tests_SOURCES
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPaintSurface_Test.cpp
     GeoPinSolve_Test.cpp
     GeoPin_Test.cpp
+    GeoPlanarSurface_Test.cpp
     GeoPolyBevel_Test.cpp
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp
@@ -158,6 +160,7 @@ set(Tests_SOURCES
     GeoRender_Test.cpp
     GeoResample_Test.cpp
     GeoScatter_Test.cpp
+    GeoScatterAlign_Test.cpp
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
@@ -180,6 +183,7 @@ set(Tests_SOURCES
     GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
+    GeoVDBSampler_Test.cpp
     VDBConvert_Test.cpp
     VDBFrom_Test.cpp
     VDBRead_Test.cpp

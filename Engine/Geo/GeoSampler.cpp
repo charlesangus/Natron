@@ -101,24 +101,99 @@ GeoWeightedPick::find(double pick) const
     return i;
 }
 
+std::vector<std::array<std::size_t, 3>>
+geoPolygonTriangles(std::span<const GeoSampleVec3> corners)
+{
+    const std::size_t n = corners.size();
+    std::vector<std::array<std::size_t, 3>> out;
+    const auto fan = [&]() {
+        for (std::size_t k = 1; k + 1 < n; ++k) {
+            out.push_back({ 0, k, k + 1 });
+        }
+    };
+    if (n <= 3) {
+        fan();
+
+        return out;
+    }
+    GeoSampleVec3 normal { 0., 0., 0. };
+    for (std::size_t i = 0; i < n; ++i) {
+        const GeoSampleVec3& a = corners[i];
+        const GeoSampleVec3& b = corners[(i + 1) % n];
+        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    int drop = 0;
+    for (int c = 1; c < 3; ++c) {
+        if (std::abs(normal[c]) > std::abs(normal[drop])) {
+            drop = c;
+        }
+    }
+    if (!(normal[drop] != 0.)) {
+        fan();
+
+        return out;
+    }
+    // Cyclic axes keep the projection right-handed about the dropped axis, so it keeps the
+    // polygon's turning.
+    const int ax = (drop + 1) % 3;
+    const int ay = (drop + 2) % 3;
+    const double sign = normal[drop] < 0. ? -1. : 1.;
+    std::vector<std::array<double, 2>> q(n);
+    double extent = 0.;
+    for (std::size_t i = 0; i < n; ++i) {
+        q[i] = { corners[i][ax], corners[i][ay] };
+        for (std::size_t k = 0; k < 2; ++k) {
+            extent = std::max(extent, std::abs(q[i][k] - q[0][k]));
+        }
+    }
+    const double eps = 1e-12 * extent * extent;
+    bool convex = true;
+    for (std::size_t i = 0; convex && i < n; ++i) {
+        const std::array<double, 2>& a = q[(i + n - 1) % n];
+        const std::array<double, 2>& b = q[i];
+        const std::array<double, 2>& c = q[(i + 1) % n];
+        const double ux = b[0] - a[0], uy = b[1] - a[1];
+        const double vx = c[0] - b[0], vy = c[1] - b[1];
+        const double turn = sign * (ux * vy - uy * vx);
+        // A corner that doubles back, as at the ends of a zero-width bridge, turns by nothing yet
+        // is as concave as a corner can be.
+        convex = (turn > eps) || ((turn >= -eps) && (ux * vx + uy * vy >= 0.));
+    }
+    if (convex) {
+        fan();
+
+        return out;
+    }
+
+    return geoEarClip(q);
+}
+
 GeoSurfaceSampler::GeoSurfaceSampler(const GeoDetail& detail,
                                      const GeoElementMask* selected)
 {
+    std::vector<GeoSampleVec3> corners;
     detail.primitiveMap().forEachLive([&](GeoIndex index,
                                           GeoOffset primitive) {
         if ((selected && !(*selected)[std::size_t(primitive)]) || (detail.primitiveType(primitive) != eGeoPrimitivePolygon)) {
             return;
         }
         const GeoVertexRange range = detail.primitiveVertices(primitive);
-        for (GeoOffset k = 1; k + 1 < range.count; ++k) {
+        corners.resize(range.count > 0 ? (std::size_t)range.count : 0u);
+        for (std::size_t c = 0; c < corners.size(); ++c) {
+            corners[c] = detail.pointPosition(detail.vertexPoint(range.start + (GeoOffset)c));
+        }
+        const std::vector<std::array<std::size_t, 3>> triangles = geoPolygonTriangles(corners);
+        for (std::size_t k = 0; k < triangles.size(); ++k) {
             GeoSampleTriangle t;
             t.primitive = primitive;
             t.primitiveIndex = index;
-            t.fanIndex = (int)(k - 1);
-            t.vertices = { range.start, range.start + k, range.start + k + 1 };
+            t.triangleIndex = (int)k;
             for (int c = 0; c < 3; ++c) {
+                t.vertices[c] = range.start + (GeoOffset)triangles[k][(std::size_t)c];
                 t.points[c] = detail.vertexPoint(t.vertices[c]);
-                t.p[c] = detail.pointPosition(t.points[c]);
+                t.p[c] = corners[triangles[k][(std::size_t)c]];
             }
             const double area = 0.5 * length(cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0])));
             if (!(area > 0.)) {

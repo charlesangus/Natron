@@ -33,7 +33,7 @@ Code and tools (2026-12-05):
 
 ## Phase 798.1: Benchmark
 
-- [ ] M798.P1.T1 — Forest generator
+- [x] M798.P1.T1 — Forest generator
   - files: `tools/bench/forest/make_forest.py` (new), `tools/bench/forest/README.md` (new)
   - approach: Use pxr Python to write terrain, procedural tree prototypes (recursive branch cylinders and leaf cards to reach the triangle target), proxies and the instancer(s), with seed and scale flags (`--instances`, `--tris-per-tree`) so a small variant runs locally.
   - verify: `make_forest.py --instances 1000 --tris-per-tree 10000` writes a stage that `usdchecker` accepts. The full size stage's summary line reports instance and triangle counts.
@@ -53,3 +53,4 @@ Code and tools (2026-12-05):
 
 ## Decisions
 - 2026-12-05 — Synthetic 1M-instance forest plus Island, as a report with no fps pass bar (user, grill).
+- 2027-01-02 — P1.T1 in 99a16a80ee (milestone/m798-forest-scale-viewer-benchmark): make_forest.py writes a .usdc with each prototype stored once; small variant (1000 instances, 10k tris) 13.9 MB, full size (1M instances, 10 × ~1M-tri prototypes, 10^12 instanced tris) 222 MB in 38 s, byte-identical across runs with the same seed; usdchecker (natron-dev container) passes small, --nested 10 and full. P1.T2 deviation: the bench orbits the viewer's own camera framed on the stage with exact mouse deltas instead of a stage bench camera, since a stage camera can't be made the view from Python and animating one by knob edits re-syncs the stage (it would time the sync, not the draw). BBox mode = USDRead Levels draw, Budgeted = Geometry with the default viewer polygon budget, Full = budget off.

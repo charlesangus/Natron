@@ -33,6 +33,7 @@
 #include <limits>
 #include <list>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream> // stringstream
 #include <stdexcept>
@@ -975,6 +976,7 @@ struct RotoLayerPrivate
         } else {
             itemPositions[item.get()] = items.insert(position, item);
         }
+        RotoItem::advanceStructureGeneration();
     }
 
     void appendItem(const RotoItemPtr& item)
@@ -986,6 +988,7 @@ struct RotoLayerPrivate
     {
         itemPositions.erase(position->get());
         items.erase(position);
+        RotoItem::advanceStructureGeneration();
     }
 
     void swapItems(RotoItems& other)
@@ -995,6 +998,7 @@ struct RotoLayerPrivate
         for (RotoItems::iterator it = items.begin(); it != items.end(); ++it) {
             itemPositions[it->get()] = it;
         }
+        RotoItem::advanceStructureGeneration();
     }
 };
 
@@ -1776,12 +1780,48 @@ struct RotoProxyKnobBaseline {
     std::vector<std::string> strings;
 };
 
+/**
+ * @brief The roto context's mutex, used through QMutexLocker like a QMutex. A lock on the main
+ * thread that has to wait inside a viewer paint is reported to the overlay probe, so a paint that
+ * stalls on render or mapper threads shows in the bench records.
+ **/
+class RotoContextMutex {
+public:
+    void lock()
+    {
+        if (!_mutex.tryLock()) {
+            lockContended();
+        }
+    }
+
+    bool tryLock()
+    {
+        return _mutex.tryLock();
+    }
+
+    void unlock()
+    {
+        _mutex.unlock();
+    }
+
+private:
+    void lockContended();
+
+    QMutex _mutex;
+};
+
 struct RotoContextPrivate
 {
     Q_DECLARE_TR_FUNCTIONS(RotoContext)
 
 public:
-    mutable QMutex rotoContextMutex;
+    mutable RotoContextMutex rotoContextMutex;
+
+    // renderOrderMutex is held only to read or swap renderOrder and renderOrderBase, and is taken
+    // after rotoContextMutex when both are held.
+    mutable std::mutex renderOrderMutex;
+    mutable RotoCurveContext::RenderOrderConstPtr renderOrder;
+    RotoLayerWPtr renderOrderBase;
 
     /*
      * We have chosen to disable rotopainting and roto shapes from the same RotoContext because the rendering techniques are

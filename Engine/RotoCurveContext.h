@@ -666,9 +666,34 @@ public:
     /**
      * @brief Returns a list of all the curves in the order in which they should be rendered.
      * Non-active curves will not be inserted into the list.
-     * MT-safe
+     * MT-safe; reads getRenderOrder(), so it never waits on the context mutex.
      **/
     std::list<RotoDrawableItemPtr> getCurvesByRenderOrder(bool onlyActivated = true) const;
+
+    /**
+     * @brief Every drawable item under the base layer and its globally activated layers, in
+     * render order, whatever the items' own activation, published at one value of
+     * RotoItem::getStructureGeneration(). Weak, so a published order keeps no removed item alive.
+     **/
+    struct RenderOrder {
+        U64 generation = 0;
+        std::vector<RotoDrawableItemWPtr> items;
+    };
+    typedef std::shared_ptr<const RenderOrder> RenderOrderConstPtr;
+
+    /**
+     * @brief The published render order, rebuilt first when an item list or an activation changed
+     * since it was published. A viewer paint reads it while render and mapper threads hold the
+     * context mutex, so it takes only a lock around the pointer and the layers' own item locks.
+     * MT-safe.
+     **/
+    RenderOrderConstPtr getRenderOrder() const;
+
+    /**
+     * @brief Locks the context mutex until the returned object is destroyed, as a render thread
+     * holding it would. The object must be destroyed on the thread that called this.
+     **/
+    std::shared_ptr<void> holdContextMutexForTests() const;
 
     /**
      * @brief A digest of what the layers pass down into the content hashes of the items below

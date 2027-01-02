@@ -1705,7 +1705,7 @@ try:
 
     def draw_split(rec, prefix, passes):
         """Where the passes' time went: draw lists drawn, renderer time (uploads included) with its
-        setup part, the curve walk, the selected-points box, the tools and host overlays, the closing glFinish, the rest of the pass, and vertex uploads.
+        setup part, the curve walk and its parts, the selected-points box, the tools and host overlays, the closing glFinish, the rest of the pass, the main thread's waits on the roto context mutex, and vertex uploads.
         Logs from before the probe had these fields are skipped."""
         split = [r for r in passes if "walk_ms" in r]
         spread(rec, prefix + "_renderer", [float(r["renderer_ms"]) for r in split])
@@ -1716,8 +1716,12 @@ try:
         spread(rec, prefix + "_host", [float(r.get("host_ms", 0.0)) for r in split])
         spread(rec, prefix + "_finish", [float(r.get("finish_ms", 0.0)) for r in split])
         spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) - float(r["walk_ms"]) - float(r.get("bbox_ms", 0.0)) - float(r.get("tools_ms", 0.0)) - float(r.get("host_ms", 0.0)) - float(r.get("finish_ms", 0.0)) for r in split])
-        for field in ("select", "sig", "dispatch", "key", "extras"):
+        for field in ("select", "sig", "dispatch", "key", "extras", "order", "state", "restart", "batch_end"):
             spread(rec, prefix + "_walk_" + field, [float(r.get("walk_%s_ms" % field, 0.0)) for r in split])
+        waited = [r for r in split if "ctx_wait_ms" in r]
+        if waited:
+            spread(rec, prefix + "_ctx_wait", [float(r["ctx_wait_ms"]) for r in waited])
+            rec[prefix + "_ctx_wait_count"] = sum(int(r["ctx_wait_count"]) for r in waited)
         gpu = [r for r in split if "gpu_lists_ms" in r]
         spread(rec, prefix + "_gpu_lists", [float(r["gpu_lists_ms"]) for r in gpu])
         spread(rec, prefix + "_gpu_other", [float(r["gpu_other_ms"]) for r in gpu])

@@ -142,6 +142,15 @@ public:
     ///MT-safe
     bool isGloballyActivated() const;
 
+    /**
+     * @brief Advances, in every context at once, each time a layer's item list or an item's global
+     * activation is written, after the write. A render order read at one value is current while it
+     * holds. MT-safe.
+     **/
+    static U64 getStructureGeneration();
+
+    static void advanceStructureGeneration();
+
     bool isDeactivatedRecursive() const;
 
     /**

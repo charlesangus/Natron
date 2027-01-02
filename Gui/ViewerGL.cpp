@@ -388,6 +388,7 @@ ViewerGL::paintGL()
         return;
     }
     glCheckError();
+    const OverlayDrawProbe::PaintScope probePaint;
     _imp->paintStartMs = OverlayDrawProbe::instance() ? OverlayDrawProbe::nowMs() : -1.;
 
 #ifdef NATRON_HAVE_GPU

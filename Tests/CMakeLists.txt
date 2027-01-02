@@ -256,6 +256,7 @@ set(Tests_SOURCES
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
     RotoCurvesOverlayCache_Test.cpp
+    RotoRenderOrderSnapshot_Test.cpp
     RotoOverlayDrawSpeed_Test.cpp
     RotoShapeCreationScaling_Test.cpp
     RotoShapeNaming_Test.cpp

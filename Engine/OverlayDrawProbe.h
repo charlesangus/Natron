@@ -46,7 +46,7 @@ NATRON_NAMESPACE_ENTER
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
  * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
  * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass), lists, renderer_ms,
- * setup_ms, uploads, vertices and draw_calls (see noteDrawList), walk_ms (see noteWalk) with its parts walk_select_ms, walk_sig_ms, walk_dispatch_ms, walk_key_ms and walk_extras_ms (see noteWalkPart), bbox_ms, tools_ms and host_ms (see noteBBox, noteTools, noteHost), finish_ms (see notePass) and an overlays
+ * setup_ms, uploads, vertices and draw_calls (see noteDrawList), walk_ms (see noteWalk) with its parts walk_select_ms, walk_sig_ms, walk_dispatch_ms, walk_key_ms, walk_extras_ms, walk_order_ms, walk_state_ms, walk_restart_ms and walk_batch_end_ms (see noteWalkPart), ctx_wait_count, ctx_wait_ms and ctx_wait_max_ms (see noteContextMutexWait), bbox_ms, tools_ms and host_ms (see noteBBox, noteTools, noteHost), finish_ms (see notePass) and an overlays
  * array with one entry per overlay the viewer considered: node, relation, visible, path, legs,
  * legs_gone, mapper, pending and complete. Main thread only, except noteJob() and noteJobStarted().
  *
@@ -167,14 +167,59 @@ public:
         eWalkPartDispatch,
         eWalkPartKey,
         eWalkPartExtras,
+        eWalkPartOrder,
+        eWalkPartState,
+        eWalkPartRestart,
+        eWalkPartBatchEnd,
         eWalkPartCount
     };
 
     /**
      * @brief Adds ms to one part of walk_ms: the selection read, the signature loops, the draw
-     * list dispatch outside the renderer, the selected-points box key and the extras list.
+     * list dispatch outside the renderer, the selected-points box key, the extras list, the render
+     * order read, the host's overlay draw state, the run caches' restart and trim, and the batch's end.
      **/
     void noteWalkPart(WalkPart part, double ms);
+
+    /**
+     * @brief Counts one wait of the main thread on a roto context's mutex inside a viewer paint
+     * (see PaintScope): the pass record's ctx_wait_count, ctx_wait_ms and ctx_wait_max_ms cover the
+     * waits since the previous pass record.
+     **/
+    void noteContextMutexWait(double ms);
+
+    // Whether the main thread is inside a viewer paint. Main thread only.
+    bool inPaint() const
+    {
+        return _paintDepth > 0;
+    }
+
+    /**
+     * @brief Marks a viewer paint for inPaint() while it lives. Does nothing without the probe.
+     **/
+    class PaintScope {
+    public:
+        PaintScope()
+            : _probe(OverlayDrawProbe::instance())
+        {
+            if (_probe) {
+                ++_probe->_paintDepth;
+            }
+        }
+
+        ~PaintScope()
+        {
+            if (_probe && (OverlayDrawProbe::instance() == _probe)) {
+                --_probe->_paintDepth;
+            }
+        }
+
+        PaintScope(const PaintScope&) = delete;
+        PaintScope& operator=(const PaintScope&) = delete;
+
+    private:
+        OverlayDrawProbe* _probe;
+    };
 
     /**
      * @brief Adds one pass's time in RotoCurveInteract::computeSelectedCpsBBOX() to bbox_ms.
@@ -265,6 +310,10 @@ private:
     unsigned long long _vertices;
     unsigned long long _drawCalls;
     double _walkParts[eWalkPartCount];
+    int _paintDepth;
+    unsigned long long _ctxWaitCount;
+    double _ctxWaitMs;
+    double _ctxWaitMaxMs;
     GlSwitch _glSwitch;
     bool _gpuActive;
     int _gpuListsDepth;

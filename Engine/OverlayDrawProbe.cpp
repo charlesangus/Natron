@@ -127,6 +127,10 @@ OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
     , _uploads(0)
     , _vertices(0)
     , _drawCalls(0)
+    , _paintDepth(0)
+    , _ctxWaitCount(0)
+    , _ctxWaitMs(0.)
+    , _ctxWaitMaxMs(0.)
     , _glSwitch(eGlSwitchNone)
     , _gpuActive(false)
     , _gpuListsDepth(0)
@@ -202,6 +206,16 @@ OverlayDrawProbe::noteWalkPart(WalkPart part,
                                double ms)
 {
     _walkParts[part] += ms;
+}
+
+void
+OverlayDrawProbe::noteContextMutexWait(double ms)
+{
+    ++_ctxWaitCount;
+    _ctxWaitMs += ms;
+    if (ms > _ctxWaitMaxMs) {
+        _ctxWaitMaxMs = ms;
+    }
 }
 
 void
@@ -382,6 +396,8 @@ OverlayDrawProbe::notePass(double startMs,
         std::fprintf(_log, ", \"paint_ms\": %.4f, \"image_ms\": %.4f", endMs - paintStartMs, startMs - paintStartMs);
     }
     std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"setup_ms\": %.4f, \"uploads\": %llu, \"walk_ms\": %.4f, \"bbox_ms\": %.4f, \"tools_ms\": %.4f, \"host_ms\": %.4f, \"vertices\": %llu, \"draw_calls\": %llu, \"walk_select_ms\": %.4f, \"walk_sig_ms\": %.4f, \"walk_dispatch_ms\": %.4f, \"walk_key_ms\": %.4f, \"walk_extras_ms\": %.4f", _lists, _rendererMs, _setupMs, _uploads, _walkMs, _bboxMs, _toolsMs, _hostMs, _vertices, _drawCalls, _walkParts[eWalkPartSelect], _walkParts[eWalkPartSignature], _walkParts[eWalkPartDispatch], _walkParts[eWalkPartKey], _walkParts[eWalkPartExtras]);
+    std::fprintf(_log, ", \"walk_order_ms\": %.4f, \"walk_state_ms\": %.4f, \"walk_restart_ms\": %.4f, \"walk_batch_end_ms\": %.4f", _walkParts[eWalkPartOrder], _walkParts[eWalkPartState], _walkParts[eWalkPartRestart], _walkParts[eWalkPartBatchEnd]);
+    std::fprintf(_log, ", \"ctx_wait_count\": %llu, \"ctx_wait_ms\": %.4f, \"ctx_wait_max_ms\": %.4f", _ctxWaitCount, _ctxWaitMs, _ctxWaitMaxMs);
     if (finishMs >= 0.) {
         std::fprintf(_log, ", \"finish_ms\": %.4f", finishMs);
     }
@@ -435,6 +451,9 @@ OverlayDrawProbe::notePass(double startMs,
     for (double& part : _walkParts) {
         part = 0.;
     }
+    _ctxWaitCount = 0;
+    _ctxWaitMs = 0.;
+    _ctxWaitMaxMs = 0.;
 }
 
 NATRON_NAMESPACE_EXIT

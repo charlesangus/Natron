@@ -488,6 +488,8 @@ over the hover and unchanged passes (`headline` is `values`). Fields, each with 
 | `overlay_warp_cached_tools` | the rest of the roto interact's overlay draw, the tools overlay and paint-tool preview, without `bbox` and the renderer draws (the probe's `tools_ms`) |
 | `overlay_warp_cached_host` | the host overlay draw, without the renderer draws (the probe's `host_ms`) |
 | `overlay_warp_cached_walk_select`, `_walk_sig`, `_walk_dispatch`, `_walk_key`, `_walk_extras` | parts of `walk`: the selection read, the signature loops, the draw-list dispatch in `drawOverlayDrawList` outside the renderer and the mapper, the selected-points box key, and the extras list (the probe's `walk_select_ms` and the like); the rest of `walk` is list rebuilds and loops |
+| `overlay_warp_cached_walk_order`, `_walk_state`, `_walk_restart`, `_walk_batch_end` | more parts of `walk`: the `getCurvesByRenderOrder()` read, the host's overlay draw state, the run caches' restart and trim, and the draw-list batch's end without the renderer draws (the probe's `walk_order_ms` and the like) |
+| `overlay_warp_cached_ctx_wait`, `_ctx_wait_count` | the main thread's waits on a roto context's mutex inside the viewer paint, per pass, and how many there were over the section (the probe's `ctx_wait_ms` and `ctx_wait_count`); absent for logs from before the probe had them |
 | `overlay_warp_cached_gpu_lists`, `_gpu_other` | GPU time between timestamp queries: around the roto curve lists, and the rest of the pass; the fields are absent where the context lacks GL 3.3 queries (the probe's `gpu_lists_ms`, `gpu_other_ms`) |
 | `overlay_warp_cached_samples_p50`, `_samples_max` | fragments the roto curve lists passed (`GL_SAMPLES_PASSED`) |
 | `overlay_warp_cached_vertices_p50`, `_vertices_max`, `_draw_calls_p50`, `_draw_calls_max` | vertices and `glDrawArrays` calls the renderers submitted per pass, shadow and colour passes both |
@@ -604,9 +606,13 @@ Every pass also carries the paint split, the draw-list split and one entry per o
   where the GPU's queued work is waited for. `duration_ms` minus `renderer_ms`, `walk_ms`, `bbox_ms`,
   `tools_ms`, `host_ms` and `finish_ms` is what is left.
 - `vertices` and `draw_calls`: what the renderers submitted to GL in the pass. `walk_select_ms`,
-  `walk_sig_ms`, `walk_dispatch_ms`, `walk_key_ms` and `walk_extras_ms`: parts of `walk_ms` (the selection
-  read, the signature loops, the draw-list dispatch outside the renderer and the mapper, the
-  selected-points box key, the extras list). `gpu_lists_ms`, `gpu_other_ms` and `samples`: GPU time
+  `walk_sig_ms`, `walk_dispatch_ms`, `walk_key_ms`, `walk_extras_ms`, `walk_order_ms`, `walk_state_ms`,
+  `walk_restart_ms` and `walk_batch_end_ms`: parts of `walk_ms` (the selection read, the signature
+  loops, the draw-list dispatch outside the renderer and the mapper, the selected-points box key,
+  the extras list, the render-order read, the host's overlay draw state, the run caches' restart
+  and trim, the draw-list batch's end). `ctx_wait_count`, `ctx_wait_ms` and `ctx_wait_max_ms`: the
+  main thread's waits on a roto context's mutex inside a viewer paint since the previous pass
+  record; a lock that did not have to wait is not counted. `gpu_lists_ms`, `gpu_other_ms` and `samples`: GPU time
   between `GL_TIMESTAMP` queries around the roto curve lists and over the rest of the pass, and the
   fragments those lists passed (`GL_SAMPLES_PASSED`), read after the closing `glFinish`; absent when
   the context has no GL 3.3 query entry points.

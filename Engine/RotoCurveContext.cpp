@@ -49,6 +49,7 @@
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoDrawableItem.h"
@@ -408,6 +409,11 @@ RotoCurveContext::addToLayersLocked(const RotoLayerPtr& layer)
         return;
     }
     _imp->layers.push_back(layer);
+    if (_imp->layers.size() == 1) {
+        std::lock_guard<std::mutex> order(_imp->renderOrderMutex);
+        _imp->renderOrderBase = layer;
+    }
+    RotoItem::advanceStructureGeneration();
     indexItemNamesLocked(layer.get());
 }
 
@@ -737,6 +743,11 @@ RotoCurveContext::removeItemRecursively(const RotoItemPtr& item,
             if (*it == isLayer) {
                 _imp->layers.erase(it);
                 _imp->layerSet.erase(isLayer.get());
+                {
+                    std::lock_guard<std::mutex> order(_imp->renderOrderMutex);
+                    _imp->renderOrderBase = _imp->layers.empty() ? RotoLayerPtr() : _imp->layers.front();
+                }
+                RotoItem::advanceStructureGeneration();
                 RotoLayerPtr holder = isLayer->getParentLayer();
                 if (!holder || (_imp->indexedItemNames.find(holder.get()) == _imp->indexedItemNames.end())) {
                     unindexItemNamesLocked(isLayer.get());
@@ -3024,14 +3035,71 @@ RotoCurveContext::getCurvesByRenderOrder(bool onlyActivated) const
         return ret;
     }
     double time = effect->getCurrentTime();
-    {
-        QMutexLocker l(&_imp->rotoContextMutex);
-        if (!_imp->layers.empty()) {
-            appendToSelectedCurvesRecursively(&ret, _imp->layers.front(), time, onlyActivated, true);
+    const RenderOrderConstPtr order = getRenderOrder();
+    for (std::vector<RotoDrawableItemWPtr>::const_iterator it = order->items.begin(); it != order->items.end(); ++it) {
+        RotoDrawableItemPtr item = it->lock();
+        if (item && (!onlyActivated || item->isActivated(time))) {
+            ret.push_back(item);
         }
     }
 
     return ret;
+}
+
+RotoCurveContext::RenderOrderConstPtr
+RotoCurveContext::getRenderOrder() const
+{
+    // Read before the walk: an edit landing during it advances the generation past this value,
+    // so the next read walks again instead of keeping a list that missed it.
+    const U64 generation = RotoItem::getStructureGeneration();
+    RotoLayerPtr base;
+    {
+        std::lock_guard<std::mutex> order(_imp->renderOrderMutex);
+        if (_imp->renderOrder && (_imp->renderOrder->generation == generation)) {
+            return _imp->renderOrder;
+        }
+        base = _imp->renderOrderBase.lock();
+    }
+    std::list<RotoDrawableItemPtr> drawables;
+    if (base) {
+        appendToSelectedCurvesRecursively(&drawables, base, 0., false, true);
+    }
+    std::shared_ptr<RenderOrder> built = std::make_shared<RenderOrder>();
+    built->generation = generation;
+    built->items.reserve(drawables.size());
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = drawables.begin(); it != drawables.end(); ++it) {
+        built->items.push_back(*it);
+    }
+    std::lock_guard<std::mutex> order(_imp->renderOrderMutex);
+    if (!_imp->renderOrder || (_imp->renderOrder->generation < generation)) {
+        _imp->renderOrder = built;
+    }
+
+    return _imp->renderOrder;
+}
+
+std::shared_ptr<void>
+RotoCurveContext::holdContextMutexForTests() const
+{
+    RotoContextMutex* mutex = &_imp->rotoContextMutex;
+    mutex->lock();
+
+    return std::shared_ptr<void>(static_cast<void*>(mutex), [mutex](void*) { mutex->unlock(); });
+}
+
+void
+RotoContextMutex::lockContended()
+{
+    const QCoreApplication* app = QCoreApplication::instance();
+    OverlayDrawProbe* probe = (app && (QThread::currentThread() == app->thread())) ? OverlayDrawProbe::instance() : nullptr;
+    if (!probe || !probe->inPaint()) {
+        _mutex.lock();
+
+        return;
+    }
+    const double startMs = OverlayDrawProbe::nowMs();
+    _mutex.lock();
+    probe->noteContextMutexWait(OverlayDrawProbe::nowMs() - startMs);
 }
 
 U64

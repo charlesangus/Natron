@@ -26,6 +26,7 @@
 #include "RotoItem.h"
 
 #include <algorithm> // min, max
+#include <atomic>
 #include <cassert>
 #include <limits>
 #include <locale>
@@ -127,6 +128,7 @@ RotoItem::clone(const RotoItem*  other)
         _imp->label = other->_imp->label;
         _imp->globallyActivated = other->_imp->globallyActivated;
         _imp->locked = other->_imp->locked;
+        advanceStructureGeneration();
     }
     RotoCurveContextPtr c = _imp->context.lock();
     if (c) {
@@ -172,6 +174,7 @@ RotoItem::setGloballyActivated_recursive(bool a)
     {
         QMutexLocker l(&itemMutex);
         _imp->globallyActivated = a;
+        advanceStructureGeneration();
         RotoLayer* layer = dynamic_cast<RotoLayer*>(this);
         if (layer) {
             const RotoItems & children = layer->getItems();
@@ -193,6 +196,7 @@ RotoItem::setGloballyActivated(bool a,
     } else {
         QMutexLocker l(&itemMutex);
         _imp->globallyActivated = a;
+        advanceStructureGeneration();
     }
     RotoCurveContextPtr c = _imp->context.lock();
     if (c) {
@@ -479,6 +483,7 @@ RotoItem::restoreSavedState(const std::string& name,
     {
         QMutexLocker l(&itemMutex);
         _imp->globallyActivated = activated;
+        advanceStructureGeneration();
         _imp->locked = locked;
         _imp->scriptName = name;
         if (!label.empty()) {
@@ -594,6 +599,22 @@ namespace {
 std::mutex g_contentRehashedHookMutex;
 std::function<void(const RotoItem*)> g_contentRehashedHook;
 } // anonymous namespace
+
+namespace {
+std::atomic<U64> g_structureGeneration(0);
+}
+
+U64
+RotoItem::getStructureGeneration()
+{
+    return g_structureGeneration.load();
+}
+
+void
+RotoItem::advanceStructureGeneration()
+{
+    g_structureGeneration.fetch_add(1);
+}
 
 void
 RotoItem::setContentRehashedHookForTests(const std::function<void(const RotoItem*)>& hook)

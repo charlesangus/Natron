@@ -424,6 +424,15 @@ geoPointsFromVolume(const GeoDetail& source,
                 }
                 first = false;
             });
+            // Dither keeps places up to half a separation outside the surface, and oversampling
+            // scatters up to half a separation from a place, so places that near outside the
+            // polygons' bounds can still give points.
+            if (params.ditherSurface || (extra > 0)) {
+                for (std::size_t c = 0; c < 3; ++c) {
+                    boundsLo[c] -= 0.5 * separation;
+                    boundsHi[c] += 0.5 * separation;
+                }
+            }
         }
     } else {
         if (!volume) {

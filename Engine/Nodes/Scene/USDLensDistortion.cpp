@@ -558,28 +558,33 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
     }
 
     // Checked on every evaluation: a file can appear or vanish, or an image fail to render, while the layer stays the same.
-    QStringList warnings;
+    std::vector<std::string> fileWarnings;
     for (const MapSource* map : { &undistort, &redistort }) {
-        if (map->live) {
-            const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(map->source, args.time);
-            if (!failure.empty()) {
-                warnings.push_back(tr("The map %1 cannot be rendered: %2.").arg(QString::fromStdString(map->source.getUri(args.time))).arg(QString::fromStdString(failure)));
-            }
-        } else if (!map->file.empty() && PXR_NS::ArGetResolver().Resolve(map->file).IsEmpty()) {
-            warnings.push_back(tr("The map file %1 does not resolve; it is authored anyway, and nodes applying the lens fail where it "
-                                  "does not resolve.")
-                                   .arg(QString::fromStdString(map->file)));
+        if (!map->live && !map->file.empty() && PXR_NS::ArGetResolver().Resolve(map->file).IsEmpty()) {
+            fileWarnings.push_back(tr("The map file %1 does not resolve; it is authored anyway, and nodes applying the lens fail where it "
+                                      "does not resolve.")
+                                       .arg(QString::fromStdString(map->file))
+                                       .toStdString());
         }
     }
     const bool hasMap = undistort.live || redistort.live || !undistort.file.empty() || !redistort.file.empty();
     if (_lens.isNone() && !hasMap) {
-        warnings.push_back(tr("Model is None and the lens has no map: it distorts nothing."));
+        fileWarnings.push_back(tr("Model is None and the lens has no map: it distorts nothing.").toStdString());
     }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
-    }
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        std::vector<std::string> result;
+        for (const MapSource* map : { &undistort, &redistort }) {
+            if (map->live) {
+                const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(map->source, args.time);
+                if (!failure.empty()) {
+                    result.push_back(tr("The map %1 cannot be rendered: %2.").arg(QString::fromStdString(map->source.getUri(args.time))).arg(QString::fromStdString(failure)).toStdString());
+                }
+            }
+        }
+        result.insert(result.end(), fileWarnings.begin(), fileWarnings.end());
+
+        return result;
+    });
 
     return eStatusOK;
 } // USDLensDistortion::renderScene

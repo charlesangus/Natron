@@ -427,7 +427,7 @@ protected:
 
             return false;
         }
-        const std::map<ImageLayerDesc, ImagePtr> planes = future->getRootPlanes();
+        const std::map<ImageLayerDesc, ImagePtr> planes = future->takeRootPlanes();
         if (!isUsableResult(planes, window)) {
             *error = "the frame did not produce an RGBA float image covering the window";
 

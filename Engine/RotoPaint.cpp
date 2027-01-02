@@ -1403,9 +1403,9 @@ RotoPaint::clearLastRenderedImage()
     NodesList rotoPaintNodes;
     NodePtr node = getNode();
 
-    if (node) {
-        RotoContextPtr roto = node->getRotoContext();
-        assert(roto);
+    // A node whose load failed before its roto context was made is still torn down through here.
+    const RotoContextPtr roto = node ? node->getRotoContext() : RotoContextPtr();
+    if (roto) {
         roto->getRotoPaintTreeNodes(&rotoPaintNodes);
         for (NodesList::iterator it = rotoPaintNodes.begin(); it != rotoPaintNodes.end(); ++it) {
             (*it)->clearLastRenderedImage();

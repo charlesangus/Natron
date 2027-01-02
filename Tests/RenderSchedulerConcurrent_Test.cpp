@@ -870,7 +870,7 @@ protected:
     void expectRootPlanes(const FrameRun& run,
                           const std::string& what)
     {
-        const std::map<ImageLayerDesc, ImagePtr> planes = run.future->getRootPlanes();
+        const std::map<ImageLayerDesc, ImagePtr> planes = run.future->takeRootPlanes();
 
         ASSERT_EQ(2u, planes.size()) << what;
         for (std::map<ImageLayerDesc, ImagePtr>::const_iterator it = planes.begin(); it != planes.end(); ++it) {
@@ -1171,7 +1171,7 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
     const RectI roi(0, 0, kLatchedWidth, kLatchedHeight);
 
     const auto readPixels = [&roi](const FrameRun& run, std::vector<float>* pixels) {
-        const std::map<ImageLayerDesc, ImagePtr> planes = run.future->getRootPlanes();
+        const std::map<ImageLayerDesc, ImagePtr> planes = run.future->takeRootPlanes();
         ASSERT_EQ(1u, planes.size());
         const ImagePtr& image = planes.begin()->second;
         ASSERT_TRUE(bool(image));

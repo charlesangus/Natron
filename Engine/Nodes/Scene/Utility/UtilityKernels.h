@@ -387,16 +387,18 @@ struct KernelCryptomatteParams {
 // follow, laid out as aovStart() in Kernels/AovData.slang does for one ray: the AOVs of
 // KernelDeepBinsParams::binAovs, then three floats for each light group.
 const std::uint32_t kKernelDeepHeaderFloats = 3;
-const std::uint32_t kKernelDeepBaseFloats = 5;
+const std::uint32_t kKernelDeepBaseFloats = 6;
 const std::uint32_t kKernelDeepColorFloats = 3;
 // Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times the alpha they show,
-// then weight times each channel of the colour they show, and where a pixel's header keeps the weight of all its
-// samples and its bins in use. What a fragment shows is scaled by the transmittance of its sample's fragments in
-// front of it, so the bins' sums add up to the pixel's flat colour and alpha.
+// the weighted alpha the contributor whose ids and closest AOVs it keeps shows, then weight times each channel of the
+// colour they show, and where a pixel's header keeps the weight of all its samples and its bins in use. What a
+// fragment shows is scaled by the transmittance of its sample's fragments in front of it, so the bins' sums add up to
+// the pixel's flat colour and alpha.
 const std::uint32_t kKernelDeepZSum = 0;
 const std::uint32_t kKernelDeepWeightSum = 1;
 const std::uint32_t kKernelDeepAlpha = 2;
-const std::uint32_t kKernelDeepColor = 5;
+const std::uint32_t kKernelDeepIdShare = 5;
+const std::uint32_t kKernelDeepColor = 6;
 const std::uint32_t kKernelDeepPixelWeight = 0;
 const std::uint32_t kKernelDeepBinsUsed = 1;
 
@@ -421,7 +423,7 @@ struct KernelDeepBinsParams {
     std::uint32_t aovRays;
     // The AOVs each bin carries: those of aovs but the Cryptomatte ones, and the id bits when ids is set. Its floats
     // follow the bin's base floats, binAovFloats of them with the light groups. closestAovs: of those,
-    // the ones whose value a merged bin takes from its heavier contributor rather than adding weighted.
+    // the ones whose value a merged bin takes from the contributor that shows most rather than adding weighted.
     std::uint32_t binAovs;
     std::uint32_t closestAovs;
     std::uint32_t binAovFloats;

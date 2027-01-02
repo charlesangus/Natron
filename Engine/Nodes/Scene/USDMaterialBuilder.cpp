@@ -340,8 +340,7 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     // Repeated here because a consumer's prepare() warns once, and this clears messages.
-    ShaderBuilderSupport::appendLiveTextureWarnings(textures, args.time, &warnings);
-    ShaderBuilderSupport::showWarnings(*this, warnings);
+    ShaderBuilderSupport::showWarningsWithLiveTextures(*this, warnings, textures, args.time);
 
     return eStatusOK;
 } // USDMaterialBuilder::renderScene

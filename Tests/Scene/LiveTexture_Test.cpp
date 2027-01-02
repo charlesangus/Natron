@@ -1233,6 +1233,13 @@ protected:
 
         return message.toStdString();
     }
+
+    // What a consumer's evaluation does with the warnings of its live texture source.
+    static void evaluateConsumer(const NodePtr& consumer,
+                                 const LiveTextureSource& source)
+    {
+        SceneNodeAuthoring::showLiveTextureWarnings(*consumer->getEffectInstance(), [&source]() { return SceneNodeAuthoring::getLiveTextureWarnings(source, 1.); });
+    }
 };
 
 TEST_F(LiveTextureUdimTest, ASetHasAUdimTokenUriAndOneUriPerTile)
@@ -1474,6 +1481,127 @@ TEST_F(LiveTextureUdimTest, AFailedTileOfASharedSetRendersOnceAndWarnsEveryConsu
     for (const NodePtr& consumer : { first, second }) {
         EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << consumer->getScriptName() << ": " << messageOf(consumer);
     }
+}
+
+// A consumer evaluating while prepare() runs reads no failure, and a tile fails before the consumer
+// clears its message: the warning prepare() posts must still stand, and stay until the tile renders.
+TEST_F(LiveTextureUdimTest, AConsumerThatReadNoFailureDoesNotClearTheWarningPostedAfterItsRead)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    const LiveTextureSource source = udimSource(node, consumer);
+    const std::string failedTile = source.getTileUri(1., 1011);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    effect->setFailing(1011, true);
+
+    int numFailed = -1;
+    std::thread worker;
+    SceneNodeAuthoring::showLiveTextureWarnings(*consumer->getEffectInstance(), [&]() {
+        const std::vector<std::string> read = SceneNodeAuthoring::getLiveTextureWarnings(source, 1.);
+        EXPECT_TRUE(read.empty());
+        worker = std::thread([&]() { numFailed = store.prepare(LiveTextureSourceList(1, source), 1.); });
+        // The tile's own failure is recorded as its render is taken in, before the set's warning.
+        const std::chrono::steady_clock::time_point giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (store.getFailure(failedTile).empty() && (std::chrono::steady_clock::now() < giveUp)) {
+            std::this_thread::yield();
+        }
+        EXPECT_FALSE(store.getFailure(failedTile).empty());
+
+        return read;
+    });
+    worker.join();
+    EXPECT_EQ(1, numFailed);
+    ASSERT_TRUE(consumer->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << messageOf(consumer);
+
+    evaluateConsumer(consumer, source);
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << messageOf(consumer);
+
+    effect->setFailing(1011, false);
+    EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    evaluateConsumer(consumer, source);
+    EXPECT_FALSE(consumer->hasPersistentMessage()) << messageOf(consumer);
+}
+
+// prepare() aborted once a tile has failed still warns of it, so the set records the failure for
+// the consumer's next evaluation to repeat rather than clear.
+TEST_F(LiveTextureUdimTest, AFailureWarnedByAnAbortedPrepareIsKeptForTheConsumer)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    const LiveTextureSource source = udimSource(node, consumer);
+    const std::string failedTile = source.getTileUri(1., 1011);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    effect->setFailing(1011, true);
+
+    int numFailed = -1;
+    bool abortedPrepare = false;
+    std::thread worker([&]() {
+        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile, &abortedPrepare]() {
+            const bool abort = !store.getFailure(failedTile).empty();
+            abortedPrepare = abortedPrepare || abort;
+
+            return abort;
+        });
+    });
+    worker.join();
+    EXPECT_TRUE(abortedPrepare);
+    EXPECT_EQ(1, numFailed);
+    ASSERT_TRUE(consumer->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << messageOf(consumer);
+    EXPECT_FALSE(store.getFailure(source.getUri(1.)).empty());
+
+    evaluateConsumer(consumer, source);
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << messageOf(consumer);
+
+    effect->setFailing(1011, false);
+    EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_TRUE(store.getFailure(source.getUri(1.)).empty());
+    evaluateConsumer(consumer, source);
+    EXPECT_FALSE(consumer->hasPersistentMessage()) << messageOf(consumer);
+}
+
+// A tile that failed before and renders in a prepare() aborted afterwards is no longer reported:
+// an abort keeps only what the set's tiles still record.
+TEST_F(LiveTextureUdimTest, ATileThatRendersInAnAbortedPrepareLeavesTheSetsFailure)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    const LiveTextureSource source = udimSource(node, consumer);
+    const std::string set = source.getUri(1.);
+    const std::string failedTile = source.getTileUri(1., 1011);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    effect->setFailing(1011, true);
+    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_EQ(std::vector<int>(1, 1011), store.getFailedTiles(set));
+
+    effect->setFailing(1011, false);
+    int numFailed = -1;
+    bool abortedPrepare = false;
+    std::thread worker([&]() {
+        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile, &abortedPrepare]() {
+            const bool abort = store.getFailure(failedTile).empty();
+            abortedPrepare = abortedPrepare || abort;
+
+            return abort;
+        });
+    });
+    worker.join();
+    EXPECT_TRUE(abortedPrepare);
+    EXPECT_EQ(0, numFailed);
+    EXPECT_TRUE(store.getFailure(set).empty()) << store.getFailure(set);
+    EXPECT_TRUE(store.getFailedTiles(set).empty());
+    evaluateConsumer(consumer, source);
+    EXPECT_FALSE(consumer->hasPersistentMessage()) << messageOf(consumer);
 }
 
 TEST_F(LiveTextureUdimTest, TilesAboveWhatUsdReadsAreWarned)

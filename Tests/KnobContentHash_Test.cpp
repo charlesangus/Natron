@@ -752,6 +752,59 @@ TEST_F(KnobContentHash, StructuredReadIsExclusiveWithReadSourceAndExpression)
     EXPECT_TRUE(isRead(second.amount, reader));
 }
 
+// A dimension with no expression has nothing to clear; its read source still names what it reads.
+TEST_F(KnobContentHash, ClearExpressionKeepsReadSourceDependencies)
+{
+    PathNode node = make();
+    PathNode source = make();
+    ASSERT_TRUE(node.amount && source.amount);
+    KnobDoublePtr reader = node.amount;
+
+    reader->setReadDependencyExpression(0, source.node->getScriptName() + ".amount.getValue()");
+    ASSERT_TRUE(isRead(source.amount, reader));
+    const U64 before = reader->getContentHash();
+    source.amount->setValue(3.);
+    const U64 followed = reader->getContentHash();
+    ASSERT_NE(before, followed);
+
+    reader->clearExpression(0, true);
+    EXPECT_TRUE(isRead(source.amount, reader));
+    EXPECT_EQ(followed, reader->getContentHash());
+    source.amount->setValue(5.);
+    EXPECT_NE(followed, reader->getContentHash());
+}
+
+TEST_F(KnobContentHash, DeletedReaderLeavesNoReadSourceListener)
+{
+    PathNode node = make();
+    PathNode source = make();
+    ASSERT_TRUE(source.amount != nullptr);
+    KnobDoublePtr reader = node.node->getEffectInstance()->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_TRUE(bool(reader));
+
+    reader->setReadDependencyExpression(0, source.node->getScriptName() + ".amount.getValue()");
+    ASSERT_TRUE(isRead(source.amount, reader));
+    node.node->getEffectInstance()->deleteKnob(reader.get(), false);
+    EXPECT_FALSE(isRead(source.amount, reader));
+}
+
+TEST_F(KnobContentHash, DeletedReaderWithExpressionLeavesNoReadSourceListener)
+{
+    PathNode node = make();
+    PathNode source = make();
+    PathNode other = make();
+    ASSERT_TRUE(source.amount && other.amount);
+    KnobDoublePtr reader = node.node->getEffectInstance()->createDoubleKnob("extra", "Extra", 1);
+    ASSERT_TRUE(bool(reader));
+
+    reader->setReadDependencyExpression(0, source.node->getScriptName() + ".amount.getValue()");
+    reader->setExpression(0, other.node->getScriptName() + ".amount.getValue()", false, false);
+    ASSERT_TRUE(isRead(other.amount, reader));
+    node.node->getEffectInstance()->deleteKnob(reader.get(), false);
+    EXPECT_FALSE(isRead(source.amount, reader));
+    EXPECT_FALSE(isRead(other.amount, reader));
+}
+
 namespace {
 class KnobContentHashExpressionTest
     : public KnobExpressionTestBase {

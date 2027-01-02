@@ -222,6 +222,7 @@ set(Tests_SOURCES
     NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
+    NodeLoadFailure_Test.cpp
     NodeConvert_Test.cpp
     NodeLabel_Test.cpp
     NodeId_Test.cpp
@@ -339,6 +340,7 @@ set(Tests_SOURCES
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
     ViewerVisualisers_Test.cpp
+    ViewerInputDeletion_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp

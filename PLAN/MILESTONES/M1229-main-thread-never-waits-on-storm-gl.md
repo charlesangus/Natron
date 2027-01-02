@@ -1,5 +1,7 @@
 # M1229 - Main Thread Never Waits On Storm GL
 
+Member of F60 - 3D Viewer Performance Follow-ups: branches off and merges into `feature/f60-3d-viewer-performance-follow-ups` (PLAN-FORMAT §9b). Epic: E30. Tagged by the user's direction (2027-01-02).
+
 Follow-up from M798 - Forest Scale Viewer Benchmark (report `tools/bench/forest/REPORT.md` on branch milestone/m798-forest-scale-viewer-benchmark; VM runs 2 and 3, 2027-01-02, RTX 3090).
 
 - Goal: keep the main thread off the GL driver lock while the render thread draws or uploads. Defer or move its GL calls (context makeCurrent, readbacks) so that no settle poll gap exceeds ~100 ms during loads, switches or slow frames.

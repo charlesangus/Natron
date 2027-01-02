@@ -1294,12 +1294,12 @@ future core work has solid ground to build on.
 | M1222 | USDScatterInstances Remove Overlaps | todo | M792, M793 |  |  |  |  | [M1222-usdscatterinstances-remove-overlaps.md](PLAN/MILESTONES/M1222-usdscatterinstances-remove-overlaps.md) |
 | M1223 | Lint On Pushes To Main | doing | - | natron-executor-1 | E2 |  |  | [M1223-lint-on-pushes-to-main.md](PLAN/MILESTONES/M1223-lint-on-pushes-to-main.md) |
 | M1224 | Viewer Process Edits Repaint | doing | - | natron-executor-1 |  |  |  | [M1224-viewer-process-edits-repaint.md](PLAN/MILESTONES/M1224-viewer-process-edits-repaint.md) |
-| M1225 | Viewer Survives Oversized Storm Draws | todo | - |  |  |  |  | [M1225-viewer-survives-oversized-storm-draws.md](PLAN/MILESTONES/M1225-viewer-survives-oversized-storm-draws.md) |
-| M1226 | Budget Counts Shown Purposes | todo | - |  |  |  |  | [M1226-budget-counts-shown-purposes.md](PLAN/MILESTONES/M1226-budget-counts-shown-purposes.md) |
-| M1227 | BBox Mode Sheds Loaded Geometry | todo | - |  |  |  |  | [M1227-bbox-mode-sheds-loaded-geometry.md](PLAN/MILESTONES/M1227-bbox-mode-sheds-loaded-geometry.md) |
-| M1228 | Fast Draw Mode Switch On Heavy Stages | todo | - |  |  |  |  | [M1228-fast-draw-mode-switch-on-heavy-stages.md](PLAN/MILESTONES/M1228-fast-draw-mode-switch-on-heavy-stages.md) |
-| M1229 | Main Thread Never Waits On Storm GL | todo | - |  |  |  |  | [M1229-main-thread-never-waits-on-storm-gl.md](PLAN/MILESTONES/M1229-main-thread-never-waits-on-storm-gl.md) |
-| M1230 | Trustworthy Viewer Profile Counters | todo | - |  |  |  |  | [M1230-trustworthy-viewer-profile-counters.md](PLAN/MILESTONES/M1230-trustworthy-viewer-profile-counters.md) |
+| M1225 | Viewer Survives Oversized Storm Draws | todo | - |  | E30 | F60 |  | [M1225-viewer-survives-oversized-storm-draws.md](PLAN/MILESTONES/M1225-viewer-survives-oversized-storm-draws.md) |
+| M1226 | Budget Counts Shown Purposes | todo | - |  | E30 | F60 |  | [M1226-budget-counts-shown-purposes.md](PLAN/MILESTONES/M1226-budget-counts-shown-purposes.md) |
+| M1227 | BBox Mode Sheds Loaded Geometry | todo | - |  | E30 | F60 |  | [M1227-bbox-mode-sheds-loaded-geometry.md](PLAN/MILESTONES/M1227-bbox-mode-sheds-loaded-geometry.md) |
+| M1228 | Fast Draw Mode Switch On Heavy Stages | todo | - |  | E30 | F60 |  | [M1228-fast-draw-mode-switch-on-heavy-stages.md](PLAN/MILESTONES/M1228-fast-draw-mode-switch-on-heavy-stages.md) |
+| M1229 | Main Thread Never Waits On Storm GL | todo | - |  | E30 | F60 |  | [M1229-main-thread-never-waits-on-storm-gl.md](PLAN/MILESTONES/M1229-main-thread-never-waits-on-storm-gl.md) |
+| M1230 | Trustworthy Viewer Profile Counters | todo | - |  | E30 | F60 |  | [M1230-trustworthy-viewer-profile-counters.md](PLAN/MILESTONES/M1230-trustworthy-viewer-profile-counters.md) |
 
 # Epics
 

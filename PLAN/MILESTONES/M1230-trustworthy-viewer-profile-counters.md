@@ -1,5 +1,7 @@
 # M1230 - Trustworthy Viewer Profile Counters
 
+Member of F60 - 3D Viewer Performance Follow-ups: branches off and merges into `feature/f60-3d-viewer-performance-follow-ups` (PLAN-FORMAT §9b). Epic: E30. Tagged by the user's direction (2027-01-02).
+
 Follow-up from M798 - Forest Scale Viewer Benchmark (report `tools/bench/forest/REPORT.md` on branch milestone/m798-forest-scale-viewer-benchmark; VM runs 2 and 3, 2027-01-02, RTX 3090).
 
 - Goal: profile spans and counters that a bench can trust without cross-checking screenshots.

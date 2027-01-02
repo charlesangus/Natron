@@ -1,5 +1,7 @@
 # M1225 - Viewer Survives Oversized Storm Draws
 
+Member of F60 - 3D Viewer Performance Follow-ups: branches off and merges into `feature/f60-3d-viewer-performance-follow-ups` (PLAN-FORMAT §9b). Epic: E30. Tagged by the user's direction (2027-01-02).
+
 Follow-up from M798 - Forest Scale Viewer Benchmark (report `tools/bench/forest/REPORT.md` on branch milestone/m798-forest-scale-viewer-benchmark; VM runs 2 and 3, 2027-01-02, RTX 3090).
 
 - Goal: the viewer never presents an empty Storm image without saying so, and never hands the GPU a draw it cannot finish. Storm's draw items should be capped or split when instances × triangles per item exceed a per-draw limit found by measurement, so the renderer stays cancellable and the GPU is not hung or reset. When a frame still fails, the viewer reports it through `natronSceneError` and the node status. A frame fails when a timer query is unavailable or absurd, a counter wraps, there is a GL error or context reset, or an Xid. The viewer then recovers Storm's state, so later passes and modes draw again without a restart.

@@ -11,7 +11,7 @@ source "${here}/ccache-remote-layout.sh"
 
 if [[ -z "${CCACHE_REMOTE_STORAGE:-}" ]]; then
   echo "remote ccache: off"
-  echo "CCACHE_REMOTE_ONLY=false" >>"${GITHUB_ENV}"
+  echo "CCACHE_NOREMOTE_ONLY=1" >>"${GITHUB_ENV}"
   exit 0
 fi
 echo "::add-mask::${CCACHE_REMOTE_STORAGE}"
@@ -19,7 +19,7 @@ normalised="$(ccache_remote_with_bazel_layout "${CCACHE_REMOTE_STORAGE}")"
 if [[ -z "${normalised}" ]]; then
   echo "remote ccache: unsupported value, off"
   echo "CCACHE_REMOTE_STORAGE=" >>"${GITHUB_ENV}"
-  echo "CCACHE_REMOTE_ONLY=false" >>"${GITHUB_ENV}"
+  echo "CCACHE_NOREMOTE_ONLY=1" >>"${GITHUB_ENV}"
   exit 0
 fi
 echo "::add-mask::${normalised}"
@@ -34,7 +34,7 @@ if ! (cd "${probe_dir}" && mkdir ccache-probe-dir \
   rm -rf -- "${probe_dir:?}"
   echo "remote ccache: config rejected, off"
   echo "CCACHE_REMOTE_STORAGE=" >>"${GITHUB_ENV}"
-  echo "CCACHE_REMOTE_ONLY=false" >>"${GITHUB_ENV}"
+  echo "CCACHE_NOREMOTE_ONLY=1" >>"${GITHUB_ENV}"
   exit 0
 fi
 rm -rf -- "${probe_dir:?}"

@@ -24,3 +24,4 @@
 
 ## Decisions
 - 2027-01-01 — Claimed by natron-executor-4. The flaky test exists only on feature/f56-delegate-render-fixes, but the LiveTextureStore/USDEmissiveMaterial post-versus-record ordering is on main, so the fix and a deterministic regression test land on main (branch milestone/m1215-live-texture-warning-race); F56 picks it up when it next merges main. Opus implementer diagnoses and fixes; the stub is elaborated from its diagnosis.
+- 2027-01-02 — Merged to main as 0fd0f571ba (PR #958, squash). Final gate run 53228641604: 2019/2019 no retries, LiveTextureUdimTest 50/50; final PR CI 53239148361 green. Main had moved disjointly (M988 - Deep Merge Keeps Largest Object ID, M987 - Knob Dependency Fixes), merged without another CI cycle. F56 picks the fix up when it next merges main.

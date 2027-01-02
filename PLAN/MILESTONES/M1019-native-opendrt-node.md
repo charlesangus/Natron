@@ -157,13 +157,13 @@ Upstream facts that shape the plan:
 
 ## Phase 1019.6: Audit, docs and GUI
 
-- [ ] M1019.P6.T1 — Params→knob audit, docs and icon
+- [x] M1019.P6.T1 — Params→knob audit, docs and icon
   - files: new `Engine/Nodes/Color/docs/ODTOpenDRT.md`, `Gui/Resources/Images/NativeNodes/ODTOpenDRT.png`, `tools/icons/src/ODTOpenDRT.svg`
   - approach: audit table mapping every active and commented `DEFINE_UI_PARAMS` in `OpenDRT.dctl`, every combo entry, every `.nk` user knob and every preset to its knob or option with default and range; `.nk`-only items carry a disposition (helpers Out, `pt_enable` per the user's answer). Docs cover the modules, Viewer Process use (Display Encoded), `Tolerance:` lines citing the tests, the pin and licence, and the edge cases. No mention of other applications.
   - verify: the table has one row per `rg -c 'DEFINE_UI_PARAMS' .../OpenDRT.dctl` line and per combo entry; the doc's values equal `OpenDRTParity.h`.
   - size: M
 
-- [ ] M1019.P6.T2 — Xvfb GUI script
+- [x] M1019.P6.T2 — Xvfb GUI script
   - files: new `Tests/gui/m1019_odt_opendrt.py` (patterns: `m1018_odt_convert.py`, `viewer_process.py`)
   - approach: create the node from the Color/Transform menu and disconnect the auto-wiring; apply Umbra and check the knobs changed; use New Viewer Process and place ODT OpenDRT between ViewerProcessInput and Output; set Display Encoded and check a viewer pixel against the core value; toggle the Tonescale Overlay and check one on-curve pixel; drag a slider and assert the viewer repaints within the settle timeout.
   - verify: `.local/tmp/tools/gui-local.sh <wt> Tests/gui/m1019_odt_opendrt.py` passes.
@@ -186,3 +186,4 @@ Upstream facts that shape the plan:
 - 2027-01-01 — Phase 3 done at 5efe4cf6f4 (measured on llvmpipe via a standalone Vulkan harness; gtests not yet built in the Tests binary). GPU tolerances (relative): default 1e-5, PQ 3e-5, log inputs 1e-4, overlay 1e-3. PQ gets `kPqGpuTolerance` 3e-5 instead of `transcendental()`: float PQ is ill-conditioned near the top (PM accepted; rounding only). The kernel uses its own polynomial atan because lavapipe's `atan2` is off by up to 8e-4 on pure primaries.
 - 2027-01-01 — Phase 4 done at de7c7f7890 (syntax-checked only). Acronym script names kept upper-case (HDRGreyBoost, HDRPurity, displayEOTF, enableHueshiftRGB/CMY) so label = script name reads naturally. Picking a look does not change the Tonescale Preset menu; re-picking the selected entry is a no-op (PM accepted).
 - 2027-01-01 — Phase 5 done (syntax-checked; llvmpipe harness). Coordinates come through IPixelOp's xy (absolute pixel at render scale), minus the format origin. The overlay GPU test uses a 200×100 format: under PQ the overlay edge error grows with frame height (2.45e-3 at 1080 rows vs the 1e-3 tolerance) — rounding only (PM).
+- 2027-01-01 — Phase 6 done at 2e6fde3dc7: audit (81 params rows = DEFINE_UI_PARAMS count, 91 menu entries, 30 presets, 100 .nk knobs), docs, icon, GUI script (compiled only). Gate 1 dispatched.

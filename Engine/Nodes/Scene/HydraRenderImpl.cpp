@@ -110,6 +110,7 @@
 #endif
 
 #include "Engine/DeepCompaction.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -1718,8 +1719,9 @@ typedef std::unique_ptr<UsdImagingGLEngine, EngineDeleter> EnginePtr;
  * (stormIds) is made for Storm on the GPU. Only an engine made with wantFilter gets a
  * SceneDrawFilter, whose renderInstanceId goes to *filterId if given; the viewer's draw states
  * mean nothing to the others. The engine's MtlxSceneIndex instances convert MaterialX colours into
- * mtlxColour, and their renderInstanceIds go to *mtlxIds if given. A Storm engine's light units
- * filter starts with matchLightLevels.
+ * mtlxColour, and their renderInstanceIds go to *mtlxIds if given, as those of its
+ * LiveTextureSceneIndex filters go to *textureIds. A Storm engine's light units filter starts with
+ * matchLightLevels.
  **/
 EnginePtr
 newEngine(const UsdImagingGLEngine::Parameters& parameters,
@@ -1731,7 +1733,8 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
           bool wantFilter,
           std::string* filterId = nullptr,
           const std::shared_ptr<const MtlxColour>& mtlxColour = std::shared_ptr<const MtlxColour>(),
-          std::vector<std::string>* mtlxIds = nullptr)
+          std::vector<std::string>* mtlxIds = nullptr,
+          std::vector<std::string>* textureIds = nullptr)
 {
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
     StormLightUnitsFilter::EngineScope lightUnits(matchLightLevels);
@@ -1740,6 +1743,7 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         scope.reset(new SceneDrawFilter::EngineScope);
     }
     const MtlxSceneIndex::EngineScope mtlxScope(mtlxColour);
+    const LiveTextureSceneIndex::EngineScope textureScope;
     const std::function<void()> make = [&]() {
         engine.reset(EngineLifecycle::run([&]() -> UsdImagingGLEngine* {
             EngineLifecycle::registerAllSceneIndices();
@@ -1754,6 +1758,9 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         }
         if (mtlxIds) {
             *mtlxIds = mtlxScope.instanceIds();
+        }
+        if (textureIds) {
+            *textureIds = textureScope.instanceIds();
         }
         lightUnits.bind(engine.get());
     };
@@ -2024,6 +2031,10 @@ struct EngineEntry {
     std::vector<std::string> mtlxInstanceIds;
     std::string mtlxKey;
     std::shared_ptr<MtlxDiagnostics> mtlxDiagnostics;
+    // The renderInstanceIds of the engine's LiveTextureSceneIndex filters, and the
+    // FileStampRegistry::reloadCount() they last reloaded textures at.
+    std::vector<std::string> textureInstanceIds;
+    std::uint64_t textureReloads = 0;
     std::uint64_t mtlxVersion = 0;
     bool mtlxRead = false;
     std::string mtlxWarning;
@@ -3819,8 +3830,10 @@ RenderThread::makeEngine(EngineEntry& entry,
     {
         TfErrorMark mark;
         std::vector<std::string> mtlxIds;
+        std::vector<std::string> textureIds;
+        const std::uint64_t reloads = FileStampRegistry::instance().reloadCount();
         const std::chrono::steady_clock::time_point engineStart = std::chrono::steady_clock::now();
-        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), StormLightUnitsFilter::matchLightLevels(settings), false, nullptr, request.mtlxColour, &mtlxIds);
+        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), StormLightUnitsFilter::matchLightLevels(settings), false, nullptr, request.mtlxColour, &mtlxIds, &textureIds);
         gStartupEngineSeconds.store(secondsSince(engineStart), std::memory_order_relaxed);
         if (cancel && cancel->requested()) {
             gStartupCancelBits.fetch_or(2, std::memory_order_relaxed);
@@ -3830,6 +3843,8 @@ RenderThread::makeEngine(EngineEntry& entry,
         entry.mtlxInstanceIds.swap(mtlxIds);
         entry.mtlxKey = mtlxColourKey(request.mtlxColour);
         entry.mtlxRead = false;
+        entry.textureInstanceIds.swap(textureIds);
+        entry.textureReloads = reloads;
         // The engine reports a delegate it could not start as coding errors and renders nothing.
         if (entry.engine->GetCurrentRendererId() != TfToken(renderer)) {
             for (TfErrorMark::Iterator it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
@@ -4054,6 +4069,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         recoloured = !entry.mtlxInstanceIds.empty();
     }
     retimeMtlx(entry.mtlxInstanceIds, mtlxFrameOf(request.time));
+    const std::uint64_t reloads = FileStampRegistry::instance().reloadCount();
+    if (reloads != entry.textureReloads) {
+        LiveTextureSceneIndex::reloadTextures(entry.textureInstanceIds);
+        entry.textureReloads = reloads;
+    }
     UsdImagingGLEngine* engine = entry.engine.get();
     const GfMatrix4d view = request.frustum.ComputeViewMatrix();
     const GfMatrix4d projection = request.frustum.ComputeProjectionMatrix();
@@ -7191,6 +7211,10 @@ struct ProgressiveRender::Implementation {
     std::vector<std::string> engineMtlxIds;
     std::string engineMtlxKey;
     double engineMtlxFrame = 1.0;
+    // The renderInstanceIds of the engine's LiveTextureSceneIndex filters, and the
+    // FileStampRegistry::reloadCount() they last reloaded textures at.
+    std::vector<std::string> engineTextureIds;
+    std::uint64_t engineTextureReloads = 0;
     TfToken depthAov;
     std::string rendererName;
     std::string failedRenderer;
@@ -7339,6 +7363,7 @@ struct ProgressiveRender::Implementation {
             engineMtlxIds.clear();
             engineMtlxKey.clear();
             engineMtlxFrame = 1.0;
+            engineTextureIds.clear();
             samplesKey = TfToken();
             appliedCap = 0;
             paused = false;
@@ -7428,9 +7453,11 @@ struct ProgressiveRender::Implementation {
         EnginePtr made;
         std::string filterId;
         std::vector<std::string> mtlxIds;
+        std::vector<std::string> textureIds;
+        const std::uint64_t reloads = FileStampRegistry::instance().reloadCount();
         {
             TfErrorMark mark;
-            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, StormLightUnitsFilter::matchLightLevels(settings), true, &filterId, colour, &mtlxIds);
+            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, StormLightUnitsFilter::matchLightLevels(settings), true, &filterId, colour, &mtlxIds, &textureIds);
             ++gEngineBuilds;
             if (made->GetCurrentRendererId() != TfToken(id)) {
                 std::string reasons;
@@ -7494,6 +7521,8 @@ struct ProgressiveRender::Implementation {
         engineMtlxIds.swap(mtlxIds);
         engineMtlxKey = mtlxColourKey(colour);
         engineMtlxFrame = 1.0;
+        engineTextureIds.swap(textureIds);
+        engineTextureReloads = reloads;
         depthAov = moonRay ? MoonRayAovs::depthAov() : HdAovTokens->depth;
         engineThreads = threads;
         rendererName = name;
@@ -7986,6 +8015,22 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 engineMtlxFrame = wanted;
             }
             lock.lock();
+        }
+        const std::uint64_t textureReloads = FileStampRegistry::instance().reloadCount();
+        if (!engineTextureIds.empty() && (textureReloads != engineTextureReloads)) {
+            const std::vector<std::string> textureIds = engineTextureIds;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> l(engineMutex);
+                LiveTextureSceneIndex::reloadTextures(textureIds);
+            }
+            lock.lock();
+            engineTextureReloads = textureReloads;
+            lastSamples = -1;
+            lastUtilitySamples = 0;
+            lastConverged = false;
+            needRestart = true;
+            continue;
         }
         if (CyclesAovs::isCycles(engineRenderer)) {
             const std::function<int()> threadsFn = threadsOf;

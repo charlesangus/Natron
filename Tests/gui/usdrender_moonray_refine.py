@@ -108,9 +108,7 @@ try:
         guitest.close_all_panels()
         require(settings.connectInput(0, read), "connect the USDRenderSettings to the USDRead")
         require(render.connectInput(0, settings), "connect the USDRender to the USDRenderSettings")
-        ok = yield ("until", lambda: CAMERA in options(settings.getParam("camera")), POLL_TIMEOUT_S)
-        require(ok, "the settings' Camera menu lists %s" % CAMERA)
-        require(choose(settings.getParam("camera"), CAMERA), "pick the camera")
+        settings.getParam("camera").set(CAMERA)
         if not choose(settings.getParam("defaultRenderer"), MOONRAY_ID):
             check(True, "SKIP MoonRay is not available in this build (%r)" % (options(settings.getParam("defaultRenderer")),))
             return

@@ -160,6 +160,25 @@ public:
     void invalidate(const std::string& path);
 
     /**
+     * @brief Records that the file or UDIM set at path is to be read again though its path is the
+     * same: a renderer holding a texture open by path never looks at the file again otherwise.
+     **/
+    void noteReload(const std::string& path);
+    /**
+     * @brief Number of reloads noteReload() has recorded, of any path.
+     **/
+    std::uint64_t reloadCount() const;
+    /**
+     * @brief Number of reloads noteReload() has recorded for path, 0 for none. Paths compare as
+     * reloadKey() spells them.
+     **/
+    std::uint64_t reloadGeneration(const std::string& path) const;
+    /**
+     * @brief path made absolute against the working directory and lexically normalized, as the
+     * reloads are keyed.
+     **/
+    static std::string reloadKey(const std::string& path);
+    /**
      * @brief Drops every recorded stamp and identity, of files and of sequences, except those that
      * invalidating a path in keep would drop (coversSameFiles()), so the next request for any
      * other file looks at the disk again.
@@ -238,6 +257,8 @@ private:
     // Bumped by every invalidation, so a stat or scan that raced one is not kept.
     std::uint64_t _generation = 0;
     std::atomic<std::uint64_t> _diskAccesses { 0 };
+    std::map<std::string, std::uint64_t> _reloads;
+    std::atomic<std::uint64_t> _reloadCount { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

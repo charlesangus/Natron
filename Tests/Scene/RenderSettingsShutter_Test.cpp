@@ -149,7 +149,7 @@ protected:
 
             return false;
         }
-        KnobChoice* cameraKnob = dynamic_cast<KnobChoice*>(renderSettings->getKnobByName(kUSDRenderSettingsParamCamera).get());
+        KnobString* cameraKnob = dynamic_cast<KnobString*>(renderSettings->getKnobByName(kUSDRenderSettingsParamCamera).get());
         KnobBool* overrideShutter = dynamic_cast<KnobBool*>(renderSettings->getKnobByName(kUSDRenderSettingsParamOverrideShutter).get());
         KnobDouble* shutterOpen = ShutterTestRender::doubleKnob(renderSettings, kUSDRenderSettingsParamShutterOpen);
         KnobDouble* shutterClose = ShutterTestRender::doubleKnob(renderSettings, kUSDRenderSettingsParamShutterClose);
@@ -159,7 +159,7 @@ protected:
 
             return false;
         }
-        cameraKnob->setActiveEntry(ChoiceOption(ShutterTestRender::kCamera, ShutterTestRender::kCamera, ""));
+        cameraKnob->setValue(std::string(ShutterTestRender::kCamera));
         const std::string body = ShutterTestRender::movingCube(kSpeed);
         const auto renderWidth = [&](int* width) {
             ScenePayload scene;

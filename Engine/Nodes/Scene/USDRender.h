@@ -519,10 +519,11 @@ private:
 
     /**
      * @brief The summary at time and view under the node's hash, read with the settings prim's
-     * payloads open. The main thread never evaluates the input: it is given the stored summary,
-     * else, marked provisional (markOutputMetadataProvisional()), the last one stored for any
-     * hash, time and view, or the project's format before any, while a worker reads the whole
-     * one; when that differs, the output metadata is invalidated so that its readers ask again.
+     * payloads open. The main thread outside a render never evaluates the input: it is given the
+     * stored summary, else, marked provisional (markOutputMetadataProvisional()), the last one
+     * stored for any hash, time and view, or the project's format before any, while a worker
+     * reads the whole one; when that differs, the output metadata is invalidated so that its
+     * readers ask again. A render on the main thread reads the summary as a render thread does.
      **/
     SettingsSummary getSettingsSummary(double time, ViewIdx view) const;
 
@@ -561,6 +562,20 @@ private:
                        bool primIdPlane,
                        RenderSetup* setup,
                        std::string* error);
+
+    /**
+     * @brief Whether every output image of args was allocated for the pixels setup renders. An image
+     * planned under other settings than prepareRender() read, as when the format moved between the
+     * request pass and the render action, would get this format's pixels in another's window.
+     **/
+    bool outputsMatchSetupFormat(const RenderActionArgs& args, const RenderSetup& setup) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Ends a render whose images are of another format than its settings: a cancellable one
+     * is cancelled, so that it is neither cached nor shown and the render of the current format
+     * replaces it; any other fails with a message.
+     **/
+    StatusEnum discardStaleFormatRender();
 
     // What a render setup depends on besides what the stage says.
     struct RenderSetupKey {

@@ -378,13 +378,6 @@ try:
     def steps():
         defaults = settings.getParam("defaultRenderer")
         require(defaults is not None and choose_containing(defaults, "cycles"), "the Default Renderer menu offers Cycles")
-        cam = settings.getParam("camera")
-        if cam is not None:
-            report("NOTE camera options %s" % [str(o) for o in cam.getOptions()])
-            options = [str(o) for o in cam.getOptions()]
-            real = [i for i, o in enumerate(options) if "camera" in o.lower() or "cam" in o.lower()]
-            if real:
-                cam.set(real[0])
 
         cycles_ticks = ticks("cycles")
         report("NOTE Cycles ticks %s" % [n for n, _ in cycles_ticks])

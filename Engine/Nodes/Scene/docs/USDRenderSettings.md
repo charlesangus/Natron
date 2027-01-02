@@ -12,20 +12,23 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
 - Prim Path (`primPath`): the path of the prim the node authors,
   `/Render/rendersettings` by default. RenderSettings prims belong under
   `/Render`, and the menus that list them only look there.
-- Camera (`camera`): one of the input scene's cameras, authored as the prim's
-  `camera` relationship. The menu picks the scene's first camera once it lists the
-  scene's cameras. Until then, and while the scene has no camera or its
-  cameras sit inside payloads that are not loaded (the menu then shows only
-  the note about unsearched payloads), no camera is chosen, and a USDRender
-  using the prim fails with an error saying the prim names no camera to
-  render through. Loading those payloads or choosing a camera clears it.
-  A camera the menu picked follows the scene: when the scene loses it, the
-  menu picks the scene's new first camera and the render goes through that
-  one. A camera you chose, from the menu or from Python, stays chosen when the
-  scene loses it, and a USDRender using the prim reports an error that names
-  its path until you choose another. Resetting Camera to its default hands
-  the pick back to the menu. The hidden `cameraAutoPicked` switch records
-  which of the two the current camera is, and is saved with the project.
+- Camera (`camera`): the path of the camera to render through, authored as
+  the prim's `camera` relationship. The picker button next to it lists only
+  the cameras of the input scene, and Use Viewer Selection there takes only a
+  selected camera. Left empty (the default), the node picks the camera itself
+  each time it renders: the camera of the render settings prim the input
+  scene already makes active, when that prim's camera relationship names a
+  camera of the input (its first target when it has several), otherwise the
+  input's first camera. That pick follows the input: when the input loses the
+  camera (its node deleted, disconnected or disabled), the node picks again
+  and the render goes through the new camera. With no camera in the input, no
+  camera is authored, and a USDRender using the prim fails with an error
+  saying the prim names no camera to render through. A path you enter or pick
+  stays set when the input loses that camera: a USDRender using the prim
+  reports an error naming the path, and renders through the camera again once
+  the input has it back. Setting another path renders through that camera.
+  Clearing the path, or resetting Camera to its default, hands the pick back
+  to the node.
 - Format (`NatronParamFormatChoice`, `NatronParamFormatSize`,
   `NatronParamFormatPar`): the resolution and pixel aspect ratio, authored as
   `resolution` and `pixelAspectRatio`. The project's format is the default.
@@ -51,23 +54,15 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   the render camera's shutter is replaced by these two values for every
   renderer. They are in frames relative to the frame rendered and are
   authored as an `over` of the camera's `shutter:open` and `shutter:close`
-  (doubles) in this node's layer. The render camera is the camera a
-  USDRender renders through: the Camera knob's camera when you chose one.
-  With Make Active on, the Camera knob's automatic pick counts as chosen too.
-  With no camera chosen by you and Make Active off, the automatic pick is
-  ignored, since it is only the menu's first camera: the render camera is the
-  camera of the render
-  settings prim the input scene already makes active, when that prim's camera
-  relationship names a camera of the input (its first target when it has
-  several); otherwise it is the first camera of the input scene at this node,
-  the one a USDRender without an active render settings prim falls back to. A
-  render product's own camera is not followed: the override goes to the
+  (doubles) in this node's layer. The render camera is the Camera knob's
+  camera, or, with Camera empty, the one the node picks, which is also the
+  one a USDRender renders through when Make Active is off. A render
+  product's own camera is not followed: the override goes to the
   active prim's camera even when a product of that prim renders through
-  another one. A camera added after this node that comes first in the scene
+  another one. With Make Active off, a camera added after this node that
+  comes first in the scene
   is the one USDRender renders through, and it has no override from this
-  node. With no camera chosen and Make Active on, no
-  shutter is authored: a USDRender using the prim fails because it names no
-  camera. Nor is one authored when the input has no camera. Disable Motion
+  node. No shutter is authored when the input has no camera. Disable Motion
   Blur closes the same camera's shutter. A Shutter Close that is not after
   Shutter Open renders without motion blur, and the node shows a warning. A
   camera node placed after this node authors its own shutter, which wins. A viewer looking through another

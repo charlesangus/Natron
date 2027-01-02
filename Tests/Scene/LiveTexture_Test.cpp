@@ -80,6 +80,7 @@
 #include "Engine/Bezier.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
@@ -2287,9 +2288,8 @@ TEST_F(LiveTextureTest, TheFilterLeavesOtherTexturesAlone)
     EXPECT_EQ(1u, surfaceConnections(network, "diffuseColor"));
 }
 
-// Cycles lays a UDIM file on disk out as the other delegates do: every tile up to the highest on
-// disk, the ones with no file showing its missing-image magenta.
-TEST_F(LiveTextureTest, TheCyclesFilterGivesAUdimFileOnDiskItsTilesAndGaps)
+// Cycles is given the tiles of a UDIM file on disk, and no tile with no file.
+TEST_F(LiveTextureTest, TheCyclesFilterGivesAUdimFileOnDiskTheTilesOnDisk)
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -2299,7 +2299,7 @@ TEST_F(LiveTextureTest, TheCyclesFilterGivesAUdimFileOnDiskItsTilesAndGaps)
     const std::string pattern = dir + "/albedo.<UDIM>.exr";
     const PXR_NS::TfToken tiles("tiles");
     const PXR_NS::TfToken file("file");
-    const PXR_NS::VtValue expected(PXR_NS::VtIntArray({ 1001, 1002, 1003 }));
+    const PXR_NS::VtValue expected(PXR_NS::VtIntArray({ 1001, 1003 }));
     QtWarningCollector warnings;
 
     PXR_NS::HdMaterialNetwork2 preview = makeTexturedNetwork(pattern, "diffuseColor", "rgb");
@@ -2311,7 +2311,7 @@ TEST_F(LiveTextureTest, TheCyclesFilterGivesAUdimFileOnDiskItsTilesAndGaps)
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(pattern)), parameters[file]);
     EXPECT_EQ(0u, parameters.count(PXR_NS::TfToken("alpha_type")));
     EXPECT_EQ(1u, surfaceConnections(preview, "diffuseColor"));
-    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(pattern, "1002")) << warnings.all();
 
     // As UsdImaging hands it: the path as authored, resolved with the token kept.
     PXR_NS::HdMaterialNetwork2 resolved = makeTexturedNetwork("albedo.<UDIM>.exr", "diffuseColor", "rgb");
@@ -2371,8 +2371,8 @@ TEST_F(LiveTextureTest, AUdimFileWithNoTileOnDiskShowsTheMissingColourInCycles)
 
 // MoonRay's vectorized MaterialX image shaders cannot read a UDIM file, so the filter expands one
 // per tile as for Storm, from MoonRay's texcoord flipped back to MaterialX's v, and ends the chain in
-// the missing colour, gap or none, so that outside the set looks the same either way.
-TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXUdimFileAnImageNodePerTileAndGapsTheMissingColour)
+// the node's default, so that a gap reads as no image would, with no warning.
+TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXUdimFileAnImageNodePerTileAndGapsItsDefault)
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -2432,10 +2432,10 @@ TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXUdimFileAnImageNodePerTil
             EXPECT_EQ(PXR_NS::VtValue(authored), tileImage->parameters.at(defaultInput)) << type << " " << tile;
         }
         EXPECT_TRUE(node(gap, "_udim1002") == nullptr) << type;
-        EXPECT_EQ(PXR_NS::VtValue(magenta), node(gap, "_udim1001Pick")->parameters.at(in2)) << type;
+        EXPECT_EQ(PXR_NS::VtValue(authored), node(gap, "_udim1001Pick")->parameters.at(in2)) << type;
         EXPECT_EQ(texture + "_udim1001Pick.out", upstream(node(gap, "_udim1003Pick"), "in2")) << type;
         EXPECT_EQ(texture + "_udim1003Pick.out", upstream(&gap.nodes.at(PXR_NS::SdfPath(kSurfaceNode)), "diffuseColor")) << type;
-        EXPECT_TRUE(warnings.any(gapPattern, "1002")) << warnings.all();
+        EXPECT_FALSE(warnings.any(gapPattern, "1002")) << warnings.all();
 
         PXR_NS::HdMaterialNetwork2 full = makeTexturedNetwork(std::string(), "diffuseColor", "out");
         full.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken(type);
@@ -2443,7 +2443,7 @@ TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXUdimFileAnImageNodePerTil
         applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &full);
         EXPECT_FALSE(hasTextureNode(full)) << type;
         ASSERT_TRUE(node(full, "_udim1001Pick") && node(full, "_udim1002Pick")) << type;
-        EXPECT_EQ(PXR_NS::VtValue(magenta), node(full, "_udim1001Pick")->parameters.at(in2)) << type;
+        EXPECT_EQ(0u, node(full, "_udim1001Pick")->parameters.count(in2)) << type;
         EXPECT_EQ(texture + "_udim1002Pick.out", upstream(&full.nodes.at(PXR_NS::SdfPath(kSurfaceNode)), "diffuseColor")) << type;
 
         const std::string absent = dir + "/absent.<UDIM>.exr";
@@ -2463,7 +2463,7 @@ TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXUdimFileAnImageNodePerTil
     EXPECT_FALSE(hasTextureNode(alpha));
     ASSERT_TRUE(node(alpha, "_udim1001Pick"));
     EXPECT_EQ(PXR_NS::TfToken("ND_ifequal_float"), node(alpha, "_udim1001Pick")->nodeTypeId);
-    EXPECT_EQ(PXR_NS::VtValue(kLiveTextureMissingColour[0]), node(alpha, "_udim1001Pick")->parameters.at(in2));
+    EXPECT_EQ(0u, node(alpha, "_udim1001Pick")->parameters.count(in2));
 }
 
 // MoonRay's MaterialX image shaders read no UDIM file, so a live set read by one gets an image
@@ -2497,8 +2497,8 @@ TEST_F(LiveTextureTest, TheMoonRayFilterGivesAMaterialXImageOfALiveUdimSetAnImag
 }
 
 // MoonRay's image map reads a UDIM file's tiles itself, but its filter still warns of a set with
-// no tile on disk, giving it the missing colour, and of gaps.
-TEST_F(LiveTextureTest, TheMoonRayFilterWarnsOfAUsdUVTextureUdimFileWithGapsOrNoTile)
+// no tile on disk, giving it the missing colour. A gap is no error, so it is not warned of.
+TEST_F(LiveTextureTest, TheMoonRayFilterWarnsOfAUsdUVTextureUdimFileWithNoTileButNotOfGaps)
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -2514,7 +2514,7 @@ TEST_F(LiveTextureTest, TheMoonRayFilterWarnsOfAUsdUVTextureUdimFileWithGapsOrNo
     ASSERT_TRUE(hasTextureNode(gap));
     EXPECT_EQ(0u, gap.nodes[PXR_NS::SdfPath(kTextureNode)].parameters.count(PXR_NS::TfToken("tiles")));
     EXPECT_EQ(1u, surfaceConnections(gap, "diffuseColor"));
-    EXPECT_TRUE(warnings.any(gapPattern, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(gapPattern, "1002")) << warnings.all();
 
     const std::string absent = dir + "/absent.<UDIM>.exr";
     PXR_NS::HdMaterialNetwork2 none = makeTexturedNetwork(absent, "diffuseColor", "rgb");
@@ -2524,10 +2524,11 @@ TEST_F(LiveTextureTest, TheMoonRayFilterWarnsOfAUsdUVTextureUdimFileWithGapsOrNo
     EXPECT_TRUE(warnings.any(absent, "no tile")) << warnings.all();
 }
 
-// Storm finds a UDIM file's tiles itself: its filter only warns of gaps, and gives a set with no
-// tile on disk, read by a UsdUVTexture or a MaterialX image, the missing colour in place of the
-// texture's fallback. Live textures are Storm's resolver's.
-TEST_F(LiveTextureTest, TheStormFilterWarnsOfGapsAndGivesAUdimFileWithNoTileTheMissingColour)
+// Storm finds a UDIM file's tiles itself and samples a gap as zero, so its filter leaves a set
+// with gaps be, unwarned, and gives a set with no tile on disk, read by a UsdUVTexture or a
+// MaterialX image, the missing colour in place of the texture's fallback. Live textures are
+// Storm's resolver's.
+TEST_F(LiveTextureTest, TheStormFilterLeavesGapsBeAndGivesAUdimFileWithNoTileTheMissingColour)
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -2548,7 +2549,7 @@ TEST_F(LiveTextureTest, TheStormFilterWarnsOfGapsAndGivesAUdimFileWithNoTileTheM
     EXPECT_EQ(0u, kept.parameters.count(PXR_NS::TfToken("tiles")));
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(pattern)), kept.parameters.at(file));
     EXPECT_EQ(1u, surfaceConnections(gap, "diffuseColor"));
-    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(pattern, "1002")) << warnings.all();
 
     PXR_NS::HdMaterialNetwork2 preview = makeTexturedNetwork(absent, "diffuseColor", "rgb");
     applyFilter(LiveTextureSceneIndex::makeStormMaterialFilter(), &preview);
@@ -2725,6 +2726,7 @@ TEST_F(LiveTextureTest, TheFilterListsAUdimFilesTilesAndWarnsOfThemOnceUntilThey
     const std::string dir = tmp.path().toStdString();
     touch(dir + "/albedo.1001.exr");
     touch(dir + "/albedo.1003.exr");
+    touch(dir + "/albedo.1101.exr");
     const std::filesystem::file_time_type settled = std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
     std::filesystem::last_write_time(dir, settled);
     const std::string pattern = dir + "/albedo.<UDIM>.exr";
@@ -2738,22 +2740,106 @@ TEST_F(LiveTextureTest, TheFilterListsAUdimFilesTilesAndWarnsOfThemOnceUntilThey
         return network.nodes[PXR_NS::SdfPath(kTextureNode)].parameters[tiles];
     };
 
-    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003 })), tilesOf());
-    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003 })), tilesOf());
-    EXPECT_EQ(1u, warnings.count(pattern, "1002")) << warnings.all();
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003 })), tilesOf());
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003 })), tilesOf());
+    EXPECT_EQ(1u, warnings.count(pattern, "1101")) << warnings.all();
 
     // A file the directory's time does not show is not looked for.
     touch(dir + "/albedo.1005.exr");
     std::filesystem::last_write_time(dir, settled);
-    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003 })), tilesOf());
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003 })), tilesOf());
 
     touch(dir + "/albedo.1004.exr");
-    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003, 1004, 1005 })), tilesOf());
-    EXPECT_EQ(1u, warnings.count(pattern, "1002")) << warnings.all();
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
+    EXPECT_EQ(1u, warnings.count(pattern, "1101")) << warnings.all();
 
     filter.forget(PXR_NS::SdfPathVector(1, PXR_NS::SdfPath("/Material")));
-    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003, 1004, 1005 })), tilesOf());
-    EXPECT_EQ(2u, warnings.count(pattern, "1002")) << warnings.all();
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
+    EXPECT_EQ(2u, warnings.count(pattern, "1101")) << warnings.all();
+
+    // A reload looks again, whatever the directory's time shows.
+    touch(dir + "/albedo.1006.exr");
+    std::filesystem::last_write_time(dir, settled);
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
+    FileStampRegistry::instance().noteReload(pattern);
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005, 1006 })), tilesOf());
+}
+
+// A renderer keeps a texture it loaded by its path, so a reloaded file is named by another
+// spelling of its path, one per reload, and the materials reading it are listed to be read again.
+TEST_F(LiveTextureTest, AReloadedTextureFileIsNamedAnewAndItsMaterialsListed)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string dir = tmp.path().toStdString();
+    touch(dir + "/albedo.1001.exr");
+    touch(dir + "/albedo.1012.exr");
+    const std::string pattern = dir + "/albedo.<UDIM>.exr";
+    const PXR_NS::TfToken file("file");
+    const PXR_NS::SdfPath material("/Material");
+    const auto normal = [](const std::string& path) {
+        return std::filesystem::path(path).lexically_normal().string();
+    };
+    const auto fileOf = [&file](const PXR_NS::HdMaterialNetwork2& network, const std::string& name) {
+        const PXR_NS::VtValue& value = network.nodes.at(PXR_NS::SdfPath(name)).parameters.at(file);
+
+        if (!value.IsHolding<PXR_NS::SdfAssetPath>()) {
+            return value.Get<std::string>();
+        }
+        const PXR_NS::SdfAssetPath& asset = value.UncheckedGet<PXR_NS::SdfAssetPath>();
+
+        return asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+    };
+
+    const LiveTextureSceneIndex::MaterialFilter filters[] = { LiveTextureSceneIndex::makeStormMaterialFilter(), LiveTextureSceneIndex::makeCyclesMaterialFilter(), LiveTextureSceneIndex::makeMaterialFilter() };
+    for (std::size_t i = 0; i < 3; ++i) {
+        const LiveTextureSceneIndex::MaterialFilter& filter = filters[i];
+        const std::string plain = dir + "/plain" + std::to_string(i) + ".exr";
+        touch(plain);
+        PXR_NS::HdMaterialNetwork2 before = makeTexturedNetwork(plain, "diffuseColor", "rgb");
+        applyFilter(filter, &before);
+        EXPECT_EQ(plain, fileOf(before, kTextureNode)) << i;
+        EXPECT_TRUE(filter.reloadedMaterials().empty()) << i;
+
+        FileStampRegistry::instance().noteReload(plain);
+        EXPECT_EQ(PXR_NS::SdfPathVector(1, material), filter.reloadedMaterials()) << i;
+        PXR_NS::HdMaterialNetwork2 once = makeTexturedNetwork(plain, "diffuseColor", "rgb");
+        applyFilter(filter, &once);
+        const std::string first = fileOf(once, kTextureNode);
+        EXPECT_NE(plain, first) << i;
+        EXPECT_EQ(normal(plain), normal(first)) << i;
+        EXPECT_TRUE(filter.reloadedMaterials().empty()) << i;
+
+        FileStampRegistry::instance().noteReload(plain);
+        PXR_NS::HdMaterialNetwork2 twice = makeTexturedNetwork(plain, "diffuseColor", "rgb");
+        applyFilter(filter, &twice);
+        const std::string second = fileOf(twice, kTextureNode);
+        EXPECT_NE(first, second) << i;
+        EXPECT_NE(plain, second) << i;
+        EXPECT_EQ(normal(plain), normal(second)) << i;
+    }
+
+    // Tiles across rows, expanded per tile for Storm's MaterialX path, are each named anew.
+    const LiveTextureSceneIndex::MaterialFilter storm = LiveTextureSceneIndex::makeStormMaterialFilter();
+    const auto expand = [&]() {
+        PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(pattern, "diffuseColor", "out");
+        network.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId = PXR_NS::TfToken("ND_image_color3");
+        applyFilter(storm, &network);
+
+        return network;
+    };
+    const std::string texture(kTextureNode);
+    const PXR_NS::HdMaterialNetwork2 still = expand();
+    EXPECT_EQ(dir + "/albedo.1012.exr", fileOf(still, texture + "_udim1012"));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::GfVec2f(1.f, 1.f)), still.nodes.at(PXR_NS::SdfPath(texture + "_udim1012Uv")).parameters.at(PXR_NS::TfToken("in2")));
+    FileStampRegistry::instance().noteReload(pattern);
+    EXPECT_EQ(PXR_NS::SdfPathVector(1, material), storm.reloadedMaterials());
+    const PXR_NS::HdMaterialNetwork2 reloaded = expand();
+    for (const char* tile : { "1001", "1012" }) {
+        const std::string tileFile = dir + "/albedo." + tile + ".exr";
+        EXPECT_NE(tileFile, fileOf(reloaded, texture + "_udim" + tile)) << tile;
+        EXPECT_EQ(normal(tileFile), normal(fileOf(reloaded, texture + "_udim" + tile))) << tile;
+    }
 }
 
 // A relative UDIM path UsdImaging left unresolved is looked for in the working directory, as the
@@ -2782,10 +2868,10 @@ TEST_F(LiveTextureTest, TheCyclesFilterGivesARelativeUdimFileItsTiles)
     ASSERT_TRUE(hasTextureNode(network));
     std::map<PXR_NS::TfToken, PXR_NS::VtValue>& parameters = network.nodes[PXR_NS::SdfPath(kTextureNode)].parameters;
     EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), network.nodes[PXR_NS::SdfPath(kTextureNode)].nodeTypeId);
-    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1002, 1003 })), parameters[tiles]);
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003 })), parameters[tiles]);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::SdfAssetPath(relative)), parameters[file]);
     EXPECT_EQ(1u, surfaceConnections(network, "diffuseColor"));
-    EXPECT_TRUE(warnings.any(relative, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(relative, "1002")) << warnings.all();
     EXPECT_TRUE(warnings.any(relative, "1102")) << warnings.all();
 }
 

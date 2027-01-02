@@ -2462,6 +2462,9 @@ ChoiceParam::set(int x)
     if (!knob) {
         return;
     }
+    if (knob->chooseEntryAtCurrentIndex(x, eValueChangedReasonNatronInternalEdited)) {
+        return;
+    }
     knob->setValue(x, ViewSpec::current(), 0);
 }
 
@@ -2521,6 +2524,9 @@ ChoiceParam::setValue(int value)
     }
     KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
+        return;
+    }
+    if (knob->chooseEntryAtCurrentIndex(value, eValueChangedReasonNatronInternalEdited)) {
         return;
     }
     knob->setValue(value, ViewSpec::current(), 0);

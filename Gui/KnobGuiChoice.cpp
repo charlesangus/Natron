@@ -264,6 +264,10 @@ KnobGuiChoice::onCurrentIndexChanged(int i)
 
         return;
     }
+    // An undo command of the unchanged index would set nothing and keep the entry the menu lost.
+    if (knob->chooseEntryAtCurrentIndex(i, eValueChangedReasonUserEdited)) {
+        return;
+    }
     pushUndoCommand( new KnobUndoCommand<int>(shared_from_this(), knob->getValue(0), i, 0, false, 0) );
 }
 

@@ -75,7 +75,6 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/Nodes/Scene/USDRender.h"
-#include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
@@ -1606,36 +1605,6 @@ entryIds(const KnobChoice* menu)
     return ids;
 }
 } // anonymous namespace
-
-TEST_F(SceneLoadSetCoverageTest, ACameraMenuRefreshReturnsBeforeTheMenuFillsAndCountsTheUnsearchedBranches)
-{
-    CarCity city(2, 2);
-    NodePtr source = reader(city);
-    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
-    ASSERT_TRUE(source && node);
-    ASSERT_TRUE(node->connectInput(source, 0));
-    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
-    KnobChoice* menu = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderSettingsParamCamera).get());
-    ASSERT_TRUE(effect && menu);
-    const std::vector<std::string> before = entryIds(menu);
-
-    const std::shared_ptr<SceneMenuJob> job = effect->refreshCameraMenu();
-    ASSERT_TRUE(bool(job));
-    EXPECT_EQ(before, entryIds(menu));
-    job->wait();
-    // Filled on the main thread only, which this test is and which has not run the queued fill.
-    EXPECT_EQ(before, entryIds(menu));
-    EXPECT_TRUE(job->hasNoViewer());
-    ASSERT_TRUE(effect->applyCameraMenu(job));
-
-    // No viewer shows the node: nothing is loaded, and the camera inside a building is not found.
-    const std::vector<ChoiceOption> entries = menu->getEntries_mt_safe();
-    ASSERT_EQ((std::size_t)1, entries.size());
-    EXPECT_EQ(std::string(kSceneMenuUnsearchedId), entries[0].id);
-    EXPECT_EQ(std::string("4 unloaded branches not searched"), entries[0].label);
-    EXPECT_EQ(0, city.openedBuildings());
-    EXPECT_FALSE(effect->applyCameraMenu(job));
-}
 
 TEST_F(SceneLoadSetCoverageTest, ACameraMenuOnACameraInputLoadsOnlyTheChosenCamerasBuilding)
 {

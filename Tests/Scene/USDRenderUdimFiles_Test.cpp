@@ -528,6 +528,11 @@ protected:
         return { 1., 0., 0. };
     }
 
+    static std::array<double, 3> black()
+    {
+        return { 0., 0., 0. };
+    }
+
     static std::array<double, 3> magenta()
     {
         return { kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2] };
@@ -536,7 +541,7 @@ protected:
     /*
      * Renders the quad with tiles on disk through renderer, the material a USDOpenPBR or a builder's
      * imageNode node, and expects tile 1002 to show second; with a goldenCase, matches it too. An
-     * absent 1002 below a tile on disk is warned of.
+     * absent 1002 below a tile on disk is no error, so it is not warned of.
      */
     void expectUdimFile(const std::string& renderer,
                         const std::vector<int>& tiles,
@@ -559,8 +564,8 @@ protected:
         const std::string what = renderer + (imageNode.empty() ? std::string(" OpenPBR") : " " + imageNode);
         const bool gap = (std::find(tiles.begin(), tiles.end(), 1002) == tiles.end());
         if (gap) {
-            EXPECT_TRUE(warnings.any(pattern, "1002")) << what << "\n"
-                                                       << warnings.all();
+            EXPECT_FALSE(warnings.any(pattern, "1002")) << what << "\n"
+                                                        << warnings.all();
         } else {
             EXPECT_FALSE(warnings.any(pattern, "UDIM texture")) << what << "\n"
                                                                 << warnings.all();
@@ -611,8 +616,9 @@ TEST_F(USDRenderUdimFilesCyclesTest, ABuilderUdimTiledImageShowsEveryTile)
     expectUdimFile(kRenderDelegateCyclesId, { 1001, 1002 }, "tiledimage", red(), "CyclesUdimFileTiledImage", kCyclesTolerance);
 }
 
-// Tiles 1001 and 1003 on disk: 1002, below the highest, shows magenta and is warned of.
-TEST_F(USDRenderUdimFilesCyclesTest, AnOpenPbrGapInAUdimFileShowsMagentaAndWarns)
+// Tiles 1001 and 1003 on disk: 1002 is not warned of, but Cycles' kernel draws a tile it was not
+// given in its missing-image colour.
+TEST_F(USDRenderUdimFilesCyclesTest, AnOpenPbrGapInAUdimFileIsNotWarnedOf)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -663,13 +669,22 @@ TEST_F(USDRenderUdimFilesMoonRayTest, ABuilderUdimTiledImageShowsEveryTile)
     expectUdimFile(kMoonRayRendererId, { 1001, 1002 }, "tiledimage", red(), nullptr, kMoonRayTolerance);
 }
 
-// Tiles 1001 and 1003 on disk: 1002, below the highest, shows magenta, as in Cycles, and is warned of.
-TEST_F(USDRenderUdimFilesMoonRayTest, AnOpenPbrGapInAUdimFileShowsMagentaAndWarns)
+// Tiles 1001 and 1003 on disk: 1002 is no error, so it shows the image's default, black, unwarned.
+TEST_F(USDRenderUdimFilesMoonRayTest, AnOpenPbrGapInAUdimFileShowsTheImageDefault)
 {
     if (!LightLevelsTestUtils::moonRayOrSkip()) {
         return;
     }
-    expectUdimFile(kMoonRayRendererId, { 1001, 1003 }, std::string(), magenta(), nullptr, kMoonRayTolerance);
+    expectUdimFile(kMoonRayRendererId, { 1001, 1003 }, std::string(), black(), nullptr, kMoonRayTolerance);
+}
+
+// Tiles across two rows, 1001-1002 and 1011-1012, are a common layout and no gap is warned of.
+TEST_F(USDRenderUdimFilesMoonRayTest, AnOpenPbrUdimFileOverTwoRowsShowsEveryTile)
+{
+    if (!LightLevelsTestUtils::moonRayOrSkip()) {
+        return;
+    }
+    expectUdimFile(kMoonRayRendererId, { 1001, 1002, 1011, 1012 }, std::string(), red(), nullptr, kMoonRayTolerance);
 }
 
 // One OpenPBR scene through Storm, Cycles and MoonRay: each tile's mean colour is the same in every

@@ -31,7 +31,7 @@
 #include <string>
 #include <vector>
 
-#include <QMetaObject>
+#include <QString>
 
 #include <pxr/imaging/hd/tokens.h>
 
@@ -48,7 +48,6 @@
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
-#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -60,19 +59,11 @@ NATRON_NAMESPACE_ENTER
 
 USDRenderSettings::USDRenderSettings(NodePtr node)
     : NativeEffectBase(node)
-    , _cameraMenuRefreshPending(false)
 {
-    _cameraMenuRefresh.setRerun([this]() { return refreshCameraMenu(); });
 }
 
 USDRenderSettings::~USDRenderSettings()
 {
-}
-
-void
-USDRenderSettings::quitBackgroundWork(bool blocking)
-{
-    _cameraMenuRefresh.quit(blocking);
 }
 
 const NodeSpec*
@@ -88,32 +79,19 @@ USDRenderSettings::initializeKnobs()
 
     _primPath = createScenePrimPathKnob(this, page, kUSDRenderSettingsDefaultPrimPath, tr("The path of the RenderSettings prim the node authors."));
 
-    KnobChoicePtr camera = createKnob<KnobChoice>(tr("Camera"));
+    KnobStringPtr camera = createKnob<KnobString>(tr("Camera"));
     camera->setName(kUSDRenderSettingsParamCamera);
-    camera->setHintToolTip(tr("The camera to render through, one of the input scene's cameras, authored as the prim's "
-                              "camera relationship. Until you choose one, the menu picks the scene's first camera, and "
-                              "picks the new first camera when the scene loses the one it picked. A camera you chose "
-                              "stays chosen when the scene no longer has it, and a USDRender using the prim reports "
-                              "an error naming it. With no camera chosen, a USDRender using the prim fails, its error "
-                              "saying the prim names no camera to render through, until one is chosen. Reset to its "
-                              "default, the menu picks again."));
+    camera->setHintToolTip(tr("The path of the camera to render through, authored as the prim's camera relationship; "
+                              "the picker lists the input scene's cameras. Left empty, the node picks the camera "
+                              "itself: that of the render settings prim the input makes active, else the input's "
+                              "first camera, following the input as its cameras change. A path the input does not "
+                              "have is authored all the same, so a USDRender using the prim reports an error naming "
+                              "it, and renders through that camera again once the input has it."));
+    camera->setPrimPathHint(KnobString::ePrimPathHintPath);
+    camera->setPrimTypeFilter("UsdGeomCamera");
     camera->setAnimationEnabled(false);
-    // Choosing the camera already showing renders again, as an explicit pick.
-    camera->setNotifiesOnReselect(true);
     page->addKnob(camera);
     _camera = camera;
-
-    KnobBoolPtr cameraAutoPicked = createKnob<KnobBool>(tr("Camera Auto Picked"));
-    cameraAutoPicked->setName(kUSDRenderSettingsParamCameraAutoPicked);
-    cameraAutoPicked->setHintToolTip(tr("Whether the Camera menu picked the camera itself, so that it follows the scene's "
-                                        "first camera, rather than you choosing it."));
-    cameraAutoPicked->setDefaultValue(true);
-    cameraAutoPicked->setAnimationEnabled(false);
-    cameraAutoPicked->setEvaluateOnChange(false);
-    cameraAutoPicked->setHashExempt(true);
-    cameraAutoPicked->setSecret(true);
-    page->addKnob(cameraAutoPicked);
-    _cameraAutoPicked = cameraAutoPicked;
 
     const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
     _formatSize = formatKnobs.size;
@@ -176,11 +154,10 @@ USDRenderSettings::initializeKnobs()
     KnobBoolPtr overrideShutter = createKnob<KnobBool>(tr("Override Shutter"));
     overrideShutter->setName(kUSDRenderSettingsParamOverrideShutter);
     overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
-                                       "renderer. With Make Active on, the render camera is the Camera knob's, and with none nothing is "
-                                       "overridden, since a USDRender then fails on the prim's missing camera. With Make Active off, it is a "
-                                       "camera you chose in the Camera knob, else the camera of the settings prim the input scene makes "
-                                       "active, else the input scene's first camera, which is what a USDRender renders through (a render "
-                                       "product's own camera is not followed). A camera node after this one has the last word."));
+                                       "renderer. The render camera is the Camera knob's, or the one the node picks with the knob "
+                                       "empty: the camera of the settings prim the input scene makes active, else the input scene's "
+                                       "first camera, which a USDRender renders through with Make Active off too (a render product's "
+                                       "own camera is not followed). A camera node after this one has the last word."));
     overrideShutter->setDefaultValue(false);
     overrideShutter->setAnimationEnabled(false);
     page->addKnob(overrideShutter);
@@ -354,31 +331,6 @@ USDRenderSettings::appendUnmatchedKnobs(Serialization::NodeSerialization* serial
 }
 
 void
-USDRenderSettings::appendChosenCamera(Serialization::NodeSerialization* serialization) const
-{
-    KnobChoicePtr camera = _camera.lock();
-    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
-    if (!camera || !autoPicked || autoPicked->getValue()) {
-        return;
-    }
-    const std::string path = camera->getActiveEntry().id;
-    if (path.empty() || isSceneUnsearchedOption(path)) {
-        return;
-    }
-    for (const Serialization::KnobSerialization& saved : serialization->knobs) {
-        if (saved.name == camera->getName()) {
-            return;
-        }
-    }
-    // A camera chosen at the default index is not saved, which would reload it as whichever camera
-    // the scene lists first once the menu fills, and only once that asynchronous refresh lands.
-    Serialization::KnobSerialization saved;
-    (void)camera->toSerialization(&saved);
-    saved.choiceOptionID = path;
-    serialization->knobs.push_back(saved);
-}
-
-void
 USDRenderSettings::onKnobsLoaded()
 {
     NativeEffectBase::onKnobsLoaded();
@@ -387,32 +339,15 @@ USDRenderSettings::onKnobsLoaded()
     }
     refreshShutterKnobs();
     keepLoadedRenderer();
-    scheduleCameraMenuRefresh();
 }
 
 bool
 USDRenderSettings::knobChanged(KnobI* k,
-                               ValueChangedReasonEnum reason,
+                               ValueChangedReasonEnum /*reason*/,
                                ViewSpec /*view*/,
                                double /*time*/,
                                bool /*originatedFromMainThread*/)
 {
-    KnobChoicePtr camera = _camera.lock();
-    if (camera && (k == camera.get())) {
-        // applyCameraMenu() blocks the knob's value changes while it picks, so any change reaching
-        // here other than a restore or a link refresh is somebody's choice.
-        KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
-        const NodePtr node = getNode();
-        if (autoPicked && !(node && node->isRestoringKnobs()) && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
-            const bool restored = (reason == eValueChangedReasonRestoreDefault);
-            autoPicked->setValue(restored);
-            if (restored) {
-                scheduleCameraMenuRefresh();
-            }
-        }
-
-        return true;
-    }
     KnobBoolPtr overrideShutter = _overrideShutter.lock();
     if (overrideShutter && (k == overrideShutter.get())) {
         refreshShutterKnobs();
@@ -441,14 +376,13 @@ USDRenderSettings::refreshShutterKnobs()
 std::string
 USDRenderSettings::getChosenCameraPath() const
 {
-    KnobChoicePtr camera = _camera.lock();
+    KnobStringPtr camera = _camera.lock();
 
     if (!camera) {
         return std::string();
     }
-    const std::string path = camera->getActiveEntry().id;
 
-    return isSceneUnsearchedOption(path) ? std::string() : path;
+    return QString::fromStdString(camera->getValue()).trimmed().toStdString();
 }
 
 bool
@@ -478,114 +412,6 @@ USDRenderSettings::keepLoadedRenderer()
                                         tr("%1 (not installed)").arg(QString::fromStdString(active.id)).toStdString(),
                                         RenderDelegates::unavailableMessage(active.id)));
     renderer->setValue(renderer->getNumEntries() - 1);
-}
-
-void
-USDRenderSettings::onInputChanged(int inputNo)
-{
-    NativeEffectBase::onInputChanged(inputNo);
-    scheduleCameraMenuRefresh();
-}
-
-void
-USDRenderSettings::onNodeHashChanged(U64 hash)
-{
-    NativeEffectBase::onNodeHashChanged(hash);
-    scheduleCameraMenuRefresh();
-}
-
-void
-USDRenderSettings::scheduleCameraMenuRefresh()
-{
-    if (_cameraMenuRefreshPending.exchange(true)) {
-        return;
-    }
-    // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
-    QMetaObject::invokeMethod(this, [this]() {
-        _cameraMenuRefreshPending = false;
-        refreshCameraMenu(); }, Qt::QueuedConnection);
-}
-
-std::shared_ptr<SceneMenuJob>
-USDRenderSettings::refreshCameraMenu()
-{
-    bool noViewer = false;
-    const SceneEvaluationContext context = _cameraMenuRefresh.getContext(this, &noViewer);
-    const EffectInstancePtr input = getInput(0);
-    const double time = getCurrentTime();
-    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
-                                                                                             SceneMenuJob::Result* result) {
-        result->lists.resize(1);
-        // The menu lists what the whole stage holds.
-        if (context.reach) {
-            context.reach->add(std::vector<std::string>(1, std::string("/")));
-        }
-        ScenePayload scene;
-        SceneQueryPool::Lease lease;
-        if (!SceneNodeAuthoring::borrowMenuScene(weakInput, time, context, job, &scene, &lease)) {
-            return;
-        }
-        for (const PXR_NS::UsdPrim& prim : lease.getStage()->Traverse()) {
-            if (job.isCancelled()) {
-                return;
-            }
-            if (prim.IsA<PXR_NS::UsdGeomCamera>()) {
-                result->lists[0].push_back(prim.GetPath().GetString());
-            }
-        }
-        result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
-    };
-
-    return _cameraMenuRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) { applyCameraMenu(job); });
-}
-
-bool
-USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
-{
-    if (!_cameraMenuRefresh.take(job)) {
-        return false;
-    }
-    KnobChoicePtr camera = _camera.lock();
-    if (!camera) {
-        return false;
-    }
-
-    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
-
-    return SceneNodeAuthoring::applyMenuChoices(this, std::vector<KnobChoicePtr>(1, camera), [&job, &camera, &autoPicked]() {
-        const SceneMenuJob::Result result = job->getResult();
-        std::vector<ChoiceOption> options;
-        if (!result.lists.empty()) {
-            for (const std::string& path : result.lists[0]) {
-                options.push_back(ChoiceOption(path, path, ""));
-            }
-        }
-        if (result.unsearched > 0) {
-            options.push_back(makeSceneUnsearchedOption(result.unsearched, job->hasNoViewer()));
-        }
-        // Repopulating an unchanged menu would move the hash and come back here.
-        const std::vector<ChoiceOption> current = camera->getEntries_mt_safe();
-        bool same = current.size() == options.size();
-        for (std::size_t i = 0; same && (i < options.size()); ++i) {
-            same = (current[i].id == options[i].id) && (current[i].label == options[i].label);
-        }
-        if (!same) {
-            camera->populateChoices(options);
-        }
-        // A menu holding only the note lands on it; once cameras are listed the first is chosen, as
-        // it is when nothing was chosen, and when the camera the menu picked itself is gone.
-        const bool autoPick = !autoPicked || autoPicked->getValue();
-        if (!options.empty() && !isSceneUnsearchedOption(options[0].id) && (isSceneUnsearchedOption(camera->getActiveEntry().id) || (autoPick && camera->isActiveEntryUnmatchedByEntries()))) {
-            camera->blockValueChanges();
-            (void)camera->setValueFromID(options[0].id, 0);
-            camera->unblockValueChanges();
-            if (autoPicked) {
-                autoPicked->setValue(true);
-            }
-        }
-
-        return true;
-    });
 }
 
 namespace {
@@ -675,7 +501,7 @@ trimmed(const std::string& text)
 bool
 USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
                                const std::string& primPath,
-                               const std::string& inputCamera,
+                               const std::string& pickedCamera,
                                std::string* errorMessage) const
 {
     PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, errorMessage);
@@ -694,7 +520,6 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
 
         return false;
     }
-    KnobChoicePtr camera = _camera.lock();
     KnobIntPtr size = _formatSize.lock();
     KnobDoublePtr par = _formatPar.lock();
     KnobChoicePtr conformPolicy = _conformPolicy.lock();
@@ -707,7 +532,7 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
     KnobBoolPtr transparentBackground = _transparentBackground.lock();
     KnobChoicePtr renderer = _defaultRenderer.lock();
     KnobBoolPtr makeActive = _makeActive.lock();
-    if (!camera || !size || !par || !conformPolicy || !dataWindow || !disableMotionBlur || !overrideShutter || !shutterOpen || !shutterClose || !disableDepthOfField || !transparentBackground || !renderer || !makeActive) {
+    if (!size || !par || !conformPolicy || !dataWindow || !disableMotionBlur || !overrideShutter || !shutterOpen || !shutterClose || !disableDepthOfField || !transparentBackground || !renderer || !makeActive) {
         *errorMessage = tr("The node's knobs are gone.").toStdString();
 
         return false;
@@ -715,7 +540,8 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
 
     // Every UsdRenderSettingsBase attribute is uniform: a default value, never time samples.
     bool ok = true;
-    const std::string cameraPath = getChosenCameraPath();
+    const std::string chosenCamera = getChosenCameraPath();
+    const std::string cameraPath = chosenCamera.empty() ? pickedCamera : chosenCamera;
     if (!cameraPath.empty()) {
         if (!PXR_NS::SdfPath::IsValidPathString(cameraPath) || !PXR_NS::SdfPath(cameraPath).IsAbsolutePath()) {
             *errorMessage = tr("The camera %1 is not an absolute prim path.").arg(QString::fromStdString(cameraPath)).toStdString();
@@ -743,7 +569,7 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
 
         return false;
     }
-    const std::string shutterCamera = inputCamera.empty() ? cameraPath : inputCamera;
+    const std::string& shutterCamera = cameraPath;
     if (!shutterCamera.empty() && (overrideShutter->getValue() || disableMotionBlur->getValue())) {
         // Renderers read the camera's shutter, not the settings prim's switch, so the camera
         // carries it; an over leaves the rest of the camera to the input.
@@ -867,16 +693,11 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const std::string primPath = path.GetString();
-    // With Make Active off, USDRender renders through the active settings prim's camera, else the
-    // input's first camera, so the shutter goes there unless the user chose a camera; the menu's
-    // own pick is only the first camera, which need not be the one rendered. With Make Active on
-    // and no camera, USDRender fails on the prim instead.
-    std::string inputCamera;
-    KnobBoolPtr makeActive = _makeActive.lock();
-    KnobBoolPtr autoPicked = _cameraAutoPicked.lock();
-    const bool cameraChosenByUser = !getChosenCameraPath().empty() && !(autoPicked && autoPicked->getValue());
-    const bool readsInputCamera = authorsShutter() && !cameraChosenByUser && makeActive && !makeActive->getValue() && !upstream.isEmpty();
-    if (readsInputCamera) {
+    // The camera USDRender falls back to without this prim: that of the active settings prim, else
+    // the first, so that Make Active off does not move the render, nor Override Shutter off it.
+    std::string pickedCamera;
+    const bool picksCamera = getChosenCameraPath().empty() && !upstream.isEmpty();
+    if (picksCamera) {
         const U64 contentHash = upstream.getContentHash();
         bool remembered = false;
         {
@@ -884,7 +705,7 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
             const SceneLoadSetPtr& known = _inputCamera.loadSet;
             remembered = _inputCamera.valid && _inputCamera.contentHash == contentHash && (known ? (args.context.loadSet && *known == *args.context.loadSet) : !args.context.loadSet);
             if (remembered) {
-                inputCamera = _inputCamera.path;
+                pickedCamera = _inputCamera.path;
             }
         }
         if (!remembered) {
@@ -902,29 +723,29 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
                 const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
                 const PXR_NS::SdfPath activeCamera = RenderSettingsPrim::primCamera(RenderSettingsPrim::activePrim(stage, std::string(), nullptr));
                 if (!activeCamera.IsEmpty() && (std::find(cameras.begin(), cameras.end(), activeCamera) != cameras.end())) {
-                    inputCamera = activeCamera.GetString();
+                    pickedCamera = activeCamera.GetString();
                 } else if (!cameras.empty()) {
-                    inputCamera = cameras.front().GetString();
+                    pickedCamera = cameras.front().GetString();
                 }
             }
             std::lock_guard<std::mutex> locker(_inputCameraMutex);
             _inputCamera.valid = true;
             _inputCamera.contentHash = contentHash;
             _inputCamera.loadSet = args.context.loadSet;
-            _inputCamera.path = inputCamera;
+            _inputCamera.path = pickedCamera;
         }
     }
-    SceneLayerMemo::AuthorFunc author = [this, primPath, inputCamera](const SceneLayerEdit& edit,
-                                                                      std::string* error) {
-        return authorLayer(edit, primPath, inputCamera, error);
+    SceneLayerMemo::AuthorFunc author = [this, primPath, pickedCamera](const SceneLayerEdit& edit,
+                                                                       std::string* error) {
+        return authorLayer(edit, primPath, pickedCamera, error);
     };
 
-    // Of the input, the layer reads only the stage metadata and, for the shutter, the camera it
-    // resolved, and no frame: nothing is sampled.
+    // Of the input, the layer reads only the stage metadata and the camera it picked, and no
+    // frame: nothing is sampled.
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
-    if (readsInputCamera) {
-        facts.appendString(inputCamera);
+    if (picksCamera) {
+        facts.appendString(pickedCamera);
     }
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;

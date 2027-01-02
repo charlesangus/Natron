@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <string>
 
 #include <QDialog>
 #include <QtCore/QStringList>
@@ -55,13 +56,17 @@ public:
      * @param node the node the knob is on; the scene of its first input is listed, unloaded.
      * @param expression the knob's text. The prims it matches are selected once the scene is
      * read, and their ancestors opened; paths it names that the scene lacks are listed apart.
+     * @param typeFilter a TfType name such as UsdGeomCamera: the tree lists only prims of that type
+     * or one derived from it, and the ancestors that lead to them, and the 3D view's selection is
+     * taken only for those prims. Empty lists every prim.
      **/
     ScenePrimPickerPopup(Gui* gui,
                          const NodePtr& node,
                          bool multiple,
                          const QString& expression,
                          double time,
-                         QWidget* parent);
+                         QWidget* parent,
+                         const std::string& typeFilter = std::string());
 
     ~ScenePrimPickerPopup() override;
 
@@ -87,6 +92,8 @@ private Q_SLOTS:
 private:
     void onSynced(bool ok, const QString& error);
     void onMatchesRead(const QStringList& matched, const QStringList& absent, const QStringList& unloaded, const QString& error);
+    void onTypedRead(int generation, const QStringList& typed, const QString& error);
+    void startMatches();
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

@@ -53,7 +53,7 @@ struct UdimFileTiles {
     // increasing order. Only found when the token is in the file name, not in a directory's.
     std::vector<int> beyond;
 
-    // found and gaps together, in increasing order: the tiles a renderer is to lay out.
+    // found and gaps together, in increasing order: every tile from 1001 to the highest found.
     std::vector<int> laidOut() const;
 };
 

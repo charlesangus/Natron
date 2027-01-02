@@ -3518,8 +3518,8 @@ TEST_F(USDRenderStormTest, ARelativeUdimFileInASavedLayerShows)
     EXPECT_LT(second[2], 0.05);
 }
 
-// Tiles 1001 and 1003 on disk: Storm samples 1002, below the highest, as zero, and it is warned of.
-TEST_F(USDRenderStormTest, AGapInAUdimFileShowsBlackAndWarns)
+// Tiles 1001 and 1003 on disk: Storm samples 1002 as zero, and a gap is no error, so it is not warned of.
+TEST_F(USDRenderStormTest, AGapInAUdimFileShowsBlackUnwarned)
 {
     if (skipWithoutGL()) {
         return;
@@ -3550,7 +3550,7 @@ TEST_F(USDRenderStormTest, AGapInAUdimFileShowsBlackAndWarns)
     for (int c = 0; c < 3; ++c) {
         EXPECT_LT(second[c], 0.05) << "tile 1002 is black: " << second[0] << ", " << second[1] << ", " << second[2];
     }
-    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(pattern, "1002")) << warnings.all();
 }
 
 // With no tile on disk, Storm would draw the texture's fallback, black: the quad shows the missing
@@ -3657,9 +3657,9 @@ TEST_F(USDRenderStormTest, ABuilderUdimTiledImageShowsEveryTile)
     expectBuilderUdimLayout("tiledimage");
 }
 
-// Tiles 1001 and 1003 on disk through the OpenPBR surface's MaterialX image: 1002, below the
-// highest, is black, as Storm samples a gap of a UsdUVTexture, and it is warned of.
-TEST_F(USDRenderStormTest, AnOpenPbrGapInAUdimFileShowsBlackAndWarns)
+// Tiles 1001 and 1003 on disk through the OpenPBR surface's MaterialX image: 1002 is the image's
+// default, black, as Storm samples a gap of a UsdUVTexture, and it is not warned of.
+TEST_F(USDRenderStormTest, AnOpenPbrGapInAUdimFileShowsBlackUnwarned)
 {
     if (skipWithoutGL()) {
         return;
@@ -3682,7 +3682,7 @@ TEST_F(USDRenderStormTest, AnOpenPbrGapInAUdimFileShowsBlackAndWarns)
     ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
     ASSERT_EQ(3u, planes.size());
     expectTileLayout(planes, false, "OpenPBR gap");
-    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(pattern, "1002")) << warnings.all();
 }
 
 TEST_F(USDRenderStormTest, ASharedMaterialAssignedByPatternRendersAsBound)

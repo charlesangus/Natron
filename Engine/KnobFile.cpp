@@ -63,6 +63,21 @@ NATRON_NAMESPACE_ENTER
 //using std::pair;
 
 namespace {
+// A UDIM set's tiles as a frame sequence in the tile number, so that they are stamped as one, or
+// empty for a path naming no UDIM set.
+std::string
+udimSequencePattern(const std::string& path)
+{
+    static const std::string token("<UDIM>");
+    const std::size_t at = path.find(token);
+
+    if (at == std::string::npos) {
+        return std::string();
+    }
+
+    return path.substr(0, at) + "%04d" + path.substr(at + token.size());
+}
+
 void
 expandProjectPath(KnobHolder* holder,
                   std::string& path)
@@ -231,6 +246,7 @@ KnobFile::createReloadButton(const std::string& scriptName,
 void
 KnobFile::reloadFile()
 {
+    FileStampRegistry::instance().noteReload(getResolvedPath());
     invalidateFileStamp();
     assert( getHolder() );
     EffectInstance* effect = dynamic_cast<EffectInstance*>(getHolder());
@@ -458,6 +474,10 @@ KnobFile::invalidateFileStamp()
 
     if (!path.empty()) {
         FileStampRegistry::instance().invalidate(path);
+        const std::string tiles = udimSequencePattern(path);
+        if (!tiles.empty()) {
+            FileStampRegistry::instance().invalidate(tiles);
+        }
     }
     std::set<std::string> contextPaths;
     {
@@ -588,14 +608,24 @@ KnobFile::appendUnmemoizedContentHash(ContentHasher& h) const
     const std::string path = const_cast<KnobFile*>(this)->getResolvedPath();
     FileStampRegistry& registry = FileStampRegistry::instance();
 
+    const std::string tiles = udimSequencePattern(path);
     if (path.empty()) {
         h.appendI64(0);
+    } else if (!tiles.empty()) {
+        h.appendI64(3);
+        h.appendU64(registry.sequenceStamp(tiles));
     } else if (FileStampRegistry::hasFramePattern(path)) {
         h.appendI64(2);
         h.appendU64(registry.sequenceStamp(path));
     } else {
         h.appendI64(1);
         h.appendU64(registry.stamp(path));
+    }
+    // A reload must render again even when the stamps are unchanged, as the renderers then drop
+    // the textures they hold for the path.
+    const std::uint64_t reloads = path.empty() ? 0 : registry.reloadGeneration(path);
+    if (reloads > 0) {
+        h.appendU64(reloads);
     }
 }
 

@@ -763,11 +763,7 @@ def build(stage):
     timing = make_writer(os.path.join(RENDER_DIR, "utility_raster_timing.####." + extension), render)
     gate = make_writer(os.path.join(RENDER_DIR, "utility_raster_gate.png"), render)
 
-    camera_param = settings.getParam("camera")
-    deadline = time.time() + 60.0
-    while time.time() < deadline and "/World/Cam" not in [str(o) for o in camera_param.getOptions()]:
-        time.sleep(0.2)
-    camera_param.set("/World/Cam")
+    settings.getParam("camera").set("/World/Cam")
     settings.getParam("defaultRenderer").set(UTILITY_ID)
     if SIZE != (1920, 1080) or PLATES:
         settings.getParam("NatronParamFormatSize").set(SIZE[0], SIZE[1])

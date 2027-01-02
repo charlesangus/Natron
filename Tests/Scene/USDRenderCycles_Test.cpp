@@ -3403,8 +3403,9 @@ TEST_F(USDRenderCyclesLiveTextureTest, ARelativeUdimFileInASavedLayerShows)
     EXPECT_LT(second[2], 0.05);
 }
 
-// Tiles 1001 and 1003 on disk: 1002, below the highest, shows magenta and is warned of.
-TEST_F(USDRenderCyclesLiveTextureTest, AGapInAUdimFileShowsMagentaAndWarns)
+// Tiles 1001 and 1003 on disk: 1002 is no error, so it is not warned of, but Cycles' kernel still
+// draws a tile it was not given in its missing-image colour.
+TEST_F(USDRenderCyclesLiveTextureTest, AGapInAUdimFileIsNotWarnedOf)
 {
     if (!cyclesOrSkip()) {
         return;
@@ -3433,7 +3434,7 @@ TEST_F(USDRenderCyclesLiveTextureTest, AGapInAUdimFileShowsMagentaAndWarns)
     EXPECT_NEAR(kLiveTextureMissingColour[0], second[0], 0.1) << "tile 1002 is magenta: " << second[0] << ", " << second[1] << ", " << second[2];
     EXPECT_NEAR(kLiveTextureMissingColour[1], second[1], 0.05);
     EXPECT_NEAR(kLiveTextureMissingColour[2], second[2], 0.1);
-    EXPECT_TRUE(warnings.any(pattern, "1002")) << warnings.all();
+    EXPECT_FALSE(warnings.any(pattern, "1002")) << warnings.all();
 }
 
 // Film and background settings reach the delegate like the integrator ones, and it reports them back

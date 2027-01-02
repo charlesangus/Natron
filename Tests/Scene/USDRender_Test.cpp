@@ -5233,6 +5233,149 @@ TEST_F(USDRenderFirstRenderTest, TheFirstWriteRenderWithoutASettingsPrimHasThePr
     EXPECT_TRUE(mainThreadMetadataKept(node)) << "a complete metadata answer was not cached";
 }
 
+// Each format switched to is rendered on the main thread before any read of the settings ends,
+// when the main thread is otherwise given the last format read. Every rendered format reaches past
+// the one read before it, so that an image planned for that one would lose what lies beyond it.
+class USDRenderFormatSwitchTest
+    : public USDRenderFirstRenderTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderFirstRenderTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(1));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        USDRenderFirstRenderTest::TearDown();
+    }
+
+    struct AlphaCoverage {
+        int count = 0;
+        RectI box;
+    };
+
+    // The pixels of an RGBA plane with an alpha over one half, and their bounding box.
+    static AlphaCoverage alphaCoverageOf(const RenderedPlane& rgba)
+    {
+        AlphaCoverage coverage;
+        const int width = rgba.window.width();
+        const int height = rgba.window.height();
+        bool any = false;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const std::size_t index = ((std::size_t)y * (std::size_t)width + (std::size_t)x) * 4 + 3;
+                if ((index >= rgba.pixels.size()) || (rgba.pixels[index] <= 0.5f)) {
+                    continue;
+                }
+                ++coverage.count;
+                const RectI pixel(x, y, x + 1, y + 1);
+                if (any) {
+                    coverage.box.merge(pixel);
+                } else {
+                    coverage.box = pixel;
+                }
+                any = true;
+            }
+        }
+
+        return coverage;
+    }
+
+    // The colour plane of frame 1 over the whole of a width x height format; false after a gtest failure.
+    static bool renderColour(const NodePtr& node,
+                             int width,
+                             int height,
+                             RenderedPlane* plane)
+    {
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        if (!renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, width, height), std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error)) {
+            ADD_FAILURE() << "the " << width << "x" << height << " render failed: " << error;
+
+            return false;
+        }
+        if (planes.size() != 1u) {
+            ADD_FAILURE() << "the " << width << "x" << height << " render gave " << planes.size() << " planes";
+
+            return false;
+        }
+        *plane = planes[0];
+
+        return true;
+    }
+
+    void expectEveryFormatRendersWhole(const char* renderer)
+    {
+        NodePtr settings;
+        NodePtr node = createRender(kFixture, &settings);
+        ASSERT_TRUE(node != nullptr);
+        ASSERT_TRUE(selectRenderer(rendererKnob(node), renderer));
+        RenderedPlane plane;
+        ASSERT_TRUE(renderColour(node, kWidth, kHeight, &plane));
+        settleSceneJobs();
+
+        struct Switch {
+            std::vector<std::pair<int, int>> passedThrough;
+            int width;
+            int height;
+        };
+        // The last format read is 200x100 before the first switch.
+        const std::vector<Switch> switches = {
+            { { { 64, 64 }, { 300, 50 } }, 96, 240 },
+            { {}, 320, 80 },
+            { { { 40, 40 } }, kWidth, kHeight },
+        };
+        std::vector<RenderedPlane> raced;
+        for (const Switch& to : switches) {
+            SceneWorker::InteractiveRender holdSettingsReads;
+            for (const std::pair<int, int>& format : to.passedThrough) {
+                ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", format.first, format.second));
+            }
+            ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", to.width, to.height));
+            ASSERT_TRUE(renderColour(node, to.width, to.height, &plane));
+            raced.push_back(plane);
+        }
+
+        for (std::size_t i = 0; i < switches.size(); ++i) {
+            const Switch& to = switches[i];
+            ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", to.width, to.height));
+            settleSceneJobs();
+            RenderedPlane settled;
+            ASSERT_TRUE(renderColour(node, to.width, to.height, &settled));
+            const AlphaCoverage expected = alphaCoverageOf(settled);
+            const AlphaCoverage got = alphaCoverageOf(raced[i]);
+            ASSERT_GT(expected.count, 20) << "nothing of the scene shows at " << to.width << "x" << to.height;
+            // One sample per pixel of a fixed seed leaves a path tracer's edges all but steady.
+            const int slack = (std::string(renderer) == kRenderDelegateCyclesId) ? std::max(4, expected.count / 50) : 0;
+            EXPECT_NEAR(expected.count, got.count, slack) << "the render right after the switch to " << to.width << "x" << to.height << " is not of that format";
+            EXPECT_EQ(expected.box, got.box) << "the render right after the switch to " << to.width << "x" << to.height << " is not of that format";
+        }
+    }
+};
+
+TEST_F(USDRenderFormatSwitchTest, NatronUtilityRendersTheFormatSwitchedTo)
+{
+    expectEveryFormatRendersWhole(kRenderDelegateUtilityId);
+}
+
+TEST_F(USDRenderFormatSwitchTest, StormRendersTheFormatSwitchedTo)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    expectEveryFormatRendersWhole(kRenderDelegateStormId);
+}
+
+TEST_F(USDRenderFormatSwitchTest, CyclesRendersTheFormatSwitchedTo)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectEveryFormatRendersWhole(kRenderDelegateCyclesId);
+}
+
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves
 // neither the layers nor the metadata.
 TEST_F(USDRenderAovTest, ARenderedTexCoordLayerSettles)

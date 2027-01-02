@@ -38,6 +38,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSet>
+#include <QSortFilterProxyModel>
 #include <QThreadPool>
 #include <QTimer>
 #include <QTreeView>
@@ -48,6 +49,7 @@
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Gui/Gui.h"
 #include "Gui/SceneGraphModel.h"
 #include "Gui/SceneNodeStageSource.h"
@@ -125,6 +127,71 @@ evaluateMatches(const SceneGraphStageSourcePtr& source,
     return result;
 }
 
+struct TypedResult {
+    QStringList typed;
+    QString error;
+};
+
+TypedResult
+evaluateTyped(const SceneGraphStageSourcePtr& source,
+              const std::string& typeName,
+              const std::atomic<bool>& cancelled)
+{
+    TypedResult result;
+
+    source->readStage([&](const SceneStage* stage) {
+        if (!stage) {
+            result.error = ScenePrimPickerPopup::tr("The scene could not be read.");
+
+            return;
+        }
+        const PXR_NS::TfType type = PXR_NS::TfType::FindByName(typeName);
+        if (type.IsUnknown()) {
+            result.error = ScenePrimPickerPopup::tr("%1 is not a prim type.").arg(QString::fromStdString(typeName));
+
+            return;
+        }
+        for (const PXR_NS::UsdPrim& prim : stage->getStage()->Traverse()) {
+            if (cancelled.load()) {
+                return;
+            }
+            if (prim.IsA(type)) {
+                result.typed << QString::fromStdString(prim.GetPath().GetString());
+            }
+        }
+    });
+
+    return result;
+}
+
+// Lists the rows of the paths it is given, and none until it is given some.
+class PrimPathFilterModel
+    : public QSortFilterProxyModel {
+public:
+    explicit PrimPathFilterModel(QObject* parent)
+        : QSortFilterProxyModel(parent)
+    {
+    }
+
+    void setShown(const QSet<QString>& shown)
+    {
+        _shown = shown;
+        invalidate();
+    }
+
+protected:
+    bool filterAcceptsRow(int sourceRow,
+                          const QModelIndex& sourceParent) const override
+    {
+        const QModelIndex index = sourceModel()->index(sourceRow, 0, sourceParent);
+
+        return _shown.contains(index.data(SceneGraphModel::ePrimPathRole).toString());
+    }
+
+private:
+    QSet<QString> _shown;
+};
+
 } // namespace
 
 struct ScenePrimPickerPopup::Implementation {
@@ -143,6 +210,15 @@ struct ScenePrimPickerPopup::Implementation {
     std::shared_ptr<SceneOps::UnloadedSearch> search;
     QTimer* searchTimer = nullptr;
     SceneGraphModel* model = nullptr;
+    std::string typeFilter;
+    // The type's schema name, Camera for UsdGeomCamera, to name it to the user.
+    QString typeLabel;
+    PrimPathFilterModel* filter = nullptr;
+    // The prims of the filter's type, as last read.
+    QSet<QString> typed;
+    bool typedRead = false;
+    // Which read of the typed prims is the latest: an older one landing after it is dropped.
+    int typedGeneration = 0;
     QLabel* status = nullptr;
     QTreeView* tree = nullptr;
     QListWidget* extras = nullptr;
@@ -158,14 +234,50 @@ struct ScenePrimPickerPopup::Implementation {
         return (viewer && viewer->isShowingScene()) ? viewer->getSceneViewport() : nullptr;
     }
 
+    QModelIndex viewIndex(const QModelIndex& modelIndex) const
+    {
+        return filter ? filter->mapFromSource(modelIndex) : modelIndex;
+    }
+
+    QModelIndex modelIndex(const QModelIndex& viewIndex) const
+    {
+        return filter ? filter->mapToSource(viewIndex) : viewIndex;
+    }
+
+    bool isPickable(const QString& path) const
+    {
+        return !filter || typed.contains(path);
+    }
+
     QStringList selectedRows() const
     {
         QStringList paths;
         for (const QModelIndex& row : tree->selectionModel()->selectedRows(0)) {
-            paths << model->pathOf(row);
+            paths << model->pathOf(modelIndex(row));
         }
 
         return paths;
+    }
+
+    QStringList viewerPicks() const
+    {
+        QStringList paths;
+        if (viewport) {
+            for (const QString& path : viewport->getSelection()) {
+                if (isPickable(path)) {
+                    paths << path;
+                }
+            }
+        }
+
+        return paths;
+    }
+
+    void expandTo(const QModelIndex& index)
+    {
+        for (QModelIndex parent = index.parent(); parent.isValid(); parent = parent.parent()) {
+            tree->expand(parent);
+        }
     }
 
     QStringList checkedExtras() const
@@ -217,13 +329,14 @@ struct ScenePrimPickerPopup::Implementation {
             order.clear();
         }
         for (const QString& path : paths) {
-            const QModelIndex index = model->indexOfPath(path, true);
+            if (!isPickable(path)) {
+                continue;
+            }
+            const QModelIndex index = viewIndex(model->indexOfPath(path, true));
             if (!index.isValid()) {
                 continue;
             }
-            for (QModelIndex parent = index.parent(); parent.isValid(); parent = parent.parent()) {
-                tree->expand(parent);
-            }
+            expandTo(index);
             selection.select(index, index.sibling(index.row(), SceneGraphModel::eColumnCount - 1));
             if (!order.contains(path)) {
                 order << path;
@@ -249,11 +362,17 @@ ScenePrimPickerPopup::ScenePrimPickerPopup(Gui* gui,
                                            bool multiple,
                                            const QString& expression,
                                            double time,
-                                           QWidget* parent)
+                                           QWidget* parent,
+                                           const std::string& typeFilter)
     : QDialog(parent)
     , _imp(new Implementation)
 {
     _imp->gui = gui;
+    _imp->typeFilter = typeFilter;
+    if (!typeFilter.empty()) {
+        const PXR_NS::TfToken schemaName = PXR_NS::UsdSchemaRegistry::GetSchemaTypeName(PXR_NS::TfType::FindByName(typeFilter));
+        _imp->typeLabel = QString::fromStdString(schemaName.IsEmpty() ? typeFilter : schemaName.GetString());
+    }
     _imp->node = node;
     _imp->multiple = multiple;
     _imp->expression = expression.toStdString();
@@ -273,7 +392,13 @@ ScenePrimPickerPopup::ScenePrimPickerPopup(Gui* gui,
     _imp->model = new SceneGraphModel(this);
     _imp->tree = new QTreeView(this);
     _imp->tree->setObjectName(QString::fromUtf8("scenePrimPickerTree"));
-    _imp->tree->setModel(_imp->model);
+    if (typeFilter.empty()) {
+        _imp->tree->setModel(_imp->model);
+    } else {
+        _imp->filter = new PrimPathFilterModel(this);
+        _imp->filter->setSourceModel(_imp->model);
+        _imp->tree->setModel(_imp->filter);
+    }
     _imp->tree->setSelectionMode(multiple ? QAbstractItemView::ExtendedSelection : QAbstractItemView::SingleSelection);
     _imp->tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     _imp->tree->setUniformRowHeights(true);
@@ -402,30 +527,96 @@ ScenePrimPickerPopup::onSynced(bool ok,
 
         return;
     }
-    _imp->status->setText(_imp->multiple ? tr("Select the prims; Ctrl-click adds one, Shift-click a range.") : tr("Select one prim."));
-    if (!_imp->synced) {
-        _imp->synced = true;
+    if (!_imp->filter) {
+        _imp->status->setText(_imp->multiple ? tr("Select the prims; Ctrl-click adds one, Shift-click a range.") : tr("Select one prim."));
+    }
+    const bool first = !_imp->synced;
+    _imp->synced = true;
+    if (_imp->filter) {
+        const int generation = ++_imp->typedGeneration;
+        QPointer<ScenePrimPickerPopup> self(this);
+        const SceneGraphStageSourcePtr source = _imp->source;
+        const std::string typeFilter = _imp->typeFilter;
+        const std::shared_ptr<std::atomic<bool>> cancelled = _imp->cancelled;
+        QThreadPool::globalInstance()->start([self, source, typeFilter, cancelled, generation]() {
+            const TypedResult result = evaluateTyped(source, typeFilter, *cancelled);
+            if (cancelled->load()) {
+                return;
+            }
+            QMetaObject::invokeMethod(qApp, [self, result, generation]() {
+                if (self) {
+                    self->onTypedRead(generation, result.typed, result.error);
+                } }, Qt::QueuedConnection);
+        });
+    } else if (first) {
         _imp->tree->expandToDepth(0);
-        if (!isSearchable(_imp->expression)) {
-            setProperty("natronPickerMatchesRead", true);
-        } else {
-            QPointer<ScenePrimPickerPopup> self(this);
-            const SceneGraphStageSourcePtr source = _imp->source;
-            const std::string expression = _imp->expression;
-            const std::shared_ptr<std::atomic<bool>> cancelled = _imp->cancelled;
-            QThreadPool::globalInstance()->start([self, source, expression, cancelled]() {
-                const MatchResult result = evaluateMatches(source, expression, *cancelled);
-                if (cancelled->load()) {
-                    return;
-                }
-                QMetaObject::invokeMethod(qApp, [self, result]() {
-                    if (self) {
-                        self->onMatchesRead(result.matched, result.absent, result.unloaded, result.error);
-                    } }, Qt::QueuedConnection);
-            });
-        }
+        startMatches();
     }
     setProperty("natronPickerSynced", true);
+    updateButtons();
+}
+
+void
+ScenePrimPickerPopup::startMatches()
+{
+    if (!isSearchable(_imp->expression)) {
+        setProperty("natronPickerMatchesRead", true);
+
+        return;
+    }
+    QPointer<ScenePrimPickerPopup> self(this);
+    const SceneGraphStageSourcePtr source = _imp->source;
+    const std::string expression = _imp->expression;
+    const std::shared_ptr<std::atomic<bool>> cancelled = _imp->cancelled;
+    QThreadPool::globalInstance()->start([self, source, expression, cancelled]() {
+        const MatchResult result = evaluateMatches(source, expression, *cancelled);
+        if (cancelled->load()) {
+            return;
+        }
+        QMetaObject::invokeMethod(qApp, [self, result]() {
+            if (self) {
+                self->onMatchesRead(result.matched, result.absent, result.unloaded, result.error);
+            } }, Qt::QueuedConnection);
+    });
+}
+
+void
+ScenePrimPickerPopup::onTypedRead(int generation,
+                                  const QStringList& typed,
+                                  const QString& error)
+{
+    if (generation != _imp->typedGeneration) {
+        return;
+    }
+    if (!error.isEmpty()) {
+        _imp->status->setText(error);
+    } else {
+        QSet<QString> shown;
+        shown.insert(QStringLiteral("/"));
+        for (const QString& path : typed) {
+            _imp->model->indexOfPath(path, true);
+            for (QString ancestor = path; !ancestor.isEmpty() && !shown.contains(ancestor);) {
+                shown.insert(ancestor);
+                const int slash = ancestor.lastIndexOf(QLatin1Char('/'));
+                ancestor = (slash > 0) ? ancestor.left(slash) : QString();
+            }
+        }
+        _imp->typed = QSet<QString>(typed.begin(), typed.end());
+        _imp->filter->setShown(shown);
+        for (const QString& path : typed) {
+            _imp->expandTo(_imp->viewIndex(_imp->model->indexOfPath(path, false)));
+        }
+        if (typed.isEmpty()) {
+            _imp->status->setText(tr("The scene of the node's input has no %1 prim.").arg(_imp->typeLabel));
+        } else {
+            const QString how = _imp->multiple ? tr("Select the prims; Ctrl-click adds one, Shift-click a range.") : tr("Select one prim.");
+            _imp->status->setText(tr("%1 Only %2 prims are listed.").arg(how, _imp->typeLabel));
+        }
+    }
+    if (!_imp->typedRead) {
+        _imp->typedRead = true;
+        startMatches();
+    }
     updateButtons();
 }
 
@@ -443,6 +634,11 @@ ScenePrimPickerPopup::onMatchesRead(const QStringList& matched,
     }
     const QStringList selected = _imp->selectPaths(matched, true);
     if (_imp->multiple || selected.isEmpty()) {
+        for (const QString& path : matched) {
+            if (!_imp->isPickable(path) && (_imp->multiple || _imp->extras->count() == 0)) {
+                _imp->addExtra(path, tr("not a %1").arg(_imp->typeLabel));
+            }
+        }
         for (const QString& path : unloaded) {
             if (_imp->multiple || _imp->extras->count() == 0) {
                 _imp->addExtra(path, tr("unloaded"));
@@ -549,7 +745,7 @@ ScenePrimPickerPopup::onAccepted()
 void
 ScenePrimPickerPopup::onUseViewerSelection()
 {
-    const QStringList paths = _imp->viewport ? _imp->viewport->getSelection() : QStringList();
+    const QStringList paths = _imp->viewerPicks();
 
     if (paths.isEmpty()) {
         return;
@@ -564,9 +760,15 @@ ScenePrimPickerPopup::updateButtons()
     _imp->buttons->button(QDialogButtonBox::Ok)->setEnabled(!getPickedPaths().isEmpty());
     _imp->searchUnloaded->setEnabled(_imp->synced && _imp->node && !_imp->search && isSearchable(_imp->expression));
     const bool viewerSelection = _imp->viewport && !_imp->viewport->getSelection().isEmpty();
-    _imp->useViewer->setEnabled(viewerSelection);
-    _imp->useViewer->setToolTip(viewerSelection ? tr("Takes the prims selected in the 3D view instead of those picked here.")
-                                                : tr("No prims are selected in the 3D view."));
+    const bool viewerPicks = !_imp->viewerPicks().isEmpty();
+    _imp->useViewer->setEnabled(viewerPicks);
+    if (viewerPicks) {
+        _imp->useViewer->setToolTip(_imp->filter ? tr("Takes the %1 prims selected in the 3D view instead of those picked here.").arg(_imp->typeLabel)
+                                                 : tr("Takes the prims selected in the 3D view instead of those picked here."));
+    } else {
+        _imp->useViewer->setToolTip(viewerSelection ? tr("None of the prims selected in the 3D view is a %1 prim.").arg(_imp->typeLabel)
+                                                    : tr("No prims are selected in the 3D view."));
+    }
 }
 
 NATRON_NAMESPACE_EXIT

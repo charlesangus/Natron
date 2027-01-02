@@ -41,13 +41,6 @@ try:
         require(p is not None, "%s has a %s parameter" % (node.getLabel(), name))
         return p
 
-    def choose_containing(p, word):
-        for o in (str(o) for o in p.getOptions()):
-            if word.lower() in o.lower():
-                p.set(o)
-                return True
-        return False
-
     texture_path = os.path.join(OUT, "m628_green.png")
     write_green_png(texture_path)
 
@@ -84,7 +77,6 @@ try:
     viewer.disconnectInput(0)
     require(viewer.connectInput(0, render), "connect Viewer1 to USDRender1")
 
-    cam_param = param(settings, "camera")
     renderer = param(render, "renderer")
     ids = [str(renderer.getOption(i)) for i in range(len(renderer.getOptions()))]
     require(STORM_ID in ids, "USDRender1's Renderer offers Storm (%r)" % (ids,))
@@ -115,12 +107,6 @@ try:
 
     def steps():
         section("textured viewer")
-        # The Camera menu is filled from the evaluated stage, which finishes after the event loop has run.
-        ok = yield ("until", lambda: any("cam" in str(o).lower() for o in cam_param.getOptions()), POLL_TIMEOUT_S)
-        options = [str(o) for o in cam_param.getOptions()]
-        report("NOTE camera options %s" % options)
-        require(ok and choose_containing(cam_param, "cam"),
-                "USDRenderSettings1's Camera menu offers /Cam (options: %s)" % (options,))
         ok = yield ("until", lambda: viewer_gl() is not None, POLL_TIMEOUT_S)
         require(ok, "the viewer is up")
         ok = yield ("until", steady_viewer(), POLL_TIMEOUT_S)

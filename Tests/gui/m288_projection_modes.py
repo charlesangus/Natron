@@ -305,11 +305,7 @@ try:
         require(settings.connectInput(0, read), "connect the USDRenderSettings to the USDRead")
         require(render.connectInput(0, settings), "connect the USDRender to the USDRenderSettings")
         read.getParam("filename").setValue(ring_path)
-        ok = yield ("until", lambda: settings.getParam("camera") is not None and "/World/Cam" in options(settings.getParam("camera")),
-                    POLL_TIMEOUT_S)
-        check(ok, "the settings' Camera menu lists /World/Cam")
-        if ok:
-            choose(settings.getParam("camera"), "/World/Cam")
+        settings.getParam("camera").set("/World/Cam")
 
         section("spherical")
         set_format("m288latlong", LATLONG)

@@ -1165,6 +1165,26 @@ KnobChoice::setActiveEntryAndNotify(const ChoiceOption& opt,
     _keepActiveEntryOnValueChange = false;
 }
 
+bool
+KnobChoice::chooseEntryAtCurrentIndex(int index,
+                                      ValueChangedReasonEnum reason)
+{
+    if (index != getValue()) {
+        return false;
+    }
+    ChoiceOption entry;
+    {
+        QMutexLocker l(&_entriesMutex);
+        if (_currentEntry.id.empty() || (index < 0) || (index >= (int)_entries.size()) || _entries[index].disabled || (_entries[index].id == _currentEntry.id)) {
+            return false;
+        }
+        entry = _entries[index];
+    }
+    setActiveEntryAndNotify(entry, reason);
+
+    return true;
+}
+
 int
 KnobChoice::findEntry(const std::string& choice,
                       ChoiceOption* matchedEntry) const
@@ -1328,6 +1348,7 @@ KnobChoice::setValueFromID(const std::string & value,
 {
     int i;
     bool entryChanged;
+    bool idChanged;
     {
         QMutexLocker k(&_entriesMutex);
         const ChoiceOption previous = _currentEntry;
@@ -1338,6 +1359,7 @@ KnobChoice::setValueFromID(const std::string & value,
             return eValueChangedReturnCodeNothingChanged;
         }
         entryChanged = !sameChoiceOption(previous, _currentEntry);
+        idChanged = previous.id != _currentEntry.id;
     }
     // The hash is marked only once the index is stored: a render starting at the mark reads the
     // index, so a mark ahead of it would hash the new entry while rendering the old one. A changed
@@ -1360,6 +1382,12 @@ KnobChoice::setValueFromID(const std::string & value,
     }
     if (entryChanged && (ret == eValueChangedReturnCodeNothingChanged)) {
         invalidateContentHash();
+        // An entry the menu lost kept its index, which now lists this one: the index is unchanged,
+        // so setValue() reported nothing, yet another entry is chosen.
+        if (idChanged && (i >= 0)) {
+            (void)evaluateValueChange(dimension, getCurrentTime(), ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+            ret = eValueChangedReturnCodeNoKeyframeAdded;
+        }
     }
 
     return ret;

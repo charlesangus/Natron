@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -51,6 +52,7 @@
 #include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/materialFilteringSceneIndexBase.h>
+#include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/usd/sdf/assetPath.h>
@@ -61,6 +63,7 @@
 #define emit
 #endif
 
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -258,12 +261,17 @@ public:
     enum ConcernEnum {
         eConcernBeyondUsd,
         eConcernNoTile,
-        eConcernGaps,
         eConcernTooManyTiles
     };
 
     UdimFileTiles tiles(const std::string& path)
     {
+        // A listing is revalidated by its directory's time, which a tile rewritten in place leaves.
+        const std::uint64_t reloads = FileStampRegistry::instance().reloadCount();
+        if (_reloads.exchange(reloads) != reloads) {
+            _listings.clear();
+        }
+
         return _listings.get(path);
     }
 
@@ -309,14 +317,93 @@ private:
     typedef std::tuple<SdfPath, TfToken, int> Key;
 
     UdimFileTilesCache _listings;
+    std::atomic<std::uint64_t> _reloads { 0 };
     std::mutex _mutex;
     std::map<Key, std::string> _posted;
+};
+
+/*
+ * A renderer keeps what it loaded from a texture file for as long as a material names the file by
+ * the same path, so a file reloaded (FileStampRegistry::noteReload()) is named by another spelling
+ * of its path from then on: the path with "./" and "/" segments before its file name, a different
+ * sequence for each reload. The materials naming one are remembered, so that the scene index can
+ * dirty those whose file was reloaded since they were filtered.
+ */
+class TextureReads {
+public:
+    // The spelling of path for the reloads of the file at key, for material, which reads it.
+    std::string spell(const SdfPath& material,
+                      const std::string& key,
+                      const std::string& path)
+    {
+        const std::string reloadKey = FileStampRegistry::reloadKey(key);
+        const std::uint64_t generation = FileStampRegistry::instance().reloadGeneration(reloadKey);
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _read[material][reloadKey] = generation;
+        }
+
+        return spelling(path, generation);
+    }
+
+    static std::string spelling(const std::string& path,
+                                std::uint64_t generation)
+    {
+        if (generation == 0) {
+            return path;
+        }
+        const std::size_t slash = path.rfind('/');
+        const std::string directory = (slash == std::string::npos) ? std::string("./") : path.substr(0, slash + 1);
+        std::string segments;
+        for (std::uint64_t bits = generation; bits; bits >>= 1) {
+            segments += (bits & 1) ? "./" : "/";
+        }
+
+        return directory + segments + path.substr((slash == std::string::npos) ? 0 : slash + 1);
+    }
+
+    // The materials reading a file reloaded since they were last filtered.
+    SdfPathVector reloaded() const
+    {
+        const FileStampRegistry& registry = FileStampRegistry::instance();
+        SdfPathVector materials;
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        for (const std::pair<const SdfPath, std::map<std::string, std::uint64_t>>& read : _read) {
+            for (const std::pair<const std::string, std::uint64_t>& file : read.second) {
+                if (registry.reloadGeneration(file.first) != file.second) {
+                    materials.push_back(read.first);
+                    break;
+                }
+            }
+        }
+
+        return materials;
+    }
+
+    void forget(const SdfPathVector& paths)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (std::map<SdfPath, std::map<std::string, std::uint64_t>>::iterator it = _read.begin(); it != _read.end();) {
+            const SdfPath& material = it->first;
+            if (std::any_of(paths.begin(), paths.end(), [&material](const SdfPath& path) { return material.HasPrefix(path); })) {
+                it = _read.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::map<SdfPath, std::map<std::string, std::uint64_t>> _read;
 };
 } // namespace LiveTextureSceneIndex
 
 namespace {
 using LiveTextureSceneIndex::MaterialFilter;
 using LiveTextureSceneIndex::TextureHolds;
+using LiveTextureSceneIndex::TextureReads;
 using LiveTextureSceneIndex::UdimFiles;
 
 const TfToken&
@@ -516,17 +603,39 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
 } // replaceWithMissingColour
 
 /*
- * Cycles loads only the tiles a texture lists, and hdCycles lists none for a file on disk. A listed
- * tile with no file shows Cycles' missing-image colour, the same magenta as kLiveTextureMissingColour,
- * so the gaps below the highest tile are listed too and the layout matches the other delegates'.
+ * A set with gaps is not an error: a tile with no file reads as no texture would. Only a set with
+ * no tile on disk at all gets the missing colour, and a warning.
  *
- * Storm finds the tiles itself and samples a gap as zero, so a gap is only warned of there; a set
- * with no tile at all would draw the texture node's fallback.
+ * Cycles loads only the tiles a texture lists, and hdCycles lists none for a file on disk, so the
+ * tiles on disk are listed. Cycles' kernel still gives its missing-image colour for coordinates in
+ * a tile not listed, which a set laid out with gaps leaves no geometry in.
+ *
+ * Storm finds the tiles itself and samples a gap as zero; a set with no tile at all would draw the
+ * texture node's fallback. MoonRay's image map gives its default colour in a gap once told to.
  *
  * MoonRay's MaterialX image shaders find the tiles themselves only in scalar mode: vectorized, their
  * image shader returns the fatal colour for every UDIM file. The filter expands the node per tile,
- * as for Storm (expandUdimImage()), with the missing colour wherever no tile is.
+ * as for Storm (expandUdimImage()).
  */
+// A MoonRay image map reading a UDIM set gives the colour it defaults to where no tile is, the
+// gaps included, rather than the fatal colour; left unauthored, that is black, as no texture would.
+void
+defaultWhereNoTile(HdMaterialNetworkInterface* network,
+                   const TfToken& node)
+{
+    static const TfToken imageMapType("ImageMap");
+    static const TfToken useDefault("use_default_color_when_missing");
+    static const TfToken defaultColour("default_color");
+
+    if (network->GetNodeType(node) != imageMapType) {
+        return;
+    }
+    network->SetNodeParameterValue(node, useDefault, VtValue(true));
+    if (network->GetNodeParameterValue(node, defaultColour).IsEmpty()) {
+        network->SetNodeParameterValue(node, defaultColour, VtValue(GfVec3f(0.f)));
+    }
+}
+
 std::string
 udimTextureName(const HdMaterialNetworkInterface* network,
                 const TfToken& node,
@@ -560,17 +669,14 @@ layOutUdimFile(HdMaterialNetworkInterface* network,
                              + ", the last tile USD looks for, and they do not show.");
     udimFiles.report(material, node, UdimFiles::eConcernNoTile, tiles.found.empty() ? texture + " has no tile on disk, so the missing colour is used." : std::string());
     if (tiles.found.empty()) {
-        udimFiles.report(material, node, UdimFiles::eConcernGaps, std::string());
         replaceWithMissingColour(network, node, cycles);
 
         return tiles;
     }
-    udimFiles.report(material, node, UdimFiles::eConcernGaps,
-                     tiles.gaps.empty() ? std::string()
-                                        : texture + " has no file for the tiles " + joinUdimTiles(tiles.gaps) + ((cycles || moonRay) ? ", so they show the missing colour." : ", so they show black."));
     if (cycles) {
-        const std::vector<int> laidOut = tiles.laidOut();
-        network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(laidOut.begin(), laidOut.end())));
+        network->SetNodeParameterValue(node, tilesParameter, VtValue(VtIntArray(tiles.found.begin(), tiles.found.end())));
+    } else if (moonRay) {
+        defaultWhereNoTile(network, node);
     }
 
     return tiles;
@@ -598,10 +704,51 @@ liveUdimTiles(const std::string& pattern,
     return out;
 }
 
+// Names the file of path, which parameter of node reads, by its spelling for the file's reloads;
+// only while node is still of type, which the missing colour takes it from.
+void
+respellFile(HdMaterialNetworkInterface* network,
+            TextureReads& reads,
+            const TfToken& node,
+            const TfToken& type,
+            const TfToken& parameter,
+            const std::string& path)
+{
+    if (network->GetNodeType(node) != type) {
+        return;
+    }
+    const std::string spelt = reads.spell(network->GetMaterialPrimPath(), path, path);
+    if (spelt == path) {
+        return;
+    }
+    HdMaterialNetworkInterface::NodeParamData data = network->GetNodeParameterData(node, parameter);
+    const bool text = data.value.IsHolding<std::string>();
+    if (!text && !data.value.IsHolding<SdfAssetPath>()) {
+        return;
+    }
+    data.value = text ? VtValue(spelt) : VtValue(SdfAssetPath(spelt, spelt));
+    network->SetNodeParameterData(node, parameter, data);
+}
+
+// tiles with each file spelled for the reloads of the set at pattern, which material reads.
+UdimFileTiles
+respellTiles(const HdMaterialNetworkInterface* network,
+             TextureReads& reads,
+             const std::string& pattern,
+             UdimFileTiles tiles)
+{
+    for (std::string& file : tiles.files) {
+        file = reads.spell(network->GetMaterialPrimPath(), pattern, file);
+    }
+
+    return tiles;
+}
+
 void
 filterNetwork(HdMaterialNetworkInterface* network,
               TextureHolds& holds,
               UdimFiles& udimFiles,
+              TextureReads& reads,
               bool cycles)
 {
     static const TfToken sourceColorSpace("sourceColorSpace");
@@ -635,24 +782,25 @@ filterNetwork(HdMaterialNetworkInterface* network,
         // Not the resolved path: that is empty whenever the store has let the texture go.
         const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
         if (uri.compare(0, prefix.size(), prefix) != 0) {
+            // UsdImaging hands a UDIM asset resolved against the layer authoring it, the token kept,
+            // whenever one of its tiles resolves. The layer is not known here, so a path left
+            // relative is looked for in the working directory, where the resolver looks for an
+            // unanchored path and Cycles opens a relative file name.
+            const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
+            const std::string path = resolved.empty() ? uri : resolved;
             if (cycles && ((type == usdTextureType()) || (type == cyclesImageType))) {
-                // UsdImaging hands a UDIM asset resolved against the layer authoring it, the token
-                // kept, whenever one of its tiles resolves. The layer is not known here, so a path
-                // left relative is looked for in the working directory, where the resolver looks for
-                // an unanchored path and Cycles opens a relative file name.
-                const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                layOutUdimFile(network, udimFiles, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererCycles);
+                layOutUdimFile(network, udimFiles, node, path, MaterialFilter::eRendererCycles);
             } else if (!cycles && !materialXImageType(type).empty()) {
-                const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                UdimFileTiles tiles = layOutUdimFile(network, udimFiles, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
+                UdimFileTiles tiles = layOutUdimFile(network, udimFiles, node, path, MaterialFilter::eRendererMoonRay);
                 if (!tiles.found.empty()) {
-                    expansions.emplace_back(node, std::move(tiles));
+                    expansions.emplace_back(node, respellTiles(network, reads, path, std::move(tiles)));
+                    continue;
                 }
             } else if (!cycles && ((type == usdTextureType()) || (type == imageMapType))) {
-                // The image map reads the tiles itself; this only reports a set missing or with gaps.
-                const std::string resolved = text ? uri : file.UncheckedGet<SdfAssetPath>().GetResolvedPath();
-                (void)layOutUdimFile(network, udimFiles, node, resolved.empty() ? uri : resolved, MaterialFilter::eRendererMoonRay);
+                // The image map reads the tiles itself; this only reports a set missing.
+                (void)layOutUdimFile(network, udimFiles, node, path, MaterialFilter::eRendererMoonRay);
             }
+            respellFile(network, reads, node, type, *parameter, path);
             continue;
         }
         TextureHolds::Held held;
@@ -695,6 +843,9 @@ filterNetwork(HdMaterialNetworkInterface* network,
             // MoonRay's MaterialX image shaders cannot read a UDIM file, a live set's no more than one on disk.
             if (!cycles && !held.tiles.empty() && !materialXImageType(type).empty()) {
                 expansions.emplace_back(node, liveUdimTiles(held.path, held.tiles));
+            }
+            if (!cycles && !held.tiles.empty()) {
+                defaultWhereNoTile(network, node);
             }
         } else {
             const LiveTextureStore& store = LiveTextureStore::instance();
@@ -742,13 +893,13 @@ stormMaterialTextureUnits()
  * samples as one texture, so the material would not compile. Each tile gets an image node of its own
  * reading the tile's file, at the texture coordinates moved so that the tile's square is 0 to 1, and
  * a chain of ifequal nodes keeps the tile whose square the coordinates are in, where the floor of
- * the moved coordinates is (0, 0). Anywhere else, the gaps included, the texture is zero, as Storm
- * samples a gap. A tiledimage's tiling, offset and sizes apply to the coordinates first, as its own
- * graph applies them. The tiles clamp, where one repeating would blend in its opposite edge.
+ * the moved coordinates is (0, 0). Anywhere else, the gaps included, the texture is the node's
+ * default, zero unless authored, as the node gives with no image. A tiledimage's tiling, offset and
+ * sizes apply to the coordinates first, as its own graph applies them. The tiles clamp, where one
+ * repeating would blend in its opposite edge.
  *
  * For MoonRay the network is already MoonRay's, whose texcoord shader returns v negated, so the
- * coordinates read for a node that connects none are flipped back; and there the texture is the
- * missing colour wherever no tile is, the gaps and outside the set alike, as in Cycles.
+ * coordinates read for a node that connects none are flipped back.
  */
 void
 expandUdimImage(HdMaterialNetworkInterface* network,
@@ -765,6 +916,7 @@ expandUdimImage(HdMaterialNetworkInterface* network,
     static const TfToken in1Name("in1");
     static const TfToken in2Name("in2");
     static const TfToken value1Name("value1");
+    static const TfToken defaultName("default");
     static const TfToken outName("out");
     static const TfToken texcoordType("ND_texcoord_vector2");
     static const TfToken multiplyType("ND_multiply_vector2");
@@ -839,6 +991,8 @@ expandUdimImage(HdMaterialNetworkInterface* network,
         }
     }
 
+    const Connections defaultConnection = network->GetNodeInputConnection(node, defaultName);
+    const VtValue defaultValue = defaultConnection.empty() ? network->GetNodeParameterValue(node, defaultName) : VtValue();
     const HdMaterialNetworkInterface::NodeParamData file = network->GetNodeParameterData(node, fileName);
     const bool text = file.value.IsHolding<std::string>();
     const TfToken imageType("ND_image_" + valueType);
@@ -886,12 +1040,8 @@ expandUdimImage(HdMaterialNetworkInterface* network,
         network->SetNodeInputConnection(pick, in1Name, output(image));
         if (!previous.IsEmpty()) {
             network->SetNodeInputConnection(pick, in2Name, output(previous));
-        } else if (moonRay) {
-            const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
-            const VtValue missing = missingOutput(colour, type, outName);
-            if (!missing.IsEmpty()) {
-                network->SetNodeParameterValue(pick, in2Name, missing);
-            }
+        } else {
+            feed(pick, in2Name, defaultConnection, defaultValue);
         }
         previous = pick;
     }
@@ -934,7 +1084,8 @@ expandUdimImage(HdMaterialNetworkInterface* network,
  */
 void
 filterStormNetwork(HdMaterialNetworkInterface* network,
-                   UdimFiles& udimFiles)
+                   UdimFiles& udimFiles,
+                   TextureReads& reads)
 {
     const std::string prefix = kLiveTextureScheme "://";
     const std::size_t materialUnits = stormMaterialTextureUnits();
@@ -957,8 +1108,13 @@ filterStormNetwork(HdMaterialNetworkInterface* network,
         const std::string path = resolved.empty() ? uri : resolved;
         // A UsdUVTexture's UDIM set takes a unit for its texels and one for its layout.
         const std::size_t nodeUnits = UsdShadeUdimUtils::IsUdimIdentifier(path) ? 2 : 1;
-        if ((uri.compare(0, prefix.size(), prefix) == 0) || !UsdShadeUdimUtils::IsUdimIdentifier(path)) {
+        if (uri.compare(0, prefix.size(), prefix) == 0) {
             units += nodeUnits;
+            continue;
+        }
+        if (!UsdShadeUdimUtils::IsUdimIdentifier(path)) {
+            units += nodeUnits;
+            respellFile(network, reads, node, type, *fileParameter(type), path);
             continue;
         }
         UdimFileTiles tiles = layOutUdimFile(network, udimFiles, node, path, MaterialFilter::eRendererStorm);
@@ -967,9 +1123,10 @@ filterStormNetwork(HdMaterialNetworkInterface* network,
         }
         if (!materialX) {
             units += nodeUnits;
+            respellFile(network, reads, node, type, *fileParameter(type), path);
             continue;
         }
-        expansions.emplace_back(node, std::make_pair(path, std::move(tiles)));
+        expansions.emplace_back(node, std::make_pair(path, respellTiles(network, reads, path, std::move(tiles))));
     }
     for (const std::pair<TfToken, std::pair<std::string, UdimFileTiles>>& expansion : expansions) {
         const UdimFileTiles& tiles = expansion.second.second;
@@ -1105,18 +1262,59 @@ private:
 class LiveTextureMaterialSceneIndex;
 typedef TfRefPtr<LiveTextureMaterialSceneIndex> LiveTextureMaterialSceneIndexRefPtr;
 
+// The live scene indices by renderInstanceId. One leaves it in its destructor, which waits for a
+// reloadTextures() using it.
+struct InstanceRegistry {
+    std::mutex mutex;
+    std::multimap<std::string, LiveTextureMaterialSceneIndex*> byId;
+};
+
+InstanceRegistry&
+instanceRegistry()
+{
+    static InstanceRegistry registry;
+
+    return registry;
+}
+
+thread_local LiveTextureSceneIndex::EngineScope* activeScope = nullptr;
+
 class LiveTextureMaterialSceneIndex
     : public HdMaterialFilteringSceneIndexBase {
 public:
     static LiveTextureMaterialSceneIndexRefPtr New(const HdSceneIndexBaseRefPtr& input,
-                                                   const LiveTextureSceneIndex::MaterialFilter& filter)
+                                                   const LiveTextureSceneIndex::MaterialFilter& filter,
+                                                   const std::string& renderInstanceId)
     {
-        return TfCreateRefPtr(new LiveTextureMaterialSceneIndex(input, filter));
+        return TfCreateRefPtr(new LiveTextureMaterialSceneIndex(input, filter, renderInstanceId));
     }
 
     ~LiveTextureMaterialSceneIndex() override
     {
+        {
+            InstanceRegistry& registry = instanceRegistry();
+            std::lock_guard<std::mutex> lock(registry.mutex);
+            for (std::multimap<std::string, LiveTextureMaterialSceneIndex*>::iterator it = registry.byId.begin(); it != registry.byId.end();) {
+                it = (it->second == this) ? registry.byId.erase(it) : std::next(it);
+            }
+        }
         _GetInputSceneIndex()->RemoveObserver(HdSceneIndexObserverPtr(&_removals));
+    }
+
+    // Dirties the materials reading a file reloaded since they were filtered, which filtering
+    // again names by its new spelling.
+    void reloadTextures()
+    {
+        const SdfPathVector materials = _materialFilter.reloadedMaterials();
+        if (materials.empty()) {
+            return;
+        }
+        HdSceneIndexObserver::DirtiedPrimEntries entries;
+        entries.reserve(materials.size());
+        for (const SdfPath& material : materials) {
+            entries.emplace_back(material, HdDataSourceLocatorSet(HdMaterialSchema::GetDefaultLocator()));
+        }
+        _SendPrimsDirtied(entries);
     }
 
 protected:
@@ -1127,16 +1325,22 @@ protected:
 
 private:
     LiveTextureMaterialSceneIndex(const HdSceneIndexBaseRefPtr& input,
-                                  const LiveTextureSceneIndex::MaterialFilter& filter)
+                                  const LiveTextureSceneIndex::MaterialFilter& filter,
+                                  const std::string& renderInstanceId)
         : HdMaterialFilteringSceneIndexBase(input)
         , _filter(filter)
+        , _materialFilter(filter)
         , _removals(filter)
     {
         // The base class's observer of the input cannot be overridden, so this one is added beside it.
         _GetInputSceneIndex()->AddObserver(HdSceneIndexObserverPtr(&_removals));
+        InstanceRegistry& registry = instanceRegistry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        registry.byId.emplace(renderInstanceId, this);
     }
 
     FilteringFnc _filter;
+    const LiveTextureSceneIndex::MaterialFilter _materialFilter;
     Removals _removals;
 };
 
@@ -1146,8 +1350,10 @@ registerFor(const std::string& rendererDisplayName,
 {
     HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
         rendererDisplayName,
-        [makeFilter](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
-            return LiveTextureMaterialSceneIndex::New(input, makeFilter());
+        [makeFilter](const std::string& renderInstanceId, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
+            LiveTextureSceneIndex::EngineScope::noteInstance(renderInstanceId);
+
+            return LiveTextureMaterialSceneIndex::New(input, makeFilter(), renderInstanceId);
         },
         nullptr,
         0,
@@ -1169,6 +1375,39 @@ registerSceneIndices()
     });
 }
 
+EngineScope::EngineScope()
+    : _previous(activeScope)
+{
+    activeScope = this;
+}
+
+EngineScope::~EngineScope()
+{
+    activeScope = _previous;
+}
+
+void
+EngineScope::noteInstance(const std::string& renderInstanceId)
+{
+    if (activeScope) {
+        activeScope->_instanceIds.push_back(renderInstanceId);
+    }
+}
+
+void
+reloadTextures(const std::vector<std::string>& renderInstanceIds)
+{
+    InstanceRegistry& registry = instanceRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    for (const std::string& id : renderInstanceIds) {
+        const std::pair<std::multimap<std::string, LiveTextureMaterialSceneIndex*>::iterator, std::multimap<std::string, LiveTextureMaterialSceneIndex*>::iterator> range = registry.byId.equal_range(id);
+        for (std::multimap<std::string, LiveTextureMaterialSceneIndex*>::iterator it = range.first; it != range.second; ++it) {
+            it->second->reloadTextures();
+        }
+    }
+}
+
 void
 setStormTextureImageUnits(int units)
 {
@@ -1179,6 +1418,7 @@ MaterialFilter::MaterialFilter(RendererEnum renderer)
     : _holds(std::make_shared<TextureHolds>())
     , _vdbHolds(std::make_shared<VdbMapSceneIndex::VdbMapHolds>())
     , _udimFiles(std::make_shared<UdimFiles>())
+    , _reads(std::make_shared<TextureReads>())
     , _renderer(renderer)
 {
 }
@@ -1187,12 +1427,12 @@ void
 MaterialFilter::operator()(HdMaterialNetworkInterface* network) const
 {
     if (_renderer == eRendererStorm) {
-        filterStormNetwork(network, *_udimFiles);
+        filterStormNetwork(network, *_udimFiles, *_reads);
 
         return;
     }
     const bool cycles = (_renderer == eRendererCycles);
-    filterNetwork(network, *_holds, *_udimFiles, cycles);
+    filterNetwork(network, *_holds, *_udimFiles, *_reads, cycles);
     if (cycles) {
         transformsToMappingNodes(network);
     } else {
@@ -1206,6 +1446,13 @@ MaterialFilter::forget(const SdfPathVector& paths) const
     _holds->forget(paths);
     _vdbHolds->forget(paths);
     _udimFiles->forget(paths);
+    _reads->forget(paths);
+}
+
+SdfPathVector
+MaterialFilter::reloadedMaterials() const
+{
+    return _reads->reloaded();
 }
 
 MaterialFilter

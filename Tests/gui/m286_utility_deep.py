@@ -516,11 +516,7 @@ try:
         require(choose(render.getParam("renderer"), UTILITY_ID), "USDRender's Renderer lists Natron Utility")
         kind = render.getParam("outputKind")
         require(kind is not None and choose(kind, "deep"), "USDRender's Output lists Deep (%r)" % (options(kind) if kind else None))
-        ok = yield ("until", lambda: settings.getParam("camera") is not None and "/World/Cam" in options(settings.getParam("camera")),
-                    POLL_TIMEOUT_S)
-        check(ok, "the settings' Camera menu lists /World/Cam")
-        if ok:
-            choose(settings.getParam("camera"), "/World/Cam")
+        settings.getParam("camera").set("/World/Cam")
         set_format(settings)
         samples = utility_knob(settings, "PixelSamples")
         if samples is not None:

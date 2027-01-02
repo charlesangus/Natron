@@ -581,8 +581,8 @@ try:
                 fmt.setValue(index)
         param(settings, "NatronParamFormatSize").set(RENDER_SIZE[0], RENDER_SIZE[1])
         camera = param(settings, "camera")
-        ok = yield ("until", lambda: "/World/Cam" in options(camera), POLL_TIMEOUT_S)
-        check(ok and choose(camera, "/World/Cam"), "the settings' Camera menu lists /World/Cam (%r)" % (options(camera),))
+        camera.set("/World/Cam")
+        check(camera.get() == "/World/Cam", "the settings' Camera takes /World/Cam (%r)" % (camera.get(),))
         renderer = param(settings, "defaultRenderer")
         require(choose(renderer, STORM_ID), "Storm is listed by the Default Renderer menu (%r)" % (options(renderer),))
 

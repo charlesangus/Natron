@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <random>
 #include <vector>
 
@@ -385,6 +386,50 @@ FileStampRegistry::invalidate(const std::string& path)
             ++it;
         }
     }
+}
+
+void
+FileStampRegistry::noteReload(const std::string& path)
+{
+    if (path.empty()) {
+        return;
+    }
+    const std::string key = reloadKey(path);
+    std::lock_guard<std::mutex> k(_mutex);
+
+    ++_reloads[key];
+    ++_reloadCount;
+}
+
+std::uint64_t
+FileStampRegistry::reloadCount() const
+{
+    return _reloadCount.load();
+}
+
+std::uint64_t
+FileStampRegistry::reloadGeneration(const std::string& path) const
+{
+    if (path.empty() || (_reloadCount.load() == 0)) {
+        return 0;
+    }
+    const std::string key = reloadKey(path);
+    std::lock_guard<std::mutex> k(_mutex);
+    const std::map<std::string, std::uint64_t>::const_iterator it = _reloads.find(key);
+
+    return (it != _reloads.end()) ? it->second : 0;
+}
+
+std::string
+FileStampRegistry::reloadKey(const std::string& path)
+{
+    std::error_code error;
+    std::filesystem::path absolute = std::filesystem::absolute(std::filesystem::path(path), error);
+    if (error) {
+        absolute = std::filesystem::path(path);
+    }
+
+    return absolute.lexically_normal().string();
 }
 
 void

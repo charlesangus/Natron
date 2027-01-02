@@ -46,6 +46,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGui.h"
+#include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -166,7 +167,7 @@ public:
      **/
     QColor getTitleTextColor() const
     {
-        return contrastingLabelTextColor(_headerColor);
+        return ThemedIcon::contrastingLineColor(_headerColor);
     }
 
     const std::vector<PortNodeRow>& getInputRows() const

@@ -939,7 +939,7 @@ PortNodeGui::refreshLabel()
     const NodeLabelText text = getUserLabelText();
     const QFont font = textFont();
     _label->setFont(font);
-    _label->setDefaultTextColor(text.hasUserFontColor ? text.userFontColor : contrastingLabelTextColor(labelSectionColor()));
+    _label->setDefaultTextColor(text.hasUserFontColor ? text.userFontColor : ThemedIcon::contrastingLineColor(labelSectionColor()));
     _label->setHtml(text.html);
     indentWrappedLabelLines(_label);
     // The label's font tag, bold and italic would set it apart from the rest of the node's text;

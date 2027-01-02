@@ -98,10 +98,10 @@ ThemedIcon::accentPalette()
 bool
 ThemedIcon::isAccentColor(const QColor& color)
 {
-    const QColor opaque = color.toRgb();
+    const QColor rgb = color.toRgb();
     const std::vector<QColor>& palette = accentPalette();
 
-    return (opaque.alpha() == 255) && std::find(palette.begin(), palette.end(), opaque) != palette.end();
+    return (rgb.alpha() == 255) && std::find(palette.begin(), palette.end(), rgb) != palette.end();
 }
 
 QColor
@@ -230,18 +230,26 @@ QPixmap
 ThemedIcon::renderDevicePixmap(const QString& resourcePath,
                                int strokeLogicalSize,
                                int deviceSize,
-                               const QColor& color)
+                               const QColor& color,
+                               const QColor& dimAccentsTowards)
 {
-    return rasterizeSvg(resourcePath, strokeLogicalSize, deviceSize, color, QColor());
+    return rasterizeSvg(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards);
 }
 
 QString
 ThemedIcon::devicePixmapCacheKey(const QString& resourcePath,
                                  int strokeLogicalSize,
                                  int deviceSize,
-                                 const QColor& color)
+                                 const QColor& color,
+                                 const QColor& dimAccentsTowards)
 {
-    return QString::fromUtf8("device:") + resourcePath + QLatin1Char('@') + QString::number(strokeLogicalSize) + QLatin1Char('@') + QString::number(deviceSize) + QLatin1Char('@') + color.name();
+    QString key = QString::fromUtf8("device:") + resourcePath + QLatin1Char('@') + QString::number(strokeLogicalSize) + QLatin1Char('@') + QString::number(deviceSize) + QLatin1Char('@') + color.name();
+
+    if (dimAccentsTowards.isValid()) {
+        key += QString::fromUtf8("@dim") + dimAccentsTowards.name();
+    }
+
+    return key;
 }
 
 bool
@@ -249,22 +257,24 @@ ThemedIcon::findCachedDevicePixmap(const QString& resourcePath,
                                    int strokeLogicalSize,
                                    int deviceSize,
                                    const QColor& color,
+                                   const QColor& dimAccentsTowards,
                                    QPixmap* pix)
 {
-    return QPixmapCache::find(devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color), pix);
+    return QPixmapCache::find(devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards), pix);
 }
 
 QPixmap
 ThemedIcon::cachedDevicePixmap(const QString& resourcePath,
                                int strokeLogicalSize,
                                int deviceSize,
-                               const QColor& color)
+                               const QColor& color,
+                               const QColor& dimAccentsTowards)
 {
-    const QString key = devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color);
+    const QString key = devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards);
     QPixmap pix;
 
     if (!QPixmapCache::find(key, &pix)) {
-        pix = renderDevicePixmap(resourcePath, strokeLogicalSize, deviceSize, color);
+        pix = renderDevicePixmap(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards);
         if (!pix.isNull()) {
             QPixmapCache::insert(key, pix);
         }

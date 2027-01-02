@@ -781,14 +781,6 @@ public:
     static bool getCategoryColor(const NodePtr& internalNode, QColor* color);
 
     /**
-     * @brief Black or white, whichever reads better as text drawn over @p background.
-     **/
-    static QColor contrastingLabelTextColor(const QColor& background);
-
-    // The WCAG 2 relative luminance of @p c, read as sRGB.
-    static double wcagRelativeLuminance(const QColor& c);
-
-    /**
      * @brief The fallback badge's text for @p node: its own forced-GPU fallback text or, for a Group with none, the
      * first descendant's, prefixed with that descendant's label. Empty when nothing fell back.
      **/

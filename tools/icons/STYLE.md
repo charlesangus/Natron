@@ -14,8 +14,9 @@ drawn at 20 px.
   and thins the 2-unit stroke to the theme's weight, so write exactly these
   values. A solid shape uses `fill="currentColor" stroke="none"`.
 - On a node the line colour is white or black, whichever contrasts better with
-  what the icon is drawn over: the plugin-icon frame, or the node's own colour
-  when the icon sits on the body. The rule is the one node labels use: black above
+  what the icon is drawn over: the plugin-icon frame (in the node graph and the
+  dope sheet), the node's own colour when the icon sits on the body, or the theme
+  base colour when it sits beside the body. The rule is the one node labels use: black above
   a WCAG relative luminance of 0.179, white at or below it
   (`ThemedIcon::contrastingLineColor()`). Elsewhere, in panels and menus, lines take
   the theme's text colour. Draw one icon; never draw a separate light or dark copy.
@@ -81,7 +82,8 @@ Icons in one family share a glyph, so the family reads at a glance:
 | Blurs | a drop |
 | Time nodes | a dial: short arcs running along a circle, not radial ticks |
 | I-nodes (a filter driven per pixel by an input) | the family glyph above a ramp strip |
-| Keyers | a dropper |
+| Colour-pick keyers | a dropper |
+| Screen keyers | a figure inside a green screen frame |
 
 Reuse the existing path data for a shared glyph rather than redrawing it, so the
 glyph is identical across the family.

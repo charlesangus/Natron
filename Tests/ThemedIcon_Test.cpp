@@ -618,3 +618,50 @@ TEST_F(ThemedIconAccentTest, NodeIconRendersAreSharedByLineVariant)
     paintNodeIconImage(light);
     EXPECT_EQ(rendersBefore + 1, ThemedIcon::svgRenderCount());
 }
+
+TEST_F(ThemedIconAccentTest, DisabledNodeIconDimsLinesAndAccentsTowardsItsBackground)
+{
+    NodeGraphPixmapItem item(0, 0);
+    ASSERT_TRUE(item.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    const QColor accent = ThemedIcon::accentPalette().front();
+
+    item.setSvgDisabled(true);
+    EXPECT_TRUE(item.isSvgDisabled());
+    QImage image = paintNodeIconImage(item);
+    EXPECT_EQ(ThemedIcon::themeDisabledColor().name(), image.pixelColor(kNodeLinePixel).name());
+    EXPECT_EQ(ThemedIcon::dimmedAccent(accent, ThemedIcon::themeBaseColor()).name(), image.pixelColor(kNodeAccentPixel).name());
+
+    const QColor backgrounds[] = { kDarkBackground, kMidDarkBackground, kMidLightBackground, kLightBackground };
+    for (const QColor& background : backgrounds) {
+        item.setSvgBackground(background);
+        image = paintNodeIconImage(item);
+        EXPECT_EQ(ThemedIcon::disabledLineColor(background).name(), image.pixelColor(kNodeLinePixel).name()) << background.name().toStdString();
+        EXPECT_EQ(ThemedIcon::dimmedAccent(accent, background).name(), image.pixelColor(kNodeAccentPixel).name()) << background.name().toStdString();
+    }
+
+    item.setSvgDisabled(false);
+    image = paintNodeIconImage(item);
+    EXPECT_EQ(ThemedIcon::contrastingLineColor(kLightBackground).name(), image.pixelColor(kNodeLinePixel).name());
+    EXPECT_EQ(accent.name(), image.pixelColor(kNodeAccentPixel).name());
+}
+
+TEST_F(ThemedIconAccentTest, DisabledNodeIconRendersAreCachedApartFromEnabledOnes)
+{
+    EXPECT_NE(ThemedIcon::devicePixmapCacheKey(glyphPath, kNodeIconLogicalSize, 20, Qt::white),
+              ThemedIcon::devicePixmapCacheKey(glyphPath, kNodeIconLogicalSize, 20, Qt::white, kDarkBackground));
+    EXPECT_NE(ThemedIcon::devicePixmapCacheKey(glyphPath, kNodeIconLogicalSize, 20, Qt::white, kDarkBackground),
+              ThemedIcon::devicePixmapCacheKey(glyphPath, kNodeIconLogicalSize, 20, Qt::white, kMidDarkBackground));
+
+    NodeGraphPixmapItem enabled(0, 0);
+    NodeGraphPixmapItem disabled(0, 0);
+    ASSERT_TRUE(enabled.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    ASSERT_TRUE(disabled.setSvgIcon(glyphPath, kNodeIconLogicalSize));
+    enabled.setSvgBackground(kMidDarkBackground);
+    disabled.setSvgBackground(kMidDarkBackground);
+    disabled.setSvgDisabled(true);
+
+    const QImage enabledImage = paintNodeIconImage(enabled);
+    const QImage disabledImage = paintNodeIconImage(disabled);
+    EXPECT_NE(enabledImage.pixelColor(kNodeAccentPixel).name(), disabledImage.pixelColor(kNodeAccentPixel).name());
+    EXPECT_NE(enabledImage.pixelColor(kNodeLinePixel).name(), disabledImage.pixelColor(kNodeLinePixel).name());
+}

@@ -662,6 +662,7 @@ set(GuiTests_SOURCES
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
     SceneViewportCamera_Test.cpp
+    StormFrameCheck_Test.cpp
     ShuffleMatrix_Test.cpp
     SpinBox_Test.cpp
     StallMonitor_Test.cpp

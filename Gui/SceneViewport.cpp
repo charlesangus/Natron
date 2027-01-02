@@ -275,6 +275,7 @@
 #include "Gui/SceneUVChecker.h"
 #include "Gui/SceneUVView.h"
 #include "Gui/SelectionEngine.h"
+#include "Gui/StormFrameCheck.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
 #include "Gui/WindowPresentPace.h"
@@ -321,6 +322,9 @@ const std::size_t kScopedDrawPollPrims = 64;
 const int kScopedDrawBusyMs = 15;
 // How often the render thread, idle, asks whether the frame it sent the GPU is done.
 const std::chrono::milliseconds kFenceWatchInterval(1);
+// A frame's fence not signalled by then is taken for a GPU channel the driver reset without
+// telling a context made without robustness, whose fences may never signal.
+const std::chrono::seconds kFenceOverdueLimit(30);
 // The longest a render thread job that has waited for the stage lock gives way to a compose.
 const std::chrono::milliseconds kComposeYieldLimit(50);
 // The longest a Storm frame on a software rasterizer waits for the window repaints queued before it.
@@ -340,6 +344,7 @@ const double kDefaultRefreshPeriodMs = 1000. / 60.;
 // How long a frame or pick that found another thread building or destroying an engine waits
 // before trying again; trying at once would keep a render-thread job posted, holding paints.
 const int kEngineRetryMs = 40;
+const int kFrameRetryPollMs = 250;
 
 // The payloads a Load All brings in at a time: each chunk is one lock hold, a chance to draw what
 // came in and a point where the budget or low memory can stop the loading.
@@ -1438,9 +1443,13 @@ namespace {
 class GpuSpanTimer {
 public:
     using Sink = std::function<void(const char*, double)>;
+    // Pairs a dead context or a wrapped stamp left: never sunk, as their span is garbage.
+    using InvalidSink = std::function<void(const char*, const StormFrameCheck::TimerPair&)>;
 
-    explicit GpuSpanTimer(Sink sink)
+    GpuSpanTimer(Sink sink,
+                 InvalidSink invalid)
         : _sink(std::move(sink))
+        , _invalid(std::move(invalid))
     {
     }
 
@@ -1471,6 +1480,7 @@ public:
                 }
                 _first = _timer->acquire(_context);
                 _second = _timer->acquire(_context);
+                _begun = std::chrono::steady_clock::now();
                 glQueryCounter(_first, GL_TIMESTAMP);
             }
         }
@@ -1479,7 +1489,7 @@ public:
         {
             if (_timer) {
                 glQueryCounter(_second, GL_TIMESTAMP);
-                _timer->submit(_context, _name, _first, _second);
+                _timer->submit(_context, _name, _first, _second, _begun);
             }
         }
 
@@ -1492,6 +1502,7 @@ public:
         QOpenGLContext* _context = nullptr;
         GLuint _first = 0;
         GLuint _second = 0;
+        std::chrono::steady_clock::time_point _begun;
     };
 
     // With the frame's context current, before the frame's first span: each context's finished
@@ -1529,6 +1540,7 @@ private:
         const char* name;
         GLuint first;
         GLuint second;
+        std::chrono::steady_clock::time_point begun;
     };
 
     GLuint acquire(QOpenGLContext* context)
@@ -1556,16 +1568,19 @@ private:
     void submit(const void* context,
                 const char* name,
                 GLuint first,
-                GLuint second)
+                GLuint second,
+                std::chrono::steady_clock::time_point begun)
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        _pending.push_back(Pending { context, name, first, second });
+        _pending.push_back(Pending { context, name, first, second, begun });
     }
 
     void collect(const void* context)
     {
         std::vector<std::pair<const char*, double>> done;
+        std::vector<std::pair<const char*, StormFrameCheck::TimerPair>> invalid;
         {
+            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
             std::lock_guard<std::mutex> lock(_mutex);
             for (std::size_t i = 0; i < _pending.size();) {
                 const Pending& pending = _pending[i];
@@ -1581,7 +1596,15 @@ private:
                 GLuint64 begin = 0, end = 0;
                 glGetQueryObjectui64v(pending.first, GL_QUERY_RESULT, &begin);
                 glGetQueryObjectui64v(pending.second, GL_QUERY_RESULT, &end);
-                done.emplace_back(pending.name, double(end - begin) * 1e-6);
+                StormFrameCheck::TimerPair pair;
+                pair.begin = begin;
+                pair.end = end;
+                pair.wallMs = std::chrono::duration<double, std::milli>(now - pending.begun).count();
+                if (StormFrameCheck::checkPair(pair) == StormFrameCheck::ePairValid) {
+                    done.emplace_back(pending.name, StormFrameCheck::pairMs(pair));
+                } else {
+                    invalid.emplace_back(pending.name, pair);
+                }
                 _free[context].push_back(pending.first);
                 _free[context].push_back(pending.second);
                 _pending.erase(_pending.begin() + std::ptrdiff_t(i));
@@ -1589,6 +1612,11 @@ private:
         }
         for (const std::pair<const char*, double>& span : done) {
             _sink(span.first, span.second);
+        }
+        if (_invalid) {
+            for (const std::pair<const char*, StormFrameCheck::TimerPair>& span : invalid) {
+                _invalid(span.first, span.second);
+            }
         }
     }
 
@@ -1605,6 +1633,7 @@ private:
     }
 
     Sink _sink;
+    InvalidSink _invalid;
     std::mutex _mutex;
     std::vector<Pending> _pending;
     std::map<const void*, std::vector<GLuint>> _free;
@@ -2380,7 +2409,11 @@ struct SceneViewportRenderer::Implementation {
     const std::unique_ptr<SceneDrawTiming> drawTiming { SceneDrawTiming::enabledByEnvironment() ? new SceneDrawTiming : nullptr };
     // NATRON_BUDGET_PROFILE=1 keeps the spans and the GPU times without the draw state records.
     const bool profiling { SceneDrawTiming::profileEnabled() || SceneDrawTiming::enabledByEnvironment() };
-    GpuSpanTimer gpuTimer { [this](const char* name, double ms) { noteSpan(name, ms); } };
+    GpuSpanTimer gpuTimer { [this](const char* name, double ms) { noteSpan(name, ms); },
+                            [this](const char*, const StormFrameCheck::TimerPair& pair) {
+                                std::lock_guard<std::mutex> lock(frameFailureMutex);
+                                invalidTimerPairs.push_back(pair);
+                            } };
 
     GpuSpanTimer* gpuSpanTimer()
     {
@@ -2612,6 +2645,14 @@ struct SceneViewportRenderer::Implementation {
     mutable std::string cameraWarning;
     // Why the last render threw, until a paint takes it.
     std::string renderError;
+    // Under frameFailureMutex, from any thread: the draw state held after a failed Storm frame,
+    // the GPU timer pairs found invalid since the last frame checked, and what the main thread
+    // is yet to hear.
+    mutable std::mutex frameFailureMutex;
+    StormFrameCheck::FailureHold frameHold;
+    std::vector<StormFrameCheck::TimerPair> invalidTimerPairs;
+    SceneViewportRenderer::StormFrameReport frameReport;
+    std::atomic<int> frameFaultArmed { SceneViewportRenderer::eStormFrameFaultNone };
     // Whether the last render that kept its renderer found Scene Default naming another.
     std::atomic<bool> rendererSwitchPending { false };
     // The stage's active render settings prim as of an edit count: its path, empty without one,
@@ -3803,7 +3844,102 @@ struct SceneViewportRenderer::Implementation {
         engineHeld = false;
         backgroundFrame.imageKept = false;
         aovFrame.valid = false;
-        setRenderErrorCopy("The " + rendererId + " render failed: " + what);
+        setRenderErrorCopy(failedRenderMessage(rendererId, what));
+    }
+
+    static std::string failedRenderMessage(const std::string& renderer,
+                                           const std::string& what)
+    {
+        return "The " + renderer + " render failed: " + what;
+    }
+
+    StormFrameCheck::DrawStateKey frameStateKey() const
+    {
+        StormFrameCheck::DrawStateKey key;
+        key.stageEdits = stageEditCount;
+        key.loadEdits = stageLoadEditCount;
+        key.drawChanges = drawPosted;
+        key.drawMode = int(drawMode);
+        {
+            std::lock_guard<std::mutex> lock(rendererIdMutex);
+            key.renderer = rendererId;
+        }
+
+        return key;
+    }
+
+    // Under frameFailureMutex.
+    void holdFailedFrame(const std::string& message,
+                         bool contextLost,
+                         bool innocent)
+    {
+        frameHold.failed(frameStateKey(), std::chrono::steady_clock::now(), innocent);
+        frameReport.failed = true;
+        frameReport.recovered = false;
+        frameReport.contextLost = frameReport.contextLost || contextLost;
+        frameReport.message = message;
+    }
+
+    bool stormFrameHeld() const
+    {
+        const StormFrameCheck::DrawStateKey key = frameStateKey();
+        std::lock_guard<std::mutex> lock(frameFailureMutex);
+
+        return frameHold.holds(key, std::chrono::steady_clock::now());
+    }
+
+    /**
+     * After a frame's Storm renders, in their context. Nothing here waits on the GPU: a reset is
+     * read from the context, the errors glGetError has queued, and the timer pairs a later frame
+     * found invalid. False, the engine discarded and the draw state held, if the frame failed.
+     **/
+    bool checkStormFrame(StormGLSection& section)
+    {
+        StormFrameCheck::Frame frame;
+        // Null below GL 4.5; a context made without robustness reports no reset either way.
+        if (glad_glGetGraphicsResetStatus) {
+            frame.resetStatus = glGetGraphicsResetStatus();
+        }
+        for (int i = 0; i < 16; ++i) {
+            const GLenum code = glGetError();
+            if (code == GL_NO_ERROR) {
+                break;
+            }
+            frame.glErrors.push_back(code);
+        }
+        switch (frameFaultArmed.exchange(SceneViewportRenderer::eStormFrameFaultNone)) {
+        case SceneViewportRenderer::eStormFrameFaultOutOfMemory:
+            frame.glErrors.push_back(StormFrameCheck::kGlOutOfMemory);
+            break;
+        case SceneViewportRenderer::eStormFrameFaultReset:
+            frame.resetStatus = StormFrameCheck::kGlGuiltyContextReset;
+            break;
+        default:
+            break;
+        }
+        frame.itemsDrawn = SceneDrawTiming::hydraItemsDrawn();
+        {
+            std::lock_guard<std::mutex> lock(frameFailureMutex);
+            frame.gpuSpans.swap(invalidTimerPairs);
+        }
+        const StormFrameCheck::Verdict verdict = StormFrameCheck::check(frame);
+        if (verdict.valid) {
+            std::lock_guard<std::mutex> lock(frameFailureMutex);
+            if (frameHold.active()) {
+                frameReport.recovered = true;
+            }
+            frameHold.drawn();
+
+            return true;
+        }
+        qWarning() << "SceneViewport: a Storm frame failed:" << QString::fromStdString(verdict.message);
+        // The engine's Hgi goes with it, collecting as it does.
+        section.collectWith(nullptr);
+        discardFailedEngine(verdict.message);
+        std::lock_guard<std::mutex> lock(frameFailureMutex);
+        holdFailedFrame(failedRenderMessage(rendererId, verdict.message), verdict.contextLost, verdict.innocent);
+
+        return false;
     }
 
     // Needs what the engine's Render() needs. Render() sends the stage's edits itself, but only
@@ -4061,6 +4197,11 @@ struct SceneViewportRenderer::Implementation {
             }
 
             return true;
+        }
+        if (RenderDelegates::isStorm(rendererId) && stormFrameHeld()) {
+            setEngineDeferred(false);
+
+            return false;
         }
         if (!getRendererErrorCopy().empty()) {
             setEngineDeferred(false);
@@ -9056,7 +9197,7 @@ SceneViewportRenderer::isUploadingBudgetBoxes() const
 bool
 SceneViewportRenderer::needsStageFrame() const
 {
-    if (!_imp->takesBackgroundFrames()) {
+    if (!_imp->takesBackgroundFrames() || _imp->stormFrameHeld()) {
         return false;
     }
 
@@ -9460,7 +9601,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     }
     const bool stageChanged = needsBackgroundFrame();
     // needsBackgroundFrame()'s own reasons for no frame at all.
-    if (!stageChanged && (_imp->stageHeld || !_imp->shown || !_imp->loadStage.load() || !_imp->getRendererErrorCopy().empty() || (getActiveRendererId() != kRenderDelegateStormId))) {
+    if (!stageChanged && (_imp->stageHeld || _imp->stormFrameHeld() || !_imp->shown || !_imp->loadStage.load() || !_imp->getRendererErrorCopy().empty() || (getActiveRendererId() != kRenderDelegateStormId))) {
         return false;
     }
     // A camera looked through is a prim of the stage.
@@ -9695,6 +9836,9 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         section.collectWith(nullptr);
         _imp->discardFailedEngine(what.empty() ? std::string("unknown exception") : what);
 
+        return false;
+    }
+    if ((passes != 0) && !_imp->checkStormFrame(section)) {
         return false;
     }
     _imp->lastFramePasses = passes;
@@ -12098,6 +12242,9 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                 converged = false;
             }
         }
+        if ((passes != 0) && !_imp->checkStormFrame(section)) {
+            return eRenderStatusDone;
+        }
         _imp->lastFramePasses = passes;
         if (passes != 0) {
             _imp->noteBudgetFrameRendered();
@@ -13173,6 +13320,52 @@ SceneViewportRenderer::getActiveRendererId() const
     std::lock_guard<std::mutex> lock(_imp->rendererIdMutex);
 
     return _imp->rendererId;
+}
+
+SceneViewportRenderer::StormFrameReport
+SceneViewportRenderer::takeStormFrameReport()
+{
+    std::lock_guard<std::mutex> lock(_imp->frameFailureMutex);
+    StormFrameReport report;
+    std::swap(report, _imp->frameReport);
+
+    return report;
+}
+
+bool
+SceneViewportRenderer::isStormFrameHeld() const
+{
+    return _imp->stormFrameHeld();
+}
+
+bool
+SceneViewportRenderer::isStormFrameRetryDelayed() const
+{
+    std::lock_guard<std::mutex> lock(_imp->frameFailureMutex);
+
+    return _imp->frameHold.active() && (std::chrono::steady_clock::now() < _imp->frameHold.retryAt());
+}
+
+void
+SceneViewportRenderer::noteStormFrameFailure(const std::string& message,
+                                             bool contextLost,
+                                             bool innocent)
+{
+    // The render thread discards the engine when it next asks for it, in its context.
+    _imp->engineDiscardOwed = true;
+    std::string renderer;
+    {
+        std::lock_guard<std::mutex> lock(_imp->rendererIdMutex);
+        renderer = _imp->rendererId;
+    }
+    std::lock_guard<std::mutex> lock(_imp->frameFailureMutex);
+    _imp->holdFailedFrame(Implementation::failedRenderMessage(renderer, message), contextLost, innocent);
+}
+
+void
+SceneViewportRenderer::failNextStormFrame(StormFrameFaultEnum fault)
+{
+    _imp->frameFaultArmed = fault;
 }
 
 std::string
@@ -18030,9 +18223,12 @@ struct SceneViewport::Implementation {
         // driver for whatever this thread has in flight.
         GLsync watched = nullptr;
         QOpenGLContext* watchedContext = nullptr;
+        std::chrono::steady_clock::time_point watchedAt;
         std::vector<GLsync> doomedFences;
         // Called with mutex held once watched has signalled, as idle is.
         std::function<void(GLsync)> signalled;
+        // Called with mutex held, before signalled, when the frame of watched failed on the GPU.
+        std::function<void(const StormFrameCheck::Verdict&)> fenceFailed;
         // Declared last: it starts in the constructor, on the members above.
         std::thread thread;
 
@@ -18104,12 +18300,31 @@ struct SceneViewport::Implementation {
             if (watched && (current != watchedContext)) {
                 watched = nullptr;
             }
-            if (watched && (glClientWaitSync(watched, 0, 0) != GL_TIMEOUT_EXPIRED)) {
-                const GLsync done = watched;
-                watched = nullptr;
-                if (signalled) {
-                    signalled(done);
-                }
+            if (!watched) {
+                return;
+            }
+            const GLenum result = glClientWaitSync(watched, 0, 0);
+            const bool overdue = (result == GL_TIMEOUT_EXPIRED) && ((std::chrono::steady_clock::now() - watchedAt) >= kFenceOverdueLimit);
+            if ((result == GL_TIMEOUT_EXPIRED) && !overdue) {
+                return;
+            }
+            const GLsync done = watched;
+            watched = nullptr;
+            StormFrameCheck::Frame frame;
+            frame.fenceResult = result;
+            frame.fenceOverdue = overdue;
+            frame.fenceLimitMs = std::chrono::duration<double, std::milli>(kFenceOverdueLimit).count();
+            // A lost robust context signals its fences at once: only the reset status tells.
+            if (glad_glGetGraphicsResetStatus) {
+                frame.resetStatus = glGetGraphicsResetStatus();
+            }
+            const StormFrameCheck::Verdict verdict = StormFrameCheck::check(frame);
+            if (!verdict.valid && fenceFailed) {
+                fenceFailed(verdict);
+            }
+            // Even a failed frame's, or the pacer would wait on it for good.
+            if (signalled) {
+                signalled(done);
             }
         }
 
@@ -18175,6 +18390,7 @@ struct SceneViewport::Implementation {
             std::lock_guard<std::mutex> lock(mutex);
             watched = fence;
             watchedContext = QOpenGLContext::currentContext();
+            watchedAt = std::chrono::steady_clock::now();
         }
 
         void unwatch(GLsync fence)
@@ -18202,6 +18418,12 @@ struct SceneViewport::Implementation {
         {
             std::lock_guard<std::mutex> lock(mutex);
             signalled = std::move(callback);
+        }
+
+        void setFenceFailed(std::function<void(const StormFrameCheck::Verdict&)> callback)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            fenceFailed = std::move(callback);
         }
 
         void post(std::function<void()> job)
@@ -18380,6 +18602,10 @@ struct SceneViewport::Implementation {
     // another thread being inside an engine lifecycle section, or a paint or pick went without
     // the StormGLSection.
     QTimer* engineRetry = nullptr;
+    // Main thread: wakes a frame once the delay of repeated failed Storm frames is over.
+    QTimer* frameRetryPoll = nullptr;
+    // Main thread: the error shown for a failed Storm frame, cleared by the next frame drawn.
+    QString frameFailureError;
     // Main thread: destroys the engines Free GPU Memory could not, once nothing holds them up.
     QTimer* retiredRetry = nullptr;
     bool retiredRetryRunning = false;
@@ -18712,6 +18938,7 @@ struct SceneViewport::Implementation {
     std::function<void()> renderLoopIdle;
     // Main thread: told on the render thread of a frame's fence once it has signalled.
     std::function<void(GLsync)> renderLoopSignalled;
+    std::function<void(const StormFrameCheck::Verdict&)> renderLoopFenceFailed;
 
     void startRenderThread()
     {
@@ -18719,6 +18946,7 @@ struct SceneViewport::Implementation {
             renderLoop.reset(new RenderLoop());
             renderLoop->setIdle(renderLoopIdle);
             renderLoop->setSignalled(renderLoopSignalled);
+            renderLoop->setFenceFailed(renderLoopFenceFailed);
         }
     }
 
@@ -18900,6 +19128,7 @@ struct SceneViewport::Implementation {
     {
         renderLoop->setIdle(std::function<void()>());
         renderLoop->setSignalled(std::function<void(GLsync)>());
+        renderLoop->setFenceFailed(std::function<void(const StormFrameCheck::Verdict&)>());
         renderLoop->post(std::move(job));
         std::shared_ptr<RetiredRenderLoop> retired = std::make_shared<RetiredRenderLoop>();
         retired->loop = std::move(renderLoop);
@@ -19561,6 +19790,23 @@ SceneViewport::SceneViewport(QWidget* parent)
             }
             pollPresent(); });
     };
+    _imp->renderLoopFenceFailed = [this, imp = _imp.get()](const StormFrameCheck::Verdict& verdict) {
+        const std::string message = verdict.message;
+        const bool lost = verdict.contextLost;
+        const bool innocent = verdict.innocent;
+        imp->postToView([this, message, lost, innocent]() {
+            _imp->renderer.noteStormFrameFailure(message, lost, innocent);
+            onStormFrameReport(); });
+    };
+    _imp->frameRetryPoll = new QTimer(this);
+    _imp->frameRetryPoll->setSingleShot(true);
+    _imp->frameRetryPoll->setInterval(kFrameRetryPollMs);
+    QObject::connect(_imp->frameRetryPoll, &QTimer::timeout, this, [this]() {
+        if (_imp->renderer.isStormFrameRetryDelayed()) {
+            _imp->frameRetryPoll->start();
+        } else {
+            onFrameHoldCleared();
+        } });
     _imp->engineRetry = new QTimer(this);
     _imp->engineRetry->setSingleShot(true);
     _imp->engineRetry->setInterval(kEngineRetryMs);
@@ -20905,6 +21151,7 @@ SceneViewport::startBackgroundFrame()
             if (!rendered) {
                 _imp->retryIfEngineHeldUp();
             }
+            onStormFrameReport();
             onBackgroundFrameDone();
         };
         if (fence) {
@@ -21103,6 +21350,33 @@ SceneViewport::onFrameHoldCleared()
     publishState();
     refreshPaintHold();
     update();
+}
+
+void
+SceneViewport::onStormFrameReport()
+{
+    const SceneViewportRenderer::StormFrameReport report = _imp->renderer.takeStormFrameReport();
+    if (report.failed) {
+        _imp->frameFailureError = QString::fromStdString(report.message);
+        _imp->error = _imp->frameFailureError;
+        publishState();
+        Q_EMIT stormFrameStatusChanged(_imp->frameFailureError);
+        if (report.contextLost && _imp->usesRenderThread && _imp->renderLoop) {
+            rebuildRenderContext();
+        }
+        update();
+    } else if (report.recovered && !_imp->frameFailureError.isEmpty()) {
+        if (_imp->error == _imp->frameFailureError) {
+            _imp->error.clear();
+        }
+        _imp->frameFailureError.clear();
+        publishState();
+        Q_EMIT stormFrameStatusChanged(QString());
+        update();
+    }
+    if (_imp->renderer.isStormFrameRetryDelayed() && !_imp->frameRetryPoll->isActive()) {
+        _imp->frameRetryPoll->start();
+    }
 }
 
 void
@@ -22635,6 +22909,9 @@ SceneViewport::publishFrameHolds()
     }
     if (_imp->drawJobsQueued > 0) {
         holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
+    }
+    if (_imp->renderer.isStormFrameHeld()) {
+        holds.push_back(QString::fromUtf8("stormFrameFailed"));
     }
     if (_imp->rendererSwitchRunning || _imp->followSceneRunning || _imp->pickWarmRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
         holds.push_back(QString::fromUtf8("renderThreadBusy"));
@@ -27013,6 +27290,10 @@ SceneViewport::paintGL()
         _imp->error = renderError;
         publishState();
     }
+    if (!_imp->usesRenderThread) {
+        // It tells the node, which has no place inside a paint.
+        QTimer::singleShot(0, this, [this]() { onStormFrameReport(); });
+    }
     const QString rendererError = QString::fromStdString(_imp->renderer.getRendererError());
     setProperty("natronSceneRendererError", rendererError);
     const QString cameraWarning = QString::fromStdString(_imp->renderer.getCameraWarning());
@@ -29432,6 +29713,16 @@ SceneViewport::event(QEvent* e)
         lifecycleHoldForTesting().reset();
         if (ms > 0) {
             lifecycleHoldForTesting().reset(new EngineLifecycle::HoldForTesting(ms));
+        }
+    }
+    if ((e->type() == QEvent::DynamicPropertyChange) && (static_cast<QDynamicPropertyChangeEvent*>(e)->propertyName() == "natronSceneFailNextFrame")) {
+        // Set by GUI tests, in a process started with NATRON_SCENE_FRAME_FAULT_HOOK=1 only: the
+        // next Storm frame reads as though the driver had reset the GPU ("reset") or run out of
+        // memory ("outOfMemory"), which no software rasterizer can be made to do.
+        static const bool hooked = qEnvironmentVariableIntValue("NATRON_SCENE_FRAME_FAULT_HOOK") != 0;
+        const QString fault = property("natronSceneFailNextFrame").toString();
+        if (hooked && !fault.isEmpty()) {
+            _imp->renderer.failNextStormFrame((fault == QString::fromUtf8("reset")) ? SceneViewportRenderer::eStormFrameFaultReset : SceneViewportRenderer::eStormFrameFaultOutOfMemory);
         }
     }
     switch (e->type()) {

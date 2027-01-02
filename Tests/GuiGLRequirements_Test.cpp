@@ -110,6 +110,21 @@ TEST(GuiGLRequirements, RequestsCompatibility45KeepingTheBaseFormat)
     EXPECT_TRUE(warning.isEmpty());
 }
 
+TEST(GuiGLRequirements, RequestsResetNotificationWhateverTheOverrides)
+{
+    QString warning;
+    EXPECT_TRUE(GuiGLRequirements::requestedFormat(QSurfaceFormat(), QByteArray(), QByteArray(), &warning).testOption(QSurfaceFormat::ResetNotification));
+    EXPECT_TRUE(GuiGLRequirements::requestedFormat(QSurfaceFormat(), QByteArray("2.1"), QByteArray(), &warning).testOption(QSurfaceFormat::ResetNotification));
+    EXPECT_TRUE(GuiGLRequirements::requestedFormat(QSurfaceFormat(), QByteArray(), QByteArray("core"), &warning).testOption(QSurfaceFormat::ResetNotification));
+
+    QSurfaceFormat base;
+    base.setOption(QSurfaceFormat::DebugContext);
+    const QSurfaceFormat format = GuiGLRequirements::requestedFormat(base, QByteArray(), QByteArray(), &warning);
+    EXPECT_TRUE(format.testOption(QSurfaceFormat::ResetNotification));
+    EXPECT_TRUE(format.testOption(QSurfaceFormat::DebugContext));
+    EXPECT_TRUE(format.testOption(QSurfaceFormat::DeprecatedFunctions));
+}
+
 TEST(GuiGLRequirements, OverridesForceTheRequest)
 {
     QString warning;

@@ -1,0 +1,3 @@
+# Lets natronSceneFailNextFrame fail a Storm frame, and reads the GPU timers and Hydra's counters.
+NATRON_SCENE_FRAME_FAULT_HOOK=1
+NATRON_BUDGET_PROFILE=1

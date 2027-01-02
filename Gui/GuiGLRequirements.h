@@ -78,7 +78,11 @@ QString profileName(QSurfaceFormat::OpenGLContextProfile profile);
  * @brief The format the GUI requests: @p base with an OpenGL 4.5 compatibility profile and
  * DeprecatedFunctions set (a compatibility profile is never forward-compatible), unless the
  * overrides (the values of the environment variables above, empty when unset) say otherwise. An
- * override that cannot be parsed is ignored and described in @p warning.
+ * override that cannot be parsed is ignored and described in @p warning. ResetNotification is
+ * set whatever the overrides: without it a context whose GPU channel the driver reset reports
+ * no error and silently draws nothing, where with it glGetGraphicsResetStatus tells. Qt asks
+ * for it only where the driver offers robustness, and the contexts of a share group all take
+ * it from this format, as sharing needs the same reset strategy.
  **/
 QSurfaceFormat requestedFormat(const QSurfaceFormat& base,
                                const QByteArray& versionOverride,

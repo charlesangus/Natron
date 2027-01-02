@@ -267,6 +267,9 @@ struct ViewerTabPrivate
     // view's last outOfDateChanged().
     bool viewerNodeStale = false;
     bool sceneOutOfDate = false;
+    // The node told of the 3D view's failed Storm frame, and what it was told.
+    NodeWPtr sceneFrameFailureNode;
+    std::string sceneFrameFailure;
     // Fires at the timing's next deadline; never runs while the stale cue style is Off.
     QTimer staleCueTimer;
     QElapsedTimer staleCueClock;

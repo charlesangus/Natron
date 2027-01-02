@@ -1869,6 +1869,7 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::stormFrameStatusChanged, this, &ViewerTab::onSceneStormFrameStatusChanged);
     QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
     _imp->sceneViewport->setOverlayPenHandler([this](const SceneOverlayPenEvent& event) { return onSceneOverlayPen(event); });
     // Overlays change with their knobs and their nodes' own state, which say so only to the 2D

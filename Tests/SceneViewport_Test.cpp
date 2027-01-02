@@ -2238,6 +2238,95 @@ TEST_F(SceneViewportStorm, AnExceptionFromHydraDiscardsTheEngineAndTheNextRender
     EXPECT_EQ(engines + 1, _renderer.getEngineCount());
 }
 
+// Storm draws the same again at the same draw state, wherever the camera is: a failed frame
+// holds its draw state from Storm, the camera moving or not, until the draw state changes.
+TEST_F(SceneViewportStorm, AFailedFrameHoldsItsDrawStateUntilTheDrawStateChanges)
+{
+    if (_skip) {
+        return;
+    }
+    _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
+    EXPECT_GT(countNonBackground(render()), 0);
+    ASSERT_TRUE(_renderer.hasEngine());
+    const U64 engines = _renderer.getEngineCount();
+    (void)_renderer.takeStormFrameReport();
+
+    SceneViewportRenderer::FreeCamera camera = _renderer.getFreeCamera();
+    camera.azimuth += 30.;
+    _renderer.setFreeCamera(camera);
+    _renderer.failNextStormFrame(SceneViewportRenderer::eStormFrameFaultOutOfMemory);
+    EXPECT_TRUE(renderFrame());
+
+    EXPECT_FALSE(_renderer.hasEngine());
+    EXPECT_TRUE(_renderer.isStormFrameHeld());
+    EXPECT_FALSE(_renderer.isStormFrameRetryDelayed());
+    const std::string error = _renderer.takeRenderError();
+    EXPECT_NE(std::string::npos, error.find("GL_OUT_OF_MEMORY")) << error;
+    SceneViewportRenderer::StormFrameReport report = _renderer.takeStormFrameReport();
+    EXPECT_TRUE(report.failed);
+    EXPECT_FALSE(report.contextLost);
+    EXPECT_EQ(error, report.message);
+    EXPECT_FALSE(_renderer.takeStormFrameReport().failed);
+
+    camera.azimuth += 30.;
+    _renderer.setFreeCamera(camera);
+    EXPECT_EQ(0, countNonBackground(render()));
+    EXPECT_FALSE(_renderer.hasEngine());
+    EXPECT_EQ(engines, _renderer.getEngineCount());
+
+    _renderer.setDrawMode(SceneViewportRenderer::eDrawModeUnshaded);
+    EXPECT_FALSE(_renderer.isStormFrameHeld());
+    EXPECT_GT(countNonBackground(render()), 0);
+    ASSERT_TRUE(_renderer.hasEngine());
+    EXPECT_EQ(engines + 1, _renderer.getEngineCount());
+    report = _renderer.takeStormFrameReport();
+    EXPECT_FALSE(report.failed);
+    EXPECT_TRUE(report.recovered);
+    EXPECT_TRUE(_renderer.takeRenderError().empty());
+}
+
+// A failure whose context went tells so; failing again with no frame drawn between, a changed draw
+// state waits.
+TEST_F(SceneViewportStorm, RepeatedFailedFramesDelayTheNextTry)
+{
+    if (_skip) {
+        return;
+    }
+    _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
+    EXPECT_GT(countNonBackground(render()), 0);
+    (void)_renderer.takeStormFrameReport();
+
+    SceneViewportRenderer::FreeCamera camera = _renderer.getFreeCamera();
+    camera.azimuth += 30.;
+    _renderer.setFreeCamera(camera);
+    _renderer.failNextStormFrame(SceneViewportRenderer::eStormFrameFaultReset);
+    EXPECT_TRUE(renderFrame());
+    SceneViewportRenderer::StormFrameReport report = _renderer.takeStormFrameReport();
+    EXPECT_TRUE(report.failed);
+    EXPECT_TRUE(report.contextLost);
+    EXPECT_FALSE(_renderer.isStormFrameRetryDelayed());
+    (void)_renderer.takeRenderError();
+
+    _renderer.setDrawMode(SceneViewportRenderer::eDrawModeUnshaded);
+    _renderer.failNextStormFrame(SceneViewportRenderer::eStormFrameFaultOutOfMemory);
+    EXPECT_TRUE(renderFrame());
+    EXPECT_TRUE(_renderer.takeStormFrameReport().failed);
+    (void)_renderer.takeRenderError();
+
+    _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
+    EXPECT_TRUE(_renderer.isStormFrameRetryDelayed());
+    EXPECT_TRUE(_renderer.isStormFrameHeld());
+    EXPECT_EQ(0, countNonBackground(render()));
+
+    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (_renderer.isStormFrameRetryDelayed() && (std::chrono::steady_clock::now() < end)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_FALSE(_renderer.isStormFrameHeld());
+    EXPECT_GT(countNonBackground(render()), 0);
+    EXPECT_TRUE(_renderer.takeStormFrameReport().recovered);
+}
+
 // applyStormPtexBudget reaches the engine's resource registry through a delegate of its own given
 // the engine's Hgi, which only works while Storm shares one registry per Hgi. Neither the engine's
 // delegate nor the registry's per-type memory request can be read back, so the sharing is all that

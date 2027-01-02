@@ -513,6 +513,27 @@ ViewerTab::onSceneOutOfDateChanged(bool outOfDate)
 }
 
 void
+ViewerTab::onSceneStormFrameStatusChanged(const QString& failure)
+{
+    if (NodePtr told = _imp->sceneFrameFailureNode.lock()) {
+        told->clearPersistentMessageIfEquals(_imp->sceneFrameFailure);
+    }
+    _imp->sceneFrameFailureNode.reset();
+    _imp->sceneFrameFailure.clear();
+    if (failure.isEmpty()) {
+        return;
+    }
+    // On the node, as a failed frame is the viewed node's state to see, not news to interrupt with.
+    NodePtr node = getSceneViewedNode();
+    if (!node) {
+        return;
+    }
+    _imp->sceneFrameFailure = failure.toStdString();
+    _imp->sceneFrameFailureNode = node;
+    node->setPersistentMessage(eMessageTypeWarning, _imp->sceneFrameFailure);
+}
+
+void
 ViewerTab::onViewerStaleProgressed()
 {
     if (isShowingScene()) {

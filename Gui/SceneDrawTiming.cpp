@@ -273,6 +273,16 @@ SceneDrawTiming::noteHydraFrame()
     }
 }
 
+double
+SceneDrawTiming::hydraItemsDrawn()
+{
+    if (!profileEnabled()) {
+        return -1.;
+    }
+
+    return HdPerfLog::GetInstance().GetCounter(TfToken("itemsDrawn"));
+}
+
 struct SceneDrawTiming::TraceResult {
     bool threadFound = false;
     std::map<std::string, double> stagesMs;

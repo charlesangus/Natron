@@ -1654,6 +1654,46 @@ public:
     // The error of a render that threw, which discarded the engine; cleared by reading it.
     std::string takeRenderError();
 
+    /**
+     * A Storm frame that GL reported lost, out of memory or impossible discards the engine like a
+     * throw, and then no engine is made for the draw state it drew at until the stage, the loads,
+     * the draw rules, the draw mode or the renderer change: a frame that made the driver reset
+     * the GPU would do it again every frame. Once failures repeat with no frame drawn between,
+     * a change draws only after a delay doubling with each.
+     **/
+    struct StormFrameReport {
+        // A frame failed since the last take, with its message and whether the context went too.
+        bool failed = false;
+        bool contextLost = false;
+        std::string message;
+        // A frame drew after one that failed, the failure no longer held.
+        bool recovered = false;
+    };
+
+    // Cleared by reading it.
+    StormFrameReport takeStormFrameReport();
+
+    // Whether the draw state is held from Storm now.
+    bool isStormFrameHeld() const;
+
+    // Whether a changed draw state waits out the delay of repeated failures: nothing else wakes
+    // a frame once the delay is over.
+    bool isStormFrameRetryDelayed() const;
+
+    // From the main thread, for a frame whose fence told of the failure after its render.
+    void noteStormFrameFailure(const std::string& message,
+                               bool contextLost,
+                               bool innocent);
+
+    enum StormFrameFaultEnum {
+        eStormFrameFaultNone,
+        eStormFrameFaultOutOfMemory,
+        eStormFrameFaultReset
+    };
+
+    // For tests: the next Storm frame checked reads as though GL had reported the fault.
+    void failNextStormFrame(StormFrameFaultEnum fault);
+
     // The delegate of the engine held, empty if none is.
     std::string getEngineRendererId() const;
 
@@ -2919,6 +2959,9 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // A Storm frame failed with failure, or, with failure empty, one drew again (main thread).
+    void stormFrameStatusChanged(const QString& failure);
+
     // visualiserPaint() changed, after the paint that found it (main thread).
     void visualiserPaintChanged();
 
@@ -3394,6 +3437,10 @@ private:
      * else asks again, and the view would keep what it last showed, the background included.
      **/
     void onFrameHoldCleared();
+
+    // Main thread: shows a failed Storm frame's error, or clears it once a frame draws again,
+    // and makes the render context again when the failure took it.
+    void onStormFrameReport();
 
     // Main thread: asks for the paint that shows the frame on the GPU once the render thread has
     // found it finished. Makes no context current.

@@ -86,6 +86,10 @@ public:
     // only increments are given as the frame's difference.
     static void noteHydraFrame();
 
+    // Hydra's count of the items the last frame drew, -1 unless profiling, as the counters only
+    // accumulate then.
+    static double hydraItemsDrawn();
+
     // From construction to destruction goes to the process-wide span; costs a branch when off.
     class ProfileScope {
     public:

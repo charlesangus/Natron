@@ -634,6 +634,7 @@ public Q_SLOTS:
 
     void onViewerStaleChanged(bool stale);
     void onSceneOutOfDateChanged(bool outOfDate);
+    void onSceneStormFrameStatusChanged(const QString& failure);
     // A newer image reached the shown view while it stays stale: the cue's delay starts again.
     void onViewerStaleProgressed();
     void onSceneProgressed();

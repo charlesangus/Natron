@@ -590,17 +590,32 @@ renderOn(const DelegateCase& delegate,
     return true;
 }
 
-// Renders usda through camera on an engine of its own. False after a gtest failure.
+// Renders usda through camera on an engine of its own. False after a gtest failure. An engine made afresh
+// renders a scene alike every time, so a scene that several cases render fresh is rendered once, sparing
+// the suite a delegate's engine start-up and render for each repeat.
 bool
 renderFresh(const DelegateCase& delegate,
             const std::string& usda,
             Levels* levels,
             const char* camera = kGroundCamera)
 {
+    static std::map<std::string, Levels> renders;
+    const std::string key = delegate.id + '\n' + camera + '\n' + usda;
+    const std::map<std::string, Levels>::const_iterator found = renders.find(key);
+
+    if (found != renders.end()) {
+        *levels = found->second;
+
+        return true;
+    }
+
     static const int owner = 0;
     const bool rendered = renderOn(delegate, usda, &owner, 1, levels, NULL, camera);
 
     HydraRender::release(&owner);
+    if (rendered) {
+        renders[key] = *levels;
+    }
 
     return rendered;
 }
@@ -957,8 +972,8 @@ worstPixel(const std::vector<float>& a,
 }
 } // anon namespace
 
-// The node-driven cases need a project for their nodes. The probe's own case shares their fixture, as gtest
-// takes one fixture per suite and the suite's ctest entry is what requires every bundled delegate.
+// The node-driven cases need a project for their nodes; the probe's cases share the fixture, as each part's
+// ctest entry is what requires every bundled delegate.
 class USDGeometryLightDelegates
     : public BaseTest {
 protected:
@@ -1055,8 +1070,15 @@ protected:
     }
 };
 
+// One ctest entry runs a whole suite, and every case renders each bundled delegate several times, so the
+// cases are spread over these suites to keep each entry inside the test time budget. They are grouped to
+// balance run time, except that the intensity edit sits with the constants, whose fresh renders it reuses.
+class USDGeometryLightDelegatesPart1 : public USDGeometryLightDelegates { };
+class USDGeometryLightDelegatesPart2 : public USDGeometryLightDelegates { };
+class USDGeometryLightDelegatesPart3 : public USDGeometryLightDelegates { };
+
 // One test for every delegate, so that a failure shows what each of them does.
-TEST_F(USDGeometryLightDelegates, TheConstantsMatchWhatEachDelegateRenders)
+TEST_F(USDGeometryLightDelegatesPart1, TheConstantsMatchWhatEachDelegateRenders)
 {
     const std::vector<DelegateCase> delegates = bundledDelegates();
     std::string table = "delegate emitter render                        red    green     blue     mean\n";
@@ -1091,7 +1113,7 @@ TEST_F(USDGeometryLightDelegates, TheConstantsMatchWhatEachDelegateRenders)
 
 // The ground a lit emitter reaches under each material sync mode, for the delegates that honour the
 // emitter's light inputs.
-TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeRendersAsTheDelegateHonoursIt)
+TEST_F(USDGeometryLightDelegatesPart2, EachMaterialSyncModeRendersAsTheDelegateHonoursIt)
 {
     for (const DelegateCase& delegate : bundledDelegates()) {
         for (const EmitterEnum emitter : { eEmitterMesh, eEmitterVolume }) {
@@ -1133,7 +1155,7 @@ TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeRendersAsTheDelegateHonour
 }
 
 // Glow tinting casts the material's emission times the light's inputs, whatever drives that emission.
-TEST_F(USDGeometryLightDelegates, GlowTintingCastsWhatTheMaterialEmits)
+TEST_F(USDGeometryLightDelegatesPart2, GlowTintingCastsWhatTheMaterialEmits)
 {
     for (const DelegateCase& delegate : bundledDelegates()) {
         if (!RenderDelegates::honoursMeshLights(delegate.id)) {
@@ -1170,7 +1192,7 @@ TEST_F(USDGeometryLightDelegates, GlowTintingCastsWhatTheMaterialEmits)
 
 // What the camera sees of a mesh emitter under each material sync mode: the material under the first two,
 // the light alone under no material response, which neither emits nor reflects through the material.
-TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeShowsTheCameraTheRightGlow)
+TEST_F(USDGeometryLightDelegatesPart3, EachMaterialSyncModeShowsTheCameraTheRightGlow)
 {
     for (const DelegateCase& delegate : bundledDelegates()) {
         if (!RenderDelegates::honoursMeshLights(delegate.id)) {
@@ -1213,7 +1235,7 @@ TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeShowsTheCameraTheRightGlow
     }
 }
 
-TEST_F(USDGeometryLightDelegates, AnIntensityEditOnALiveEngineMatchesAFreshRender)
+TEST_F(USDGeometryLightDelegatesPart1, AnIntensityEditOnALiveEngineMatchesAFreshRender)
 {
     for (const DelegateCase& delegate : bundledDelegates()) {
         for (const EmitterEnum emitter : { eEmitterMesh, eEmitterVolume }) {
@@ -1254,12 +1276,12 @@ TEST_F(USDGeometryLightDelegates, AnIntensityEditOnALiveEngineMatchesAFreshRende
     }
 }
 
-TEST_F(USDGeometryLightDelegates, NodeAuthoredMeshLightsRenderAsTheConstantsSay)
+TEST_F(USDGeometryLightDelegatesPart3, NodeAuthoredMeshLightsRenderAsTheConstantsSay)
 {
     checkNodeAuthoredLight(eEmitterMesh);
 }
 
-TEST_F(USDGeometryLightDelegates, NodeAuthoredVolumeLightsRenderAsTheConstantsSay)
+TEST_F(USDGeometryLightDelegatesPart3, NodeAuthoredVolumeLightsRenderAsTheConstantsSay)
 {
     checkNodeAuthoredLight(eEmitterVolume);
 }

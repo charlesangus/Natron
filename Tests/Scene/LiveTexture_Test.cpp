@@ -2749,7 +2749,11 @@ TEST_F(LiveTextureTest, TheFilterListsAUdimFilesTilesAndWarnsOfThemOnceUntilThey
     std::filesystem::last_write_time(dir, settled);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003 })), tilesOf());
 
+    // The lister never trusts a directory time within a coarse file system's granularity of now,
+    // so the changed time is set well in the past rather than left at the moment of the touch.
     touch(dir + "/albedo.1004.exr");
+    const std::filesystem::file_time_type changed = settled + std::chrono::minutes(1);
+    std::filesystem::last_write_time(dir, changed);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
     EXPECT_EQ(1u, warnings.count(pattern, "1101")) << warnings.all();
 
@@ -2757,11 +2761,9 @@ TEST_F(LiveTextureTest, TheFilterListsAUdimFilesTilesAndWarnsOfThemOnceUntilThey
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
     EXPECT_EQ(2u, warnings.count(pattern, "1101")) << warnings.all();
 
-    // A reload looks again, whatever the directory's time shows. The time is put back to the one
-    // the last listing saw, which touching 1004 moved off settled.
-    const std::filesystem::file_time_type listed = std::filesystem::last_write_time(dir);
+    // A reload looks again, whatever the directory's time shows.
     touch(dir + "/albedo.1006.exr");
-    std::filesystem::last_write_time(dir, listed);
+    std::filesystem::last_write_time(dir, changed);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
     FileStampRegistry::instance().noteReload(pattern);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005, 1006 })), tilesOf());

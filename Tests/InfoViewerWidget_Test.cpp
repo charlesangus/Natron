@@ -95,15 +95,11 @@ TEST(InfoViewerWidget, PointerMovesLayNothingOut)
     bar->showColorInfo();
     bar->showMouseInfo();
 
-    // The widest values the moves below show, so that the labels have grown before counting.
-    bar->setMousePos(QPoint(-99999, -99999));
-    bar->setColorValid(true);
-    bar->setColorApproximated(true);
-    bar->setColorSource(true, true);
-    bar->setColor(-9.99999f, -9.99999f, -9.99999f, -9.99999f);
-    QCoreApplication::processEvents();
-    bar->setColorApproximated(false);
-    bar->setColorValid(false);
+    // The labels grow to the widest text they have shown, and which hover text is widest depends on
+    // the font's glyph widths, so a first pass of the same moves grows them before counting.
+    for (int i = 1; i <= 200; ++i) {
+        hover(*bar, i);
+    }
     QCoreApplication::processEvents();
 
     LayoutRequestCounter counter(bar);

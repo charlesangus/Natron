@@ -50,6 +50,9 @@ static_assert(GeoPointsFromVolume::kNodeSpec.outputKind == eDataKindGeometry, "G
 namespace {
 typedef std::array<double, 3> Vec3;
 
+// Output positions are stored as float32, so a coordinate near 0.5 is off by up to ~3e-8.
+const double kPositionTolerance = 1e-6;
+
 // A closed unit cube centred on the origin, faces wound outward; dropFace leaves one out.
 GeoDetail
 cube(bool dropFace = false)
@@ -202,7 +205,7 @@ TEST(GeoPointsFromVolume, TetrahedralMatchesLatticeCount)
             nearest = std::min(nearest, std::sqrt(dx * dx + dy * dy + dz * dz));
         }
     }
-    EXPECT_NEAR(nearest, 0.1, 1e-9);
+    EXPECT_NEAR(nearest, 0.1, kPositionTolerance);
 }
 
 TEST(GeoPointsFromVolume, JitterSeedMovesPointsNotCount)
@@ -222,7 +225,7 @@ TEST(GeoPointsFromVolume, JitterSeedMovesPointsNotCount)
         }
         for (double c : a[n]) {
             const double fromPlace = c - 0.05 - 0.1 * std::round((c - 0.05) / 0.1);
-            EXPECT_LE(std::abs(fromPlace), 0.025 + 1e-12);
+            EXPECT_LE(std::abs(fromPlace), 0.025 + kPositionTolerance);
         }
     }
     EXPECT_GT(moved, 900u);
@@ -391,12 +394,12 @@ TEST(GeoPointsFromVolume, OversamplingAddsPointsOnlyWithinTheBand)
         bool lattice = true;
         for (double c : p) {
             const double cell = (c - 0.05) / 0.1;
-            lattice = lattice && (std::abs(cell - std::round(cell)) < 1e-9);
+            lattice = lattice && (std::abs(cell - std::round(cell)) * 0.1 < kPositionTolerance);
         }
         if (lattice) {
             ++onLattice;
         } else {
-            EXPECT_LE(depthInCube(p), 0.1 + halfDiagonal + 1e-9);
+            EXPECT_LE(depthInCube(p), 0.1 + halfDiagonal + kPositionTolerance);
         }
     }
     EXPECT_EQ(1000u, onLattice);

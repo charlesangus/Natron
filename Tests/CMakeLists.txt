@@ -98,6 +98,7 @@ set(Tests_SOURCES
     GeoAttribPromote_Test.cpp
     GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
+    GeoAttribInterpolate_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
     GeoBVH_Test.cpp
@@ -152,6 +153,7 @@ set(Tests_SOURCES
     GeoRemesh_Test.cpp
     GeoPolyExtrude_Test.cpp
     GeoPointTransform_Test.cpp
+    GeoPointsFromVolume_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPrototypes_Test.cpp
     GeoPrune_Test.cpp

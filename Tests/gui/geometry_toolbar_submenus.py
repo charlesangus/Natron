@@ -21,9 +21,9 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 SUBMENUS = [
-    ("Create", ["GeoPrimitive", "GeoScatter", "GeoScatterAlign", "GeoCurve", "GeoPaintSurface"]),
+    ("Create", ["GeoPrimitive", "GeoScatter", "GeoScatterAlign", "GeoCurve", "GeoPaintSurface", "GeoPointsFromVolume"]),
     ("Modify", ["GeoTransform", "GeoEdit", "GeoDisplace", "GeoNormals", "GeoSubdivide", "GeoUVProject",
-                "GeoDelete", "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribFromMap", "GeoAttribNoise", "GeoAttribPromote",
+                "GeoDelete", "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribFromMap", "GeoAttribInterpolate", "GeoAttribNoise", "GeoAttribPromote",
                 "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoCarve", "GeoClean", "GeoConnectivity",
                 "GeoConvert", "GeoCurvePoints", "GeoDivide", "GeoFrustumCull", "GeoFuse", "GeoLattice", "GeoMaskBuilder", "GeoMaskByCurve",
                 "GeoMaskByFeature", "GeoMaskByGeometry", "GeoMeasure", "GeoMountain", "GeoPeak", "GeoPin",

@@ -191,6 +191,7 @@ jobs:
       # link from ~14 GB peak to ~6.5 GB; one link at a time keeps it clear of the compiles running beside it.
       NATRON_LINK_JOBS: 1
       NATRON_HEAVY_COMPILE_JOBS: 2
+      NATRON_COMPILE_MEMORY_LOCK: 1
 
     steps:
       - name: Checkout branch
@@ -303,6 +304,7 @@ jobs:
       # Split DWARF and mold (NATRON_LINK_LOW_MEMORY) also apply to this RelWithDebInfo link.
       NATRON_LINK_JOBS: 1
       NATRON_HEAVY_COMPILE_JOBS: 2
+      NATRON_COMPILE_MEMORY_LOCK: 1
 
     steps:
       - name: Checkout branch

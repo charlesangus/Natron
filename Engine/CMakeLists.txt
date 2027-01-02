@@ -222,6 +222,24 @@ natron_pool_heavy_sources(
     Nodes/Scene/VolumeFields.cpp
     Tracker*.cpp
     Geo/GeoPinSolve.cpp
+    AppManager.cpp
+    ViewerInstance.cpp
+    Nodes/Geometry/GeoSceneIndex.cpp
+    Nodes/Geometry/GeoUsdConvert.cpp
+    Nodes/Geometry/VolumeFilterOps.cpp
+    Nodes/Scene/CyclesAovs.cpp
+    Nodes/Scene/DelegateSupport.cpp
+    Nodes/Scene/HydraRenderImpl.cpp
+    Nodes/Scene/MoonRayVolumeFields.cpp
+    Nodes/Scene/SceneDrawFilter.cpp
+    Nodes/Scene/Shaders/ShaderView.cpp
+    Nodes/Scene/TexturePaintBase.cpp
+    Nodes/Scene/USDRender.cpp
+    Nodes/Scene/Utility/GpuTracer.cpp
+)
+natron_pool_huge_sources(
+    Geo/GeoVDBConvert.cpp
+    Nodes/Geometry/VDBAnalysis.cpp
 )
 add_subdirectory(Nodes/Scene/Utility)
 # The pinned darktable-ai model manifest Ai/ModelRegistry reads, as :/Ai/ai_models.json.

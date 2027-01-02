@@ -62,10 +62,15 @@
 #                             smaller of MemTotal and the cgroup limit, so it
 #                             stays stable between runs.
 #   NATRON_HEAVY_COMPILE_JOBS=<n>
-#                          -> concurrent compiles of the OpenVDB and tracker
-#                             translation units (ninja pool natron_heavy,
+#                          -> concurrent compiles of the translation units
+#                             peaking above 2 GB (ninja pool natron_heavy,
 #                             CMake 4.2+). Default: total memory / 6 GiB,
 #                             at least 1 and at most the compile job count.
+#   NATRON_COMPILE_MEMORY_LOCK=1
+#                          -> configure with NATRON_COMPILE_MEMORY_LOCK=ON:
+#                             tools/ci/tu-memory-launcher.sh then runs each
+#                             compile above 5 GB with no other pooled
+#                             compile beside it. Default off.
 #   NATRON_SKIP_SUBMODULE_UPDATE=1
 #                          -> skip the host-side `git submodule update --init
 #                             --recursive`, which resets every submodule to the
@@ -317,6 +322,9 @@ if ! in_container; then
     if [[ -n "${NATRON_HEAVY_COMPILE_JOBS:-}" ]]; then
         ENV_FORWARD+=("NATRON_HEAVY_COMPILE_JOBS=${NATRON_HEAVY_COMPILE_JOBS}")
     fi
+    if [[ -n "${NATRON_COMPILE_MEMORY_LOCK:-}" ]]; then
+        ENV_FORWARD+=("NATRON_COMPILE_MEMORY_LOCK=${NATRON_COMPILE_MEMORY_LOCK}")
+    fi
     exec "${SCRIPT_DIR}/devshell.sh" env "${ENV_FORWARD[@]}" "${REPO_ROOT}/tools/ci/local/build.sh" "${ORIG_ARGS[@]}"
 fi
 
@@ -361,8 +369,15 @@ sample_memory() {
     [[ "${avail}" =~ ^[0-9]+$ && "${total}" =~ ^[0-9]+$ ]] || return 0
     used=$(( total - avail ))
     swap_used=$(( ${swap_total:-0} - ${swap_free:-0} ))
-    top="$(ps -C cc1plus -o rss=,args= 2>/dev/null | sort -rn | head -n 3 \
-        | awk '{ src = "?"; for (i = 2; i <= NF; i++) if ($i ~ /\.(cpp|cc|cxx|c)$/) src = $i; printf "%s%d MiB %s", (NR > 1 ? ", " : ""), $1 / 1024, src }')"
+    # cc1plus also gets "-dumpbase Foo.cpp.cpp -dumpbase-ext .cpp", so the source is the
+    # first positional argument with a source suffix, not the last.
+    top="$(ps -ww -C cc1plus -o rss=,args= 2>/dev/null | sort -rn | head -n 3 \
+        | awk '{ src = "?"
+                 for (i = 2; i <= NF; i++) {
+                     if ($i ~ /^-/ || $(i - 1) ~ /^-dumpbase/ || $i !~ /\.(cpp|cc|cxx|c)$/) continue
+                     src = $i; sub(/.*\//, "", src); break
+                 }
+                 printf "%s%d MiB %s", (NR > 1 ? ", " : ""), $1 / 1024, src }')"
     echo "== mem: avail ${avail} MiB swap-used ${swap_used} MiB top: ${top:-none}"
     read -r peak_used peak_swap < "${MEM_PEAK_FILE}" 2>/dev/null || true
     (( used > ${peak_used:-0} )) && peak_used=${used}
@@ -492,15 +507,29 @@ else
     HEAVY_JOBS_SOURCE="total memory limit/6GiB, at most the compile jobs"
 fi
 
+MEMORY_LOCK=OFF
+case "${NATRON_COMPILE_MEMORY_LOCK:-}" in
+    ""|0|OFF|off|false|no) ;;
+    *) MEMORY_LOCK=ON ;;
+esac
+if [[ "${MEMORY_LOCK}" == ON ]] && ! command -v flock >/dev/null 2>&1; then
+    echo "== build.sh: WARNING: NATRON_COMPILE_MEMORY_LOCK is set but flock is missing; compiles will not be throttled ==" >&2
+fi
+
 CMAKE_CACHE="${BUILD_DIR}/CMakeCache.txt"
 
 # Under CI every compile runs behind a launcher that records its peak RSS, so the
-# table in the job summary names the translation units worth pooling.
+# table in the job summary names the translation units worth pooling. The same
+# launcher holds the memory lock, so it is also needed whenever that is on.
 TU_MEMORY_LAUNCHER=""
-if [[ -n "${CI:-}" && -x "${REPO_ROOT}/tools/ci/tu-memory-launcher.sh" ]]; then
-    TU_MEMORY_LAUNCHER="${REPO_ROOT}/tools/ci/tu-memory-launcher.sh"
-    export NATRON_TU_MEMORY_TSV="${BUILD_DIR}/tu-memory.tsv"
-    : > "${NATRON_TU_MEMORY_TSV}" 2>/dev/null || true
+if [[ -x "${REPO_ROOT}/tools/ci/tu-memory-launcher.sh" ]]; then
+    if [[ -n "${CI:-}" ]]; then
+        TU_MEMORY_LAUNCHER="${REPO_ROOT}/tools/ci/tu-memory-launcher.sh"
+        export NATRON_TU_MEMORY_TSV="${BUILD_DIR}/tu-memory.tsv"
+        : > "${NATRON_TU_MEMORY_TSV}" 2>/dev/null || true
+    elif [[ "${MEMORY_LOCK}" == ON ]]; then
+        TU_MEMORY_LAUNCHER="${REPO_ROOT}/tools/ci/tu-memory-launcher.sh"
+    fi
 fi
 CXX_LAUNCHER="ccache"
 if [[ -n "${TU_MEMORY_LAUNCHER}" ]]; then
@@ -519,6 +548,7 @@ CMAKE_ARGS=(
     -DNATRON_BUILD_TESTS="${BUILD_TESTS}"
     -DNATRON_LINK_JOBS="${LINK_JOBS}"
     -DNATRON_HEAVY_COMPILE_JOBS="${HEAVY_JOBS}"
+    -DNATRON_COMPILE_MEMORY_LOCK="${MEMORY_LOCK}"
     "${EXTRA_CMAKE_ARGS[@]}"
     "${REPO_ROOT}"
 )
@@ -546,6 +576,11 @@ if [[ -f "${CMAKE_CACHE}" ]]; then
     CACHED_HEAVY_JOBS="$(sed -n 's/^NATRON_HEAVY_COMPILE_JOBS:[A-Z]*=//p' "${CMAKE_CACHE}")"
     if [[ "${CACHED_HEAVY_JOBS}" != "${HEAVY_JOBS}" ]]; then
         echo "== build.sh: NATRON_HEAVY_COMPILE_JOBS is '${CACHED_HEAVY_JOBS}' in the cache, want '${HEAVY_JOBS}' -- reconfiguring =="
+        RECONFIGURE=1
+    fi
+    CACHED_MEMORY_LOCK="$(sed -n 's/^NATRON_COMPILE_MEMORY_LOCK:[A-Z]*=//p' "${CMAKE_CACHE}")"
+    if [[ "${CACHED_MEMORY_LOCK:-OFF}" != "${MEMORY_LOCK}" ]]; then
+        echo "== build.sh: NATRON_COMPILE_MEMORY_LOCK is '${CACHED_MEMORY_LOCK:-OFF}' in the cache, want '${MEMORY_LOCK}' -- reconfiguring =="
         RECONFIGURE=1
     fi
     CACHED_LAUNCHER="$(sed -n 's/^CMAKE_CXX_COMPILER_LAUNCHER:[A-Z]*=//p' "${CMAKE_CACHE}")"
@@ -579,7 +614,7 @@ if (( ${#OPTIONAL_TARGETS[@]} > 0 )); then
     fi
 fi
 
-echo "== build.sh: building (${BUILD_TYPE}) with ninja -j${JOBS} (${JOBS_SOURCE}), ${LINK_JOBS} link jobs (${LINK_JOBS_SOURCE}), ${HEAVY_JOBS} heavy compile jobs (${HEAVY_JOBS_SOURCE}) =="
+echo "== build.sh: building (${BUILD_TYPE}) with ninja -j${JOBS} (${JOBS_SOURCE}), ${LINK_JOBS} link jobs (${LINK_JOBS_SOURCE}), ${HEAVY_JOBS} heavy compile jobs (${HEAVY_JOBS_SOURCE}), memory lock ${MEMORY_LOCK} =="
 echo "+ cd ${BUILD_DIR}"
 echo "+ ninja -j${JOBS}${BUILD_TARGETS[*]:+ ${BUILD_TARGETS[*]}}"
 if [[ -n "${CI:-}" ]]; then free -m; fi

@@ -336,11 +336,26 @@ jobs. Override it with `NATRON_LINK_JOBS=<n>`. The depth is baked into the
 generated build files, so a changed value (including a changed derived one)
 reconfigures the tree.
 
-The OpenVDB, Pyro and tracker translation units peak at 2.5-3.5 GB each, so they
-compile in a second ninja pool, `natron_heavy` (CMake 4.2+ for per-source pools).
-Its default is the same memory-derived value as the link pool; override it with
-`NATRON_HEAVY_COMPILE_JOBS=<n>`. Under `CI` the build also logs memory every 30 s
-and writes each compile's peak RSS to `build/<preset>/tu-memory.tsv`.
+Every translation unit known to peak above 2 GB (the OpenVDB, Pyro, tracker and
+heavier USD sources) compiles in a second ninja pool, `natron_heavy` (CMake 4.2+
+for per-source pools); `natron_pool_heavy_sources` in each directory's
+`CMakeLists.txt` lists them. Its default is the same memory-derived value as the
+link pool; override it with `NATRON_HEAVY_COMPILE_JOBS=<n>`.
+
+The pool cannot stop a source above 5 GB (`natron_pool_huge_sources`:
+`Geo/GeoVDBConvert.cpp`, `Nodes/Geometry/VDBAnalysis.cpp`, `Gui/SceneViewport.cpp`)
+running beside another pooled one. With `NATRON_COMPILE_MEMORY_LOCK=1` (set in CI)
+the build configures `-DNATRON_COMPILE_MEMORY_LOCK=ON`, CMake writes
+`build/<preset>/natron-compile-weights.tsv` from the two lists, and
+`tools/ci/tu-memory-launcher.sh` (in the compiler launcher chain) makes every
+listed compile take `flock` tokens from a two-token semaphore in the build
+directory first: a huge source takes both, a heavy one takes one. A compile
+waiting for a token still occupies its ninja slot. The huge sources also build
+with `-fno-var-tracking-assignments` at RelWithDebInfo under GCC, in every build,
+since it cuts their memory without changing the generated code.
+
+Under `CI` the build also logs memory every 30 s and writes each compile's peak
+RSS to `build/<preset>/tu-memory.tsv`.
 
 Edits to `Global/Enums.h` or `Global/GlobalDefines.h` recompile essentially
 every translation unit (~380 objects); batch such changes rather than

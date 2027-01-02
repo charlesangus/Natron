@@ -58,6 +58,12 @@ list(APPEND NatronGui_SOURCES
     GuiResources.qrc
 )
 add_library(NatronGui STATIC ${NatronGui_HEADERS} ${NatronGui_SOURCES})
+natron_pool_heavy_sources(
+    GeoDisplay.cpp
+)
+natron_pool_huge_sources(
+    SceneViewport.cpp
+)
 
 # Adding an icon PNG to this directory is enough; no qrc edit is needed.
 # CONFIGURE_DEPENDS re-runs the glob at build time so a new file triggers regeneration.

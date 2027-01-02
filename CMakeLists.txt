@@ -42,25 +42,57 @@ if(NATRON_LINK_JOBS)
     set(CMAKE_JOB_POOL_LINK natron_link)
 endif()
 
-set(NATRON_HEAVY_COMPILE_JOBS "" CACHE STRING "Maximum concurrent compiles of the memory-hungry OpenVDB and tracker sources (Ninja, CMake 4.2+ only); empty leaves them unlimited")
+set(NATRON_HEAVY_COMPILE_JOBS "" CACHE STRING "Maximum concurrent compiles of the memory-hungry (over 2 GB) sources (Ninja, CMake 4.2+ only); empty leaves them unlimited")
 
 if(NATRON_HEAVY_COMPILE_JOBS)
     set_property(GLOBAL APPEND PROPERTY JOB_POOLS natron_heavy=${NATRON_HEAVY_COMPILE_JOBS})
 endif()
 
-# Each of these translation units peaks at 2.5-3.5 GB, and cold they sort next to each other,
-# so an unpooled -j4 build can have four running at once. Source properties are
-# per-directory: call this from the directory that creates the target.
+option(NATRON_COMPILE_MEMORY_LOCK "Make the memory-hungry compiles share two tokens through tools/ci/tu-memory-launcher.sh: a huge source takes both, a heavy one takes one" OFF)
+
+# The launcher runs from the build directory, where ninja runs every compile, and locks only
+# while this file exists, so a tree configured without the option compiles unthrottled.
+set(NATRON_COMPILE_WEIGHTS_FILE "${CMAKE_BINARY_DIR}/natron-compile-weights.tsv")
+if(NATRON_COMPILE_MEMORY_LOCK)
+    file(WRITE "${NATRON_COMPILE_WEIGHTS_FILE}" "")
+else()
+    file(REMOVE "${NATRON_COMPILE_WEIGHTS_FILE}")
+endif()
+
+if(NATRON_HEAVY_COMPILE_JOBS AND CMAKE_VERSION VERSION_LESS 4.2)
+    message(STATUS "NATRON_HEAVY_COMPILE_JOBS needs CMake 4.2 for per-source job pools; compiles are not limited")
+endif()
+
+function(_natron_weigh_sources out weight)
+    file(GLOB sources CONFIGURE_DEPENDS ${ARGN})
+    if(NATRON_HEAVY_COMPILE_JOBS AND NOT CMAKE_VERSION VERSION_LESS 4.2)
+        set_property(SOURCE ${sources} PROPERTY JOB_POOL_COMPILE natron_heavy)
+    endif()
+    if(NATRON_COMPILE_MEMORY_LOCK)
+        foreach(source IN LISTS sources)
+            file(APPEND "${NATRON_COMPILE_WEIGHTS_FILE}" "${weight}\t${source}\n")
+        endforeach()
+    endif()
+    set(${out} ${sources} PARENT_SCOPE)
+endfunction()
+
+# Each of these translation units peaks above 2 GB at RelWithDebInfo, and cold they sort next
+# to each other, so an unpooled -j4 build can have four running at once.
+# Source properties are per-directory: call this from the directory that creates the target.
 function(natron_pool_heavy_sources)
-    if(NOT NATRON_HEAVY_COMPILE_JOBS)
-        return()
-    endif()
-    if(CMAKE_VERSION VERSION_LESS 4.2)
-        message(STATUS "NATRON_HEAVY_COMPILE_JOBS needs CMake 4.2 for per-source job pools; compiles are not limited")
-        return()
-    endif()
-    file(GLOB heavy_sources CONFIGURE_DEPENDS ${ARGN})
-    set_property(SOURCE ${heavy_sources} PROPERTY JOB_POOL_COMPILE natron_heavy)
+    _natron_weigh_sources(sources 1 ${ARGN})
+endfunction()
+
+# Sources peaking above 5 GB. Two of them, or one beside a 4.5 GB heavy source, overrun a 16 GB
+# runner, which the pool alone cannot prevent, so under NATRON_COMPILE_MEMORY_LOCK each runs
+# with no other pooled compile. Their cc1plus memory is largely GCC's variable-location
+# tracking; dropping that keeps -g line tables and types and leaves the generated code unchanged,
+# so it applies to every RelWithDebInfo build and local objects stay identical to CI's.
+# A source both here and in natron_pool_heavy_sources counts as huge.
+function(natron_pool_huge_sources)
+    _natron_weigh_sources(sources 2 ${ARGN})
+    set_property(SOURCE ${sources} APPEND PROPERTY COMPILE_OPTIONS
+        $<$<AND:$<CXX_COMPILER_ID:GNU>,$<CONFIG:RelWithDebInfo>>:-fno-var-tracking-assignments>)
 endfunction()
 
 if(NOT DEFINED CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")

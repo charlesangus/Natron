@@ -467,6 +467,20 @@ natron_pool_heavy_sources(
     Native/PyroSolver_Test.cpp
     Native/PyroSideInputCache_Test.cpp
     Native/PyroForceNodes_Test.cpp
+    Native/KnobLabels_Test.cpp
+    Native/NativePluginList_Test.cpp
+    Native/VDBActivate_Test.cpp
+    Native/VDBAnalysisMinMax_Test.cpp
+    Native/VolumeFilterNodes_Test.cpp
+    Scene/GeoVDBBridge_Test.cpp
+    Scene/MaterialReader_Test.cpp
+    Scene/NatronUtility_Test.cpp
+    Scene/ProgressiveRender_Test.cpp
+    Scene/USDProject3D_Test.cpp
+    Scene/USDRender_Test.cpp
+    Scene/USDRenderCycles_Test.cpp
+    Scene/VolumeRender_Test.cpp
+    SceneViewportCamera_Test.cpp
 )
 add_dependencies(Tests NatronRenderer)
 target_link_libraries(Tests

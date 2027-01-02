@@ -140,6 +140,7 @@ jobs:
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
       NATRON_LINK_JOBS: 1
       NATRON_HEAVY_COMPILE_JOBS: 2
+      NATRON_COMPILE_MEMORY_LOCK: 1
 
     steps:
       - name: Checkout branch
@@ -299,6 +300,7 @@ jobs:
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
       NATRON_LINK_JOBS: 1
       NATRON_HEAVY_COMPILE_JOBS: 2
+      NATRON_COMPILE_MEMORY_LOCK: 1
 
     steps:
       - name: Checkout branch

@@ -94,6 +94,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/OverlayMapScale.h"
 #include "Gui/Shaders.h"
 #include "Gui/StaleCueLook.h"
 #include "Gui/TabWidget.h"
@@ -4947,6 +4948,32 @@ ViewerGL::getPixelScale(double & xScale,
 }
 
 void
+ViewerGL::getOverlayPixelScale(double& xScale,
+                               double& yScale) const
+{
+    std::pair<double, double> scale;
+    getPixelScale(scale.first, scale.second);
+    if (_imp->overlayPlacementActive) {
+        scale = overlayEffectivePixelScale(scale, _imp->overlayPlacement);
+    }
+    xScale = scale.first;
+    yScale = scale.second;
+}
+
+void
+ViewerGL::setOverlayPlacementMatrix(const double* matrix)
+{
+    std::copy(matrix, matrix + 16, _imp->overlayPlacement);
+    _imp->overlayPlacementActive = true;
+}
+
+void
+ViewerGL::clearOverlayPlacementMatrix()
+{
+    _imp->overlayPlacementActive = false;
+}
+
+void
 ViewerGL::setPixelScaleOverride(double xScale,
                                 double yScale)
 {
@@ -5076,7 +5103,7 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
         }
     };
 
-    const NodeOverlayRenderer::PassState* pass = (_imp->drawListBatchDepth > 0) ? &_imp->drawListPass : nullptr;
+    const NodeOverlayRenderer::PassState* pass = _imp->drawListBatch.passOpen() ? &_imp->drawListPass : nullptr;
     if (_imp->overlaySurfaceMapping.active) {
         mapUpdateMs = drawOverlayDrawListOnSurfaces(list, state);
         noteDispatch();
@@ -5139,35 +5166,28 @@ ViewerGL::beginDrawListBatch()
 {
     assert(qApp && qApp->thread() == QThread::currentThread());
     assert(QOpenGLContext::currentContext() == context());
-    if (_imp->drawListBatchDepth++ > 0) {
-        return;
+    if (_imp->drawListBatch.begin(_imp->collectingOverlays)) {
+        NodeOverlayRenderer::beginPass(&_imp->drawListPass, this);
     }
-    NodeOverlayRenderer::beginPass(&_imp->drawListPass, this);
 }
 
 void
 ViewerGL::endDrawListBatch()
 {
     assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(_imp->drawListBatchDepth > 0);
-    if (_imp->drawListBatchDepth <= 0) {
-        return;
+    assert(_imp->drawListBatch.depth() > 0);
+    if (_imp->drawListBatch.end()) {
+        NodeOverlayRenderer::endPass(&_imp->drawListPass);
     }
-    if (--_imp->drawListBatchDepth > 0) {
-        return;
-    }
-    NodeOverlayRenderer::endPass(&_imp->drawListPass);
 }
 
 void
 ViewerGL::closeOpenDrawListBatch()
 {
-    assert(_imp->drawListBatchDepth == 0);
-    if (_imp->drawListBatchDepth <= 0) {
-        return;
+    assert(_imp->drawListBatch.depth() == 0);
+    if (_imp->drawListBatch.closeAll()) {
+        NodeOverlayRenderer::endPass(&_imp->drawListPass);
     }
-    _imp->drawListBatchDepth = 0;
-    NodeOverlayRenderer::endPass(&_imp->drawListPass);
 }
 
 void
@@ -5236,7 +5256,7 @@ ViewerGL::drawOverlayDrawListOnSurfaces(const OverlayDrawList& list,
     glPushMatrix();
     glLoadMatrixd(_imp->overlaySurfaceMapping.modelview);
     // Only the modelview changes, which an open pass allows.
-    const NodeOverlayRenderer::PassState* pass = (_imp->drawListBatchDepth > 0) ? &_imp->drawListPass : nullptr;
+    const NodeOverlayRenderer::PassState* pass = _imp->drawListBatch.passOpen() ? &_imp->drawListPass : nullptr;
     drawWithProbe(*renderer, mapped->view, state, this, pass);
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();

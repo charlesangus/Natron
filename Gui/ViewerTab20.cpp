@@ -121,6 +121,26 @@ transformToOpenGLMatrix(const Transform::Matrix3x3& mat,
     oglMat[3] = mat.g; oglMat[7] = mat.h; oglMat[11] = 0; oglMat[15] = mat.i;
 }
 
+namespace {
+class OverlayPlacementScope {
+public:
+    OverlayPlacementScope(ViewerGL* viewer,
+                          const GLdouble* matrix)
+        : _viewer(viewer)
+    {
+        _viewer->setOverlayPlacementMatrix(matrix);
+    }
+
+    ~OverlayPlacementScope()
+    {
+        _viewer->clearOverlayPlacementMatrix();
+    }
+
+private:
+    ViewerGL* _viewer;
+};
+} // anon namespace
+
 void
 ViewerTab::drawOverlays(double time,
                         const RenderScale & renderScale) const
@@ -244,15 +264,22 @@ ViewerTab::drawOverlays(double time,
         }
         const bool transformed = !placement.matrix.isIdentity();
         GLfloat oldMat[16];
+        GLdouble oglMat[16];
+        std::unique_ptr<OverlayPlacementScope> placementScope;
         if (transformed) {
-            GLdouble oglMat[16];
             transformToOpenGLMatrix(placement.matrix, oglMat);
             glMatrixMode(GL_MODELVIEW);
             glGetFloatv(GL_MODELVIEW_MATRIX, oldMat);
             glMultMatrixd(oglMat);
+            // A mapped draw list is drawn under the modelview from before this multiply, so the
+            // matrix does not scale it; the chain's mappers size their own sampling.
+            if (!mapped) {
+                placementScope.reset(new OverlayPlacementScope(_imp->viewer, oglMat));
+            }
         }
 
         drawEffect();
+        placementScope.reset();
 
         if (transformed) {
             glMatrixMode(GL_MODELVIEW);

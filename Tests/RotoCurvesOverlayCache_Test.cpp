@@ -71,6 +71,8 @@ class RecordingViewport
 public:
     std::vector<const OverlayDrawList*> drawn;
     double pixelSize = 1.;
+    // getOverlayPixelScale() over getPixelScale(), as under a downstream transform.
+    double overlayFactor = 1.;
 
     virtual void swapOpenGLBuffers() OVERRIDE FINAL { }
 
@@ -86,6 +88,12 @@ public:
     {
         xScale = pixelSize;
         yScale = pixelSize;
+    }
+
+    virtual void getOverlayPixelScale(double& xScale, double& yScale) const OVERRIDE FINAL
+    {
+        xScale = pixelSize * overlayFactor;
+        yScale = pixelSize * overlayFactor;
     }
 
 #ifdef OFX_EXTENSIONS_NATRON
@@ -1112,6 +1120,48 @@ TEST_F(RotoCurvesOverlayCacheTest, ZoomPastAPixelSizeStepRebuildsTheLists)
     _viewport.pixelSize = 1.;
     EXPECT_EQ(3u, redraw());
     EXPECT_EQ(0u, redraw());
+}
+
+// The curves are as dense as the overlay pixel scale asks, whatever the viewport's own pixel
+// scale, and the caches follow a change of it without any key of their own.
+TEST_F(RotoCurvesOverlayCacheTest, CurveDensityFollowsTheOverlayPixelScale)
+{
+    const int sides = 4;
+    redraw();
+    EXPECT_EQ(0u, redraw());
+    BezierOverlayPolygonsConstPtr plain = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(plain != nullptr);
+    EXPECT_EQ(40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(plain->curve, sides));
+    const std::vector<U64> plainHashes = drawnHashes();
+
+    _viewport.overlayFactor = 0.5;
+    EXPECT_EQ(3u, redraw());
+    EXPECT_EQ(0u, redraw());
+    BezierOverlayPolygonsConstPtr dense = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(dense != nullptr);
+    EXPECT_NE(plain.get(), dense.get());
+    EXPECT_EQ(2 * pointsPerSegment(plain->curve, sides), pointsPerSegment(dense->curve, sides));
+    EXPECT_EQ(2 * pointsPerSegment(plain->feather, sides), pointsPerSegment(dense->feather, sides));
+    const std::vector<U64> denseHashes = drawnHashes();
+    ASSERT_EQ(plainHashes.size(), denseHashes.size());
+    for (std::size_t i = 0; i < plainHashes.size(); ++i) {
+        EXPECT_NE(plainHashes[i], denseHashes[i]) << i;
+    }
+
+    _viewport.overlayFactor = 2.;
+    EXPECT_EQ(3u, redraw());
+    BezierOverlayPolygonsConstPtr sparse = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(sparse != nullptr);
+    EXPECT_EQ(40 / (2 * Bezier::kOverlayPixelsPerPoint), pointsPerSegment(sparse->curve, sides));
+
+    _viewport.overlayFactor = 1.;
+    EXPECT_EQ(3u, redraw());
+    EXPECT_EQ(0u, redraw());
+    BezierOverlayPolygonsConstPtr back = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(back != nullptr);
+    EXPECT_EQ(plain->curve, back->curve);
+    EXPECT_EQ(plain->feather, back->feather);
+    EXPECT_EQ(plainHashes, drawnHashes());
 }
 
 // A segment gets about one point per kOverlayPixelsPerPoint screen pixels of its length, within

@@ -548,3 +548,75 @@ TEST_F(NodeOverlayRendererTest, ListsDrawTheSamePixelsInOnePassAsAlone)
         renderer.releaseGLResources();
     }
 }
+
+TEST(DrawListBatchGate, NestedPairWhileCollectingOpensNothing)
+{
+    DrawListBatchGate gate;
+    EXPECT_FALSE(gate.begin(true));
+    EXPECT_FALSE(gate.begin(true));
+    EXPECT_FALSE(gate.passOpen());
+    EXPECT_FALSE(gate.end());
+    EXPECT_FALSE(gate.end());
+    EXPECT_EQ(0, gate.depth());
+    EXPECT_FALSE(gate.passOpen());
+}
+
+TEST(DrawListBatchGate, NestedPairOutsideCollectingOpensAndClosesOnce)
+{
+    DrawListBatchGate gate;
+    EXPECT_TRUE(gate.begin(false));
+    EXPECT_FALSE(gate.begin(false));
+    EXPECT_TRUE(gate.passOpen());
+    EXPECT_EQ(2, gate.depth());
+    EXPECT_FALSE(gate.end());
+    EXPECT_TRUE(gate.passOpen());
+    EXPECT_TRUE(gate.end());
+    EXPECT_EQ(0, gate.depth());
+    EXPECT_FALSE(gate.passOpen());
+    EXPECT_FALSE(gate.end());
+    EXPECT_EQ(0, gate.depth());
+}
+
+TEST(DrawListBatchGate, PassOpenedBeforeCollectionIsClosedDuringIt)
+{
+    DrawListBatchGate gate;
+    EXPECT_TRUE(gate.begin(false));
+    EXPECT_FALSE(gate.begin(true));
+    EXPECT_FALSE(gate.end());
+    EXPECT_TRUE(gate.passOpen());
+    EXPECT_TRUE(gate.end());
+    EXPECT_FALSE(gate.passOpen());
+}
+
+TEST(DrawListBatchGate, BatchBegunWhileCollectingStaysClosedAfterIt)
+{
+    DrawListBatchGate gate;
+    EXPECT_FALSE(gate.begin(true));
+    EXPECT_FALSE(gate.begin(false));
+    EXPECT_FALSE(gate.passOpen());
+    EXPECT_FALSE(gate.end());
+    EXPECT_FALSE(gate.end());
+    EXPECT_EQ(0, gate.depth());
+
+    EXPECT_TRUE(gate.begin(false));
+    EXPECT_TRUE(gate.end());
+}
+
+TEST(DrawListBatchGate, CloseAllClosesOnlyAnOpenedPass)
+{
+    DrawListBatchGate gate;
+    EXPECT_FALSE(gate.closeAll());
+
+    EXPECT_FALSE(gate.begin(true));
+    EXPECT_FALSE(gate.begin(true));
+    EXPECT_FALSE(gate.closeAll());
+    EXPECT_EQ(0, gate.depth());
+
+    EXPECT_TRUE(gate.begin(false));
+    EXPECT_FALSE(gate.begin(false));
+    EXPECT_TRUE(gate.closeAll());
+    EXPECT_EQ(0, gate.depth());
+    EXPECT_FALSE(gate.passOpen());
+    EXPECT_FALSE(gate.end());
+    EXPECT_FALSE(gate.closeAll());
+}

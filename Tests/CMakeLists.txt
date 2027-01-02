@@ -640,6 +640,7 @@ set(GuiTests_SOURCES
     NodeGuiForcedBadge_Test.cpp
     NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
+    OverlayMapScale_Test.cpp
     OverflowBar_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp

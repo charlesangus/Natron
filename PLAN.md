@@ -994,7 +994,7 @@ future core work has solid ground to build on.
 | M917 | NodeGroup Input Order Survives Load | done | M482 | natron-executor-6 | E14 |  |  | [M917-nodegroup-input-order-survives-load.md](PLAN/MILESTONES/M917-nodegroup-input-order-survives-load.md) |
 | M918 | Island Load Below Stall | todo | - |  | E9 | F60 |  | [M918-island-load-below-stall.md](PLAN/MILESTONES/M918-island-load-below-stall.md) |
 | M919 | Zero-Net Gizmo Drag Inserts Nothing | done | M879 | natron-executor-2 | E9 | F59 |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
-| M920 | GeoSolverEnd Commit Race | todo | M841 |  | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |
+| M920 | GeoSolverEnd Commit Race | doing | M841 | natron-executor-6 | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |
 | M921 | Empty Prim Pattern Warning | done | M664 | natron-executor-6 | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
 | M922 | NetworkBuilder Panels Open On Controls | done | M482 | natron-executor-2 | E10 | F51 |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
 | M923 | Pyro Ground Plane And Collider Fixes | done | M545 | natron-executor-8 | E22 | F35 |  | [M923-pyro-ground-plane-and-collider-fixes.md](PLAN/MILESTONES/M923-pyro-ground-plane-and-collider-fixes.md) |

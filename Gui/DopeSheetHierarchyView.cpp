@@ -564,10 +564,13 @@ HierarchyViewPrivate::drawPluginIconArea(QPainter *p,
         QPixmap pix;
         const QString qIconPath = QString::fromUtf8(iconFilePath.c_str());
         const bool isSvg = ThemedIcon::isSvgPath(qIconPath);
+        int r, g, b;
+        appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
+        const QColor frameColor(r, g, b);
         if (isSvg) {
             const qreal dpr = p->device()->devicePixelRatioF();
             const int deviceSize = qRound(NATRON_MEDIUM_BUTTON_ICON_SIZE * dpr);
-            pix = ThemedIcon::cachedDevicePixmap(qIconPath, NATRON_MEDIUM_BUTTON_ICON_SIZE, deviceSize, ThemedIcon::themeTextColor());
+            pix = ThemedIcon::cachedDevicePixmap(qIconPath, NATRON_MEDIUM_BUTTON_ICON_SIZE, deviceSize, ThemedIcon::contrastingLineColor(frameColor));
         }
 
         if (isSvg ? !pix.isNull() : pix.load(qIconPath)) {
@@ -581,9 +584,7 @@ HierarchyViewPrivate::drawPluginIconArea(QPainter *p,
             areaRect.setWidth(pixSize.width() + 4);
             areaRect.moveRight( rowRect.right() );
 
-            int r, g, b;
-            appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
-            p->fillRect( areaRect, QColor(r, g, b) );
+            p->fillRect(areaRect, frameColor);
 
             QRect pluginAreaRect = rowRect;
             pluginAreaRect.setSize(pixSize);

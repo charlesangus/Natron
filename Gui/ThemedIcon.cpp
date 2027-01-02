@@ -83,14 +83,49 @@ ThemedIcon::strokeWidthFor(int logicalSize)
     return std::min(kMaxStrokeWidth, STROKE_WIDTH * kStrokeHoldSize / logicalSize);
 }
 
+const std::vector<QColor>&
+ThemedIcon::accentPalette()
+{
+    static const std::vector<QColor> palette = {
+        QColor(0xff, 0x2a, 0x3d),
+        QColor(0x14, 0xa0, 0x2a),
+        QColor(0x2b, 0x86, 0xff),
+    };
+
+    return palette;
+}
+
+bool
+ThemedIcon::isAccentColor(const QColor& color)
+{
+    const QColor rgb = color.toRgb();
+    const std::vector<QColor>& palette = accentPalette();
+
+    return (rgb.alpha() == 255) && std::find(palette.begin(), palette.end(), rgb) != palette.end();
+}
+
+QColor
+ThemedIcon::dimmedAccent(const QColor& accent,
+                         const QColor& base)
+{
+    return blend40Percent(base, accent);
+}
+
 namespace {
 QByteArray
 recolorWithStroke(const QByteArray& svgData,
                   const QColor& color,
-                  double strokeWidth)
+                  double strokeWidth,
+                  const QColor& dimAccentsTowards)
 {
     QByteArray result = svgData;
 
+    // Accents go first, so lines drawn in a colour that equals an accent keep it.
+    if (dimAccentsTowards.isValid()) {
+        for (const QColor& accent : ThemedIcon::accentPalette()) {
+            result.replace(accent.name().toLatin1(), ThemedIcon::dimmedAccent(accent, dimAccentsTowards).name().toLatin1());
+        }
+    }
     result.replace("currentColor", color.name().toLatin1());
 
     const QByteArray stroke = "stroke-width=\"" + QByteArray::number(strokeWidth) + "\"";
@@ -104,7 +139,7 @@ QByteArray
 ThemedIcon::recolor(const QByteArray& svgData,
                     const QColor& color)
 {
-    return recolorWithStroke(svgData, color, STROKE_WIDTH);
+    return recolorWithStroke(svgData, color, STROKE_WIDTH, QColor());
 }
 
 QByteArray
@@ -112,7 +147,16 @@ ThemedIcon::recolor(const QByteArray& svgData,
                     const QColor& color,
                     int logicalSize)
 {
-    return recolorWithStroke(svgData, color, strokeWidthFor(logicalSize));
+    return recolorWithStroke(svgData, color, strokeWidthFor(logicalSize), QColor());
+}
+
+QByteArray
+ThemedIcon::recolor(const QByteArray& svgData,
+                    const QColor& color,
+                    int logicalSize,
+                    const QColor& dimAccentsTowards)
+{
+    return recolorWithStroke(svgData, color, strokeWidthFor(logicalSize), dimAccentsTowards);
 }
 
 namespace {
@@ -122,7 +166,8 @@ QPixmap
 rasterizeSvg(const QString& resourcePath,
              int strokeLogicalSize,
              int deviceSize,
-             const QColor& color)
+             const QColor& color,
+             const QColor& dimAccentsTowards)
 {
     QFile file(resourcePath);
 
@@ -131,7 +176,7 @@ rasterizeSvg(const QString& resourcePath,
     }
     ++gSvgRenderCount;
 
-    QSvgRenderer renderer(ThemedIcon::recolor(file.readAll(), color, strokeLogicalSize));
+    QSvgRenderer renderer(ThemedIcon::recolor(file.readAll(), color, strokeLogicalSize, dimAccentsTowards));
     if (!renderer.isValid()) {
         return QPixmap();
     }
@@ -151,9 +196,10 @@ QPixmap
 ThemedIcon::renderPixmap(const QString& resourcePath,
                          int logicalSize,
                          const QColor& color,
-                         double dpr)
+                         double dpr,
+                         const QColor& dimAccentsTowards)
 {
-    QPixmap pix = rasterizeSvg(resourcePath, logicalSize, (int)std::lround(logicalSize * dpr), color);
+    QPixmap pix = rasterizeSvg(resourcePath, logicalSize, (int)std::lround(logicalSize * dpr), color, dimAccentsTowards);
 
     if (!pix.isNull()) {
         pix.setDevicePixelRatio(dpr);
@@ -166,13 +212,14 @@ QPixmap
 ThemedIcon::cachedPixmap(const QString& resourcePath,
                          int logicalSize,
                          const QColor& color,
-                         double dpr)
+                         double dpr,
+                         const QColor& dimAccentsTowards)
 {
-    const QString key = pixmapCacheKey(resourcePath, logicalSize, color, dpr);
+    const QString key = pixmapCacheKey(resourcePath, logicalSize, color, dpr, dimAccentsTowards);
     QPixmap pix;
 
     if (!QPixmapCache::find(key, &pix)) {
-        pix = renderPixmap(resourcePath, logicalSize, color, dpr);
+        pix = renderPixmap(resourcePath, logicalSize, color, dpr, dimAccentsTowards);
         QPixmapCache::insert(key, pix);
     }
 
@@ -183,18 +230,26 @@ QPixmap
 ThemedIcon::renderDevicePixmap(const QString& resourcePath,
                                int strokeLogicalSize,
                                int deviceSize,
-                               const QColor& color)
+                               const QColor& color,
+                               const QColor& dimAccentsTowards)
 {
-    return rasterizeSvg(resourcePath, strokeLogicalSize, deviceSize, color);
+    return rasterizeSvg(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards);
 }
 
 QString
 ThemedIcon::devicePixmapCacheKey(const QString& resourcePath,
                                  int strokeLogicalSize,
                                  int deviceSize,
-                                 const QColor& color)
+                                 const QColor& color,
+                                 const QColor& dimAccentsTowards)
 {
-    return QString::fromUtf8("device:") + resourcePath + QLatin1Char('@') + QString::number(strokeLogicalSize) + QLatin1Char('@') + QString::number(deviceSize) + QLatin1Char('@') + color.name();
+    QString key = QString::fromUtf8("device:") + resourcePath + QLatin1Char('@') + QString::number(strokeLogicalSize) + QLatin1Char('@') + QString::number(deviceSize) + QLatin1Char('@') + color.name();
+
+    if (dimAccentsTowards.isValid()) {
+        key += QString::fromUtf8("@dim") + dimAccentsTowards.name();
+    }
+
+    return key;
 }
 
 bool
@@ -202,22 +257,24 @@ ThemedIcon::findCachedDevicePixmap(const QString& resourcePath,
                                    int strokeLogicalSize,
                                    int deviceSize,
                                    const QColor& color,
+                                   const QColor& dimAccentsTowards,
                                    QPixmap* pix)
 {
-    return QPixmapCache::find(devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color), pix);
+    return QPixmapCache::find(devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards), pix);
 }
 
 QPixmap
 ThemedIcon::cachedDevicePixmap(const QString& resourcePath,
                                int strokeLogicalSize,
                                int deviceSize,
-                               const QColor& color)
+                               const QColor& color,
+                               const QColor& dimAccentsTowards)
 {
-    const QString key = devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color);
+    const QString key = devicePixmapCacheKey(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards);
     QPixmap pix;
 
     if (!QPixmapCache::find(key, &pix)) {
-        pix = renderDevicePixmap(resourcePath, strokeLogicalSize, deviceSize, color);
+        pix = renderDevicePixmap(resourcePath, strokeLogicalSize, deviceSize, color, dimAccentsTowards);
         if (!pix.isNull()) {
             QPixmapCache::insert(key, pix);
         }
@@ -253,22 +310,75 @@ ThemedIcon::themeSelectionColor()
 }
 
 QColor
-ThemedIcon::themeDisabledColor()
+ThemedIcon::themeBaseColor()
 {
     double r, g, b;
 
     appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
 
-    return blend40Percent(toQColor(r, g, b), themeTextColor());
+    return toQColor(r, g, b);
+}
+
+QColor
+ThemedIcon::themeDisabledColor()
+{
+    return blend40Percent(themeBaseColor(), themeTextColor());
+}
+
+namespace {
+double
+srgbChannelToLinear(double c)
+{
+    return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+} // anon namespace
+
+double
+ThemedIcon::relativeLuminance(const QColor& c)
+{
+    return 0.2126 * srgbChannelToLinear(c.redF())
+        + 0.7152 * srgbChannelToLinear(c.greenF())
+        + 0.0722 * srgbChannelToLinear(c.blueF());
+}
+
+ThemedIcon::LineVariantEnum
+ThemedIcon::lineVariantFor(const QColor& background)
+{
+    return relativeLuminance(background) > 0.179 ? eLineVariantDark : eLineVariantLight;
+}
+
+QColor
+ThemedIcon::lineVariantColor(LineVariantEnum variant)
+{
+    return (variant == eLineVariantDark) ? QColor(0, 0, 0, 255) : QColor(255, 255, 255, 255);
+}
+
+QColor
+ThemedIcon::contrastingLineColor(const QColor& background)
+{
+    return lineVariantColor(lineVariantFor(background));
+}
+
+QColor
+ThemedIcon::disabledLineColor(const QColor& background)
+{
+    return blend40Percent(background, contrastingLineColor(background));
 }
 
 QString
 ThemedIcon::pixmapCacheKey(const QString& resourcePath,
                            int logicalSize,
                            const QColor& color,
-                           double dpr)
+                           double dpr,
+                           const QColor& dimAccentsTowards)
 {
-    return resourcePath + QLatin1Char('@') + QString::number(logicalSize) + QLatin1Char('@') + color.name() + QLatin1Char('@') + QString::number(dpr);
+    QString key = resourcePath + QLatin1Char('@') + QString::number(logicalSize) + QLatin1Char('@') + color.name() + QLatin1Char('@') + QString::number(dpr);
+
+    if (dimAccentsTowards.isValid()) {
+        key += QString::fromUtf8("@dim") + dimAccentsTowards.name();
+    }
+
+    return key;
 }
 
 QPixmap
@@ -389,9 +499,11 @@ private:
         const bool hasOnGlyph = !_onPath.isEmpty();
         const QString& path = (state == QIcon::On && hasOnGlyph) ? _onPath : _offPath;
         QColor color;
+        QColor dimAccentsTowards;
 
         if (mode == QIcon::Disabled) {
             color = ThemedIcon::themeDisabledColor();
+            dimAccentsTowards = ThemedIcon::themeBaseColor();
         } else if (_selectionColored) {
             color = ThemedIcon::themeSelectionColor();
         } else if ((state == QIcon::On) && !hasOnGlyph && (mode != QIcon::Selected)) {
@@ -401,7 +513,7 @@ private:
         }
 
         if (!_raster) {
-            return ThemedIcon::cachedPixmap(path, logicalSize, color, scale);
+            return ThemedIcon::cachedPixmap(path, logicalSize, color, scale, dimAccentsTowards);
         }
 
         const QString key = QString::fromUtf8("tint:") + ThemedIcon::pixmapCacheKey(path, logicalSize, color, scale);

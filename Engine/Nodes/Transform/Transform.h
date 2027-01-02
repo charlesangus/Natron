@@ -83,7 +83,7 @@ inline constexpr NodeSpec kTransformNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_TRANSFORM,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/Transform.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Transform.svg",
     .inputs = kTransformInputs,
 };
 

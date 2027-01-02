@@ -82,7 +82,7 @@ constexpr NodeSpec kRawDemosaicNodeSpec = {
     .grouping = PLUGIN_GROUP_RAW,
     .majorVersion = PLUGIN_MAJOR_NATRON_RAWDEMOSAIC,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWDEMOSAIC ".png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWDEMOSAIC ".svg",
     .outputKind = eDataKindImage,
     .inputs = kRawDemosaicInputs,
 };

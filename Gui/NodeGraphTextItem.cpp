@@ -182,11 +182,11 @@ static QColor
 inputNameTextColor(const QColor& behind)
 {
     const QColor preferred = preferredLabelTextColor();
-    const double a = NodeGui::wcagRelativeLuminance(preferred);
-    const double b = NodeGui::wcagRelativeLuminance(behind);
+    const double a = ThemedIcon::relativeLuminance(preferred);
+    const double b = ThemedIcon::relativeLuminance(behind);
     const double contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
 
-    return (contrast >= kInputNameMinContrast) ? preferred : NodeGui::contrastingLabelTextColor(behind);
+    return (contrast >= kInputNameMinContrast) ? preferred : ThemedIcon::contrastingLineColor(behind);
 }
 
 static const double kInputNamePlateOpacity = 0.75;
@@ -292,6 +292,7 @@ NodeGraphPixmapItem::NodeGraphPixmapItem(NodeGraph* graph,
     , _graph(graph)
     , _hiddenAtLowDetail(false)
     , _svgLogicalSize(0)
+    , _svgDisabled(false)
     , _requestedDeviceSize(0)
     , _settling(false)
 {
@@ -329,13 +330,57 @@ NodeGraphPixmapItem::setSvgIcon(const QString& path,
     update();
 
     // The size it is drawn at with the graph unzoomed, which the first paint needs anyway.
-    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, unzoomedDeviceSize(), ThemedIcon::themeTextColor()).isNull()) {
+    if (ThemedIcon::cachedDevicePixmap(path, _svgLogicalSize, unzoomedDeviceSize(), svgLineColor(), svgAccentDimColor()).isNull()) {
         clearSvgIcon();
 
         return false;
     }
 
     return true;
+}
+
+void
+NodeGraphPixmapItem::setSvgBackground(const QColor& background)
+{
+    if (background == _svgBackground) {
+        return;
+    }
+    _svgBackground = background;
+    if (!_svgPath.isEmpty()) {
+        update();
+    }
+}
+
+void
+NodeGraphPixmapItem::setSvgDisabled(bool disabled)
+{
+    if (disabled == _svgDisabled) {
+        return;
+    }
+    _svgDisabled = disabled;
+    if (!_svgPath.isEmpty()) {
+        update();
+    }
+}
+
+QColor
+NodeGraphPixmapItem::svgLineColor() const
+{
+    if (_svgDisabled) {
+        return _svgBackground.isValid() ? ThemedIcon::disabledLineColor(_svgBackground) : ThemedIcon::themeDisabledColor();
+    }
+
+    return _svgBackground.isValid() ? ThemedIcon::contrastingLineColor(_svgBackground) : ThemedIcon::themeTextColor();
+}
+
+QColor
+NodeGraphPixmapItem::svgAccentDimColor() const
+{
+    if (!_svgDisabled) {
+        return QColor();
+    }
+
+    return _svgBackground.isValid() ? _svgBackground : ThemedIcon::themeBaseColor();
 }
 
 void
@@ -402,7 +447,8 @@ NodeGraphPixmapItem::unzoomedDeviceSize() const
 
 QPixmap
 NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
-                                  const QColor& color) const
+                                  const QColor& color,
+                                  const QColor& accentDim) const
 {
     QPixmap pix;
     const bool firstPaint = (_requestedDeviceSize == 0);
@@ -410,18 +456,20 @@ NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
 
     // Recorded on a cache hit too, so the first zoom away from a cached size is seen as a change.
     _requestedDeviceSize = deviceSize;
-    if (ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color, &pix)) {
+    if (ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color, accentDim, &pix)) {
         _drawnSvg = pix;
         _drawnSvgColor = color;
+        _drawnSvgAccentDim = accentDim;
 
         return pix;
     }
     QTimer* timer = svgSettleTimer();
     // A running settle timer means a zoom is under way. An icon first painted then, such as one
     // scrolling into view, stands in with its unzoomed render, which setSvgIcon() cached.
-    if (firstPaint && timer && timer->isActive() && ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, unzoomedDeviceSize(), color, &pix)) {
+    if (firstPaint && timer && timer->isActive() && ThemedIcon::findCachedDevicePixmap(_svgPath, _svgLogicalSize, unzoomedDeviceSize(), color, accentDim, &pix)) {
         _drawnSvg = pix;
         _drawnSvgColor = color;
+        _drawnSvgAccentDim = accentDim;
         defer = true;
     }
     // Rasterizing at every wheel step would stall the zoom, so the last render is magnified
@@ -434,12 +482,13 @@ NodeGraphPixmapItem::svgPixmapFor(int deviceSize,
             timer->start();
         }
     }
-    if (_settling && !_drawnSvg.isNull() && (_drawnSvgColor == color)) {
+    if (_settling && !_drawnSvg.isNull() && (_drawnSvgColor == color) && (_drawnSvgAccentDim == accentDim)) {
         return _drawnSvg;
     }
-    pix = ThemedIcon::cachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color);
+    pix = ThemedIcon::cachedDevicePixmap(_svgPath, _svgLogicalSize, deviceSize, color, accentDim);
     _drawnSvg = pix;
     _drawnSvgColor = color;
+    _drawnSvgAccentDim = accentDim;
 
     return pix;
 }
@@ -459,7 +508,7 @@ NodeGraphPixmapItem::paintIcon(QPainter* painter) const
     const QRectF mapped = world.mapRect(logical);
     const int targetSize = std::max(1, (int)std::lround(mapped.height() * dpr));
     const int renderSize = std::min(targetSize, maximumSvgRenderPx());
-    const QPixmap pix = svgPixmapFor(renderSize, ThemedIcon::themeTextColor());
+    const QPixmap pix = svgPixmapFor(renderSize, svgLineColor(), svgAccentDimColor());
 
     if (pix.isNull()) {
         return;

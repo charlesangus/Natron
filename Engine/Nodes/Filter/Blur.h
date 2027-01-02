@@ -117,7 +117,7 @@ struct BlurOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_BLUR,
         .minorVersion = PLUGIN_MINOR_NATRON_BLUR,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Blur.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Blur.svg",
         .inputs = kBlurInputs,
     };
 

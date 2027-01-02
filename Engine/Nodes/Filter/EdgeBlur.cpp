@@ -78,7 +78,7 @@ constexpr NodeSpec kEdgeBlurNodeSpec = {
                    "The matte's edges always repeat its edge pixels, so the border of the image is no edge.",
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_EDGEBLUR,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/Blur.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Blur.svg",
     .inputs = kEdgeBlurInputs,
 };
 

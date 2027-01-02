@@ -75,7 +75,7 @@ struct SaturationOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_SATURATION,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Saturation.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Saturation.svg",
         .inputs = kSaturationInputs,
     };
 

@@ -54,6 +54,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/EdgeLabelPlacement.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraphTextItem.h"
+#include "Gui/ThemedIcon.h"
 #include "Gui/VerticalLayout.h"
 
 NATRON_NAMESPACE_ENTER
@@ -363,7 +364,7 @@ VerticalNodeGui::showConnectorName(const ConnectorHit& hit)
     _shownConnector = hit;
     const std::string name = layout->connectorName(hit);
     _connectorName->setText(QString::fromUtf8(name.c_str()));
-    _connectorName->setBrush(contrastingLabelTextColor(getNameBackgroundColor()));
+    _connectorName->setBrush(ThemedIcon::contrastingLineColor(getNameBackgroundColor()));
     const bool namedAlready = (hit.kind == eConnectorKindInput) && (hit.inputNb >= 0) && (hit.inputNb < (int)_inputNames.size()) && _inputNames[hit.inputNb] && _inputNames[hit.inputNb]->isVisible();
     _connectorName->setVisible(!name.empty() && !namedAlready);
     _dots->setHovered(hit);

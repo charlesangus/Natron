@@ -77,7 +77,7 @@ constexpr NodeSpec kIBlurNodeSpec = {
                    "The Mask and Mix limit the result as usual.",
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_IBLUR,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/IBlur.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/IBlur.svg",
     .inputs = kIBlurInputs,
 };
 

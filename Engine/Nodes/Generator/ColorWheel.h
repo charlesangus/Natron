@@ -193,7 +193,7 @@ struct ColorWheelOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_COLORWHEEL,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorWheel.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorWheel.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

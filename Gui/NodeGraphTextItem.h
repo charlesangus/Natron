@@ -125,10 +125,13 @@ class NodeGraphPixmapItem
     bool _hiddenAtLowDetail;
     QString _svgPath;
     int _svgLogicalSize;
+    QColor _svgBackground;
+    bool _svgDisabled;
 
     // The pixmap last drawn for the SVG, kept to stand in while the zoom is still changing.
     mutable QPixmap _drawnSvg;
     mutable QColor _drawnSvgColor;
+    mutable QColor _drawnSvgAccentDim;
     mutable int _requestedDeviceSize;
     mutable bool _settling;
 
@@ -156,7 +159,7 @@ public:
     static int maximumSvgRenderPx();
 
     /**
-     * @brief Draws the SVG at path, in the theme's text colour, rasterized at the size it has on
+     * @brief Draws the SVG at path, in svgLineColor(), rasterized at the size it has on
      * screen instead of a pixmap. The item lays out logicalSize x logicalSize. Returns false, and
      * draws nothing, when the file cannot be read or is not a valid SVG.
      **/
@@ -169,6 +172,34 @@ public:
     {
         return !_svgPath.isEmpty();
     }
+
+    /**
+     * @brief The colour the SVG is drawn over, which picks its line colour as a node label's
+     * text colour is picked. An invalid colour, the default, draws the lines in the theme's
+     * text colour, for an icon over the graph's own background.
+     **/
+    void setSvgBackground(const QColor& background);
+
+    const QColor& svgBackground() const
+    {
+        return _svgBackground;
+    }
+
+    /**
+     * @brief A disabled SVG dims its lines and accents 40% towards svgBackground(), or
+     * towards the theme base colour when no background is set.
+     **/
+    void setSvgDisabled(bool disabled);
+
+    bool isSvgDisabled() const
+    {
+        return _svgDisabled;
+    }
+
+    QColor svgLineColor() const;
+
+    // Invalid while enabled, which leaves the accents as drawn.
+    QColor svgAccentDimColor() const;
 
     /**
      * @brief Draws the item's content with the painter's current world transform, exactly as
@@ -191,7 +222,7 @@ public:
 
 private:
     int unzoomedDeviceSize() const;
-    QPixmap svgPixmapFor(int deviceSize, const QColor& color) const;
+    QPixmap svgPixmapFor(int deviceSize, const QColor& color, const QColor& accentDim) const;
 };
 
 NATRON_NAMESPACE_EXIT

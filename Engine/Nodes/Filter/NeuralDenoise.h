@@ -93,7 +93,7 @@ inline constexpr NodeSpec kNeuralDenoiseNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_NEURALDENOISE,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/NeuralDenoise.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/NeuralDenoise.svg",
     .inputs = kNeuralDenoiseInputs,
 };
 

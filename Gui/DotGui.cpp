@@ -83,6 +83,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/SequenceFileDialog.h"
 #include "Gui/SpinBox.h"
+#include "Gui/ThemedIcon.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
@@ -213,7 +214,7 @@ DotGui::refreshExtraLabelColor()
     double r, g, b;
     appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
     const QColor background(Color::floatToInt<256>(r), Color::floatToInt<256>(g), Color::floatToInt<256>(b));
-    _labelItem->setDefaultTextColor(NodeGui::contrastingLabelTextColor(background));
+    _labelItem->setDefaultTextColor(ThemedIcon::contrastingLineColor(background));
 }
 
 void

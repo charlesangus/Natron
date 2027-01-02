@@ -456,28 +456,6 @@ getPixmapForMergeOperator(const QString& op,
     }
 }
 
-static double
-srgbChannelToLinear(double c)
-{
-    return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
-}
-
-double
-NodeGui::wcagRelativeLuminance(const QColor& c)
-{
-    return 0.2126 * srgbChannelToLinear(c.redF())
-        + 0.7152 * srgbChannelToLinear(c.greenF())
-        + 0.0722 * srgbChannelToLinear(c.blueF());
-}
-
-// 0.179 is the luminance at which white and black text give the same WCAG contrast ratio
-// against the background, so it is the threshold rather than an arbitrary pick.
-QColor
-NodeGui::contrastingLabelTextColor(const QColor& background)
-{
-    return wcagRelativeLuminance(background) > 0.179 ? QColor(0, 0, 0, 255) : QColor(255, 255, 255, 255);
-}
-
 // The label's font tag stays in the HTML handed to the text item, so an inline colour there would
 // beat setDefaultTextColor(); an automatic one is cut out so the contrast colour can show.
 static bool
@@ -542,8 +520,8 @@ static QColor
 userBorderColorAgainstBody(const QColor& user,
                            const QColor& body)
 {
-    const double lBody = NodeGui::wcagRelativeLuminance(body);
-    const double lUser = NodeGui::wcagRelativeLuminance(user);
+    const double lBody = ThemedIcon::relativeLuminance(body);
+    const double lUser = ThemedIcon::relativeLuminance(user);
     const double contrastRatio = (std::max(lBody, lUser) + 0.05) / (std::min(lBody, lUser) + 0.05);
     const double dr = user.redF() - body.redF();
     const double dg = user.greenF() - body.greenF();
@@ -1542,7 +1520,7 @@ NodeGui::createGui()
     // setNameItemHtml() re-picks this against the real body colour as soon as the category
     // colour is known; until then, fall back to black against the still-undetermined body.
     QColor initialCategoryColor;
-    _nameItem->setDefaultTextColor(getCategoryColor(node, &initialCategoryColor) ? contrastingLabelTextColor(initialCategoryColor) : QColor(0, 0, 0, 255));
+    _nameItem->setDefaultTextColor(getCategoryColor(node, &initialCategoryColor) ? ThemedIcon::contrastingLineColor(initialCategoryColor) : QColor(0, 0, 0, 255));
     //_nameItem->setFont( QFont(appFont,appFontSize) );
     _nameItem->setZValue(depth + 1);
 
@@ -1693,18 +1671,19 @@ NodeGui::createPluginIconItems(const NodeShape& tileShape)
     _pluginIcon = new NodeGraphPixmapItem(getDagGui(), this);
     _pluginIcon->setHiddenAtLowDetail(true);
     _pluginIcon->setZValue(getBaseDepth() + 1);
-    NodeGraphPixmapItem* pluginIcon = _pluginIcon;
-    ThemedIcon::connectThemeChanged(this, [pluginIcon]() {
-        pluginIcon->update();
+    ThemedIcon::connectThemeChanged(this, [this]() {
+        refreshPluginIconBackground();
+        _pluginIcon->update();
     });
-    if (tileShape.iconArea != NodeShape::eIconAreaPluginColumn) {
-        return;
+    if (tileShape.iconArea == NodeShape::eIconAreaPluginColumn) {
+        _pluginIconFrame = new QGraphicsRectItem(this);
+        _pluginIconFrame->setZValue(getBaseDepth());
+        int r, g, b;
+        appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
+        _pluginIconFrame->setBrush(QColor(r, g, b));
     }
-    _pluginIconFrame = new QGraphicsRectItem(this);
-    _pluginIconFrame->setZValue(getBaseDepth());
-    int r, g, b;
-    appPTR->getCurrentSettings()->getPluginIconFrameColor(&r, &g, &b);
-    _pluginIconFrame->setBrush(QColor(r, g, b));
+    refreshPluginIconBackground();
+    _pluginIcon->setSvgDisabled(_disabledCross && _disabledCross->isVisibleTo(this));
 }
 
 void
@@ -3068,6 +3047,7 @@ NodeGui::refreshCurrentBrush()
     invalidateGraphNavigator();
     refreshUserColorBorder();
     refreshNameItemTextColor();
+    refreshPluginIconBackground();
     refreshExtraLabelColor();
     if (_graph) {
         _graph->noteNodeGeometryChanged(this);
@@ -3081,7 +3061,23 @@ NodeGui::refreshNameItemTextColor()
     if (!_nameItem || _nameItemHasUserFontColor) {
         return;
     }
-    _nameItem->setDefaultTextColor(contrastingLabelTextColor(getNameBackgroundColor()));
+    _nameItem->setDefaultTextColor(ThemedIcon::contrastingLineColor(getNameBackgroundColor()));
+}
+
+void
+NodeGui::refreshPluginIconBackground()
+{
+    if (!_pluginIcon) {
+        return;
+    }
+    if (_pluginIconFrame) {
+        _pluginIcon->setSvgBackground(_pluginIconFrame->brush().color());
+    } else if (nodeShape().iconArea == NodeShape::eIconAreaPluginBeside) {
+        // A label beside the body picks its colour over the theme base, so the icon beside it does too.
+        _pluginIcon->setSvgBackground(ThemedIcon::themeBaseColor());
+    } else {
+        _pluginIcon->setSvgBackground(getDrawnBodyColor());
+    }
 }
 
 bool
@@ -5130,6 +5126,9 @@ NodeGui::onDisabledKnobToggled(bool disabled)
 void
 NodeGui::applyDisabledState(bool disabled)
 {
+    if (_pluginIcon) {
+        _pluginIcon->setSvgDisabled(disabled);
+    }
     if (!_disabledCross) {
         return;
     }
@@ -6062,7 +6061,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     inputs.applicationFont = QApplication::font();
     if (_nameItemInputsSet && (inputs == _nameItemInputs)) {
         // Same text, font and layout: only the body colour the text contrasts with may have moved.
-        const QColor color = _nameItemHasUserFontColor ? _nameItemInputs.userFontColor : contrastingLabelTextColor(getNameBackgroundColor());
+        const QColor color = _nameItemHasUserFontColor ? _nameItemInputs.userFontColor : ThemedIcon::contrastingLineColor(getNameBackgroundColor());
         if (_nameItem->defaultTextColor() != color) {
             _nameItem->setDefaultTextColor(color);
             // A faded node's label ignores its own update().
@@ -6082,7 +6081,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     _nameItemInputs = inputs;
     _nameItemInputsSet = true;
 
-    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
+    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : ThemedIcon::contrastingLineColor(getNameBackgroundColor()));
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
     if (!inputs.framed) {
@@ -7170,6 +7169,9 @@ NodeGui::onIdentityStateChanged(int inputNb)
     if (_disabledCross->isVisible() != !enabled) {
         _disabledCross->setVisible(!enabled);
         invalidateGraphNavigator();
+    }
+    if (_pluginIcon) {
+        _pluginIcon->setSvgDisabled(!enabled);
     }
 
     if (inputNb >= 0) {

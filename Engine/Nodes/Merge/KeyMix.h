@@ -77,7 +77,7 @@ struct KeyMixOp {
         .grouping = PLUGIN_GROUP_MERGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_KEYMIX,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Merge.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Merge.svg",
         .inputs = kKeyMixInputs,
     };
 

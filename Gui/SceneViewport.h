@@ -1808,7 +1808,17 @@ public:
         std::map<std::string, Span> spans;
     };
     BudgetStats getBudgetStats() const;
+    // On, Storm's draw counts are kept for getStormCounts() too.
     void setRecordBudget(bool record);
+
+    // Of the latest Storm frame rendered while setRecordBudget() is on, and the number of such
+    // frames. itemsDrawn counts each draw item once per instance drawn.
+    struct StormCounts {
+        double itemsDrawn = 0.;
+        double totalItemCount = 0.;
+        unsigned long long frames = 0;
+    };
+    StormCounts getStormCounts() const;
 
     // Pausing keeps a progressive render's samples; unpausing continues from them.
     void setRefinementPaused(bool paused);

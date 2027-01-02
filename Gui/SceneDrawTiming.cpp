@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -211,6 +212,33 @@ SceneDrawTiming::profileEnabled()
 namespace {
 std::mutex s_profileMutex;
 std::map<std::string, SceneDrawTiming::ProfileSpan> s_profileSpans;
+
+const char* const kTotalItemCountCounter = "totalItemCount";
+const char* const kItemsDrawnCounter = "itemsDrawn";
+
+// Storm's draw batches add a drop in an instance count to itemsDrawn as a uint32_t difference
+// (DrawItemInstanceChanged in hdSt/pipelineDrawBatch.cpp and indirectDrawBatch.cpp), so each drop
+// leaves 2^32 extra in the count until the batch is rebuilt. No frame draws 2^32 items, so the count
+// modulo 2^32 is the real one.
+double
+itemsDrawnCount(HdPerfLog& log)
+{
+    return std::fmod(log.GetCounter(TfToken(kItemsDrawnCounter)), 4294967296.);
+}
+
+std::mutex s_counterHoldMutex;
+int s_counterHolds = 0;
+
+// A trace ending leaves HdPerfLog on for these, which read it without one. The check and the
+// Disable() share the lock so a hold taken between them is not switched off.
+void
+disableUnlessKept()
+{
+    std::lock_guard<std::mutex> lock(s_counterHoldMutex);
+    if (!SceneDrawTiming::profileEnabled() && (s_counterHolds == 0)) {
+        HdPerfLog::GetInstance().Disable();
+    }
+}
 }
 
 void
@@ -248,8 +276,8 @@ SceneDrawTiming::noteHydraFrame()
         const char* span;
         bool cumulative;
     } kFrameCounters[] = {
-        { "totalItemCount", "count_hydraDrawItems", false },
-        { "itemsDrawn", "count_hydraItemsDrawn", false },
+        { kTotalItemCountCounter, "count_hydraDrawItems", false },
+        { kItemsDrawnCounter, "count_hydraItemsDrawn", false },
         { "drawBatches", "count_hydraDrawBatches", false },
         { "drawCalls", "count_hydraDrawCalls", false },
         { "drawItemsFetched", "count_hydraDrawItemsFetched", true },
@@ -261,7 +289,7 @@ SceneDrawTiming::noteHydraFrame()
 
     HdPerfLog& log = HdPerfLog::GetInstance();
     for (const auto& entry : kFrameCounters) {
-        double value = log.GetCounter(TfToken(entry.counter));
+        double value = (std::strcmp(entry.counter, kItemsDrawnCounter) == 0) ? itemsDrawnCount(log) : log.GetCounter(TfToken(entry.counter));
         if (entry.cumulative) {
             std::lock_guard<std::mutex> lock(previousMutex);
             double& before = previous[entry.counter];
@@ -271,6 +299,30 @@ SceneDrawTiming::noteHydraFrame()
         }
         noteProfileSpan(entry.span, value);
     }
+}
+
+void
+SceneDrawTiming::holdHydraCounters(bool hold)
+{
+    std::lock_guard<std::mutex> lock(s_counterHoldMutex);
+    if (hold) {
+        if (s_counterHolds++ == 0) {
+            HdPerfLog::GetInstance().Enable();
+        }
+    } else if ((s_counterHolds > 0) && (--s_counterHolds == 0) && !profileEnabled() && !traceHeld) {
+        HdPerfLog::GetInstance().Disable();
+    }
+}
+
+SceneDrawTiming::StormCounts
+SceneDrawTiming::stormCounts()
+{
+    HdPerfLog& log = HdPerfLog::GetInstance();
+    StormCounts counts;
+    counts.itemsDrawn = itemsDrawnCount(log);
+    counts.totalItemCount = log.GetCounter(TfToken(kTotalItemCountCounter));
+
+    return counts;
 }
 
 struct SceneDrawTiming::TraceResult {
@@ -288,9 +340,7 @@ SceneDrawTiming::~SceneDrawTiming()
     }
     if (_tracing) {
         TraceCollector::GetInstance().SetEnabled(false);
-        if (!profileEnabled()) {
-            HdPerfLog::GetInstance().Disable();
-        }
+        disableUnlessKept();
         traceHeld = false;
     }
 }
@@ -400,9 +450,7 @@ SceneDrawTiming::stopTrace(Record* record)
 {
     TraceCollector::GetInstance().SetEnabled(false);
     record->counterValues = readCounters();
-    if (!profileEnabled()) {
-        HdPerfLog::GetInstance().Disable();
-    }
+    disableUnlessKept();
     for (const auto& value : record->counterValues) {
         record->counterDeltas[value.first] = value.second - _countersAtStart[value.first];
     }

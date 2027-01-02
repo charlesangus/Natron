@@ -86,6 +86,20 @@ public:
     // only increments are given as the frame's difference.
     static void noteHydraFrame();
 
+    // Any thread: while any hold is taken, HdPerfLog keeps Storm's counters with no trace or
+    // profile running. Every hold taken is released once.
+    static void holdHydraCounters(bool hold);
+
+    struct StormCounts {
+        double itemsDrawn = 0.;
+        double totalItemCount = 0.;
+    };
+
+    // Render thread, after a frame's render calls, under a hold or profiling: the counters of the
+    // last command buffer Storm executed, in any viewer. totalItemCount changes only when Storm
+    // rebuilds its draw items.
+    static StormCounts stormCounts();
+
     // From construction to destruction goes to the process-wide span; costs a branch when off.
     class ProfileScope {
     public:

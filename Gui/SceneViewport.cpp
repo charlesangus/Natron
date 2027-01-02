@@ -2137,6 +2137,9 @@ struct SceneViewportRenderer::Implementation {
     // Background frames take the reveal steps then, so a render the main thread waits for takes none.
     std::atomic<bool> backgroundFramesUsed { false };
     SceneDrawFilter::Rules drawRules;
+    // As feedBoxes() last gave them to the box worker, for the threads that box loads. Needs
+    // rulesMutex.
+    SceneDrawBoxes::Purposes fedPurposes;
     // Held by the thread taking draw deltas in while it changes drawRules and drawRulesVersion, and
     // by any other that reads them: the guides are built on the main thread while frames render.
     mutable std::mutex rulesMutex;
@@ -2245,6 +2248,10 @@ struct SceneViewportRenderer::Implementation {
     SceneDrawBoxes::BudgetPtr drawnBudgetBoxes;
     std::atomic<int> budgetBoxes { SceneViewportRenderer::eBudgetBoxesBoxWire };
     std::atomic<bool> recordBudget { false };
+    // Whether this renderer holds SceneDrawTiming's Hydra counters on for recordBudget. Main thread.
+    bool stormCountsHeld = false;
+    // Needs budgetMutex.
+    SceneViewportRenderer::StormCounts stormCounts;
     // Whether the last service had Storm's filter to take a budget, so one solved since owes a frame.
     std::atomic<bool> budgetServiceable { false };
     // Whether a budget is in place, so loads arriving are held for the next one.
@@ -2583,6 +2590,13 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> selectionPosted { 0 };
     std::atomic<U64> selectionApplied { 0 };
     std::atomic<U64> selectionAbsorbed { 0 };
+
+    bool rendersWithStorm() const
+    {
+        std::lock_guard<std::mutex> lock(rendererIdMutex);
+
+        return rendererId == kRenderDelegateStormId;
+    }
 
     // Another delegate than Storm renders on the refinement's own thread.
     bool takesBackgroundFrames() const
@@ -3696,6 +3710,19 @@ struct SceneViewportRenderer::Implementation {
         return draw;
     }
 
+    // What Storm draws besides default geometry, and so what the budget counts.
+    SceneDrawBoxes::Purposes shownPurposes() const
+    {
+        SceneDrawBoxes::Purposes purposes;
+
+        purposes.proxy = showProxy;
+        purposes.render = showRender;
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        purposes.guide = showGuidePurpose || (editor && editor->showsGuidePurpose());
+
+        return purposes;
+    }
+
     UsdImagingGLRenderParams renderParams() const
     {
         UsdImagingGLRenderParams params;
@@ -3710,10 +3737,10 @@ struct SceneViewportRenderer::Implementation {
         // misses translucent surfaces. Picked or highlighted points, edges and faces have no prim
         // of their own to draw there, so they take Storm's.
         params.highlight = componentHighlightApplied;
-        params.showProxy = showProxy;
-        params.showRender = showRender;
-        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
-        params.showGuides = showGuidePurpose || (editor && editor->showsGuidePurpose());
+        const SceneDrawBoxes::Purposes purposes = shownPurposes();
+        params.showProxy = purposes.proxy;
+        params.showRender = purposes.render;
+        params.showGuides = purposes.guide;
         params.enableSceneLights = sceneLit;
         switch (drawMode) {
         case eDrawModeUnshaded:
@@ -4449,6 +4476,7 @@ struct SceneViewportRenderer::Implementation {
         // A delegate rendering everything draws every row, so no box stands in for one.
         const bool boxesBlank = renderEverything && (rendererId != kRenderDelegateStormId);
         if (boxes && (!queued.empty() || (boxesBlank != boxesBlanked))) {
+            boxes->setPurposes(shownPurposes());
             boxes->setRules(boxesBlank ? SceneDrawFilter::Rules() : drawRules);
             boxesBlanked = boxesBlank;
         }
@@ -6578,6 +6606,12 @@ struct SceneViewportRenderer::Implementation {
     void feedBoxes()
     {
         if (boxes) {
+            const SceneDrawBoxes::Purposes purposes = shownPurposes();
+            {
+                std::lock_guard<std::mutex> rulesLock(rulesMutex);
+                fedPurposes = purposes;
+            }
+            boxes->setPurposes(purposes);
             boxes->setTime(timeCode());
             boxes->setStageVersion(stageEditCount, stageLoadEditCount);
         }
@@ -6600,6 +6634,7 @@ struct SceneViewportRenderer::Implementation {
                     standInRulesFed = true;
                 }
             }
+            standInBoxes->setPurposes(shownPurposes());
             standInBoxes->setTime(timeCode());
             standInBoxes->setStageVersion(stageEditCount + stageLoadEditCount);
         }
@@ -6770,6 +6805,13 @@ struct SceneViewportRenderer::Implementation {
     void noteBudgetFrameRendered()
     {
         ++budgetFramesRendered;
+        if (recordBudget && rendersWithStorm()) {
+            const SceneDrawTiming::StormCounts counts = SceneDrawTiming::stormCounts();
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            stormCounts.itemsDrawn = counts.itemsDrawn;
+            stormCounts.totalItemCount = counts.totalItemCount;
+            ++stormCounts.frames;
+        }
         if (profiling) {
             SceneDrawTiming::noteHydraFrame();
             unsigned long long masked = 0;
@@ -8303,6 +8345,9 @@ SceneViewportRenderer::~SceneViewportRenderer()
     // stageMutex and the stage. It does not wait for the delegate to stop.
     _imp->progressive.reset();
     _imp->volumeFiles.reset();
+    if (_imp->stormCountsHeld) {
+        SceneDrawTiming::holdHydraCounters(false);
+    }
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
     // A test's hold first: the wake may be waiting for it to let go.
@@ -9283,7 +9328,19 @@ SceneViewportRenderer::setBudgetBoxes(BudgetBoxesEnum budgetBoxes)
 void
 SceneViewportRenderer::setRecordBudget(bool record)
 {
+    if (record != _imp->stormCountsHeld) {
+        _imp->stormCountsHeld = record;
+        SceneDrawTiming::holdHydraCounters(record);
+    }
     _imp->recordBudget = record;
+}
+
+SceneViewportRenderer::StormCounts
+SceneViewportRenderer::getStormCounts() const
+{
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+
+    return _imp->stormCounts;
 }
 
 SceneViewportRenderer::BudgetStats
@@ -9917,9 +9974,11 @@ SceneViewportRenderer::countCommittedStageLoads(const std::function<bool()>& can
     // What the budget holds back would otherwise show as nothing until a budget covers it.
     const bool boxArrivals = _imp->budgetHolding && (_imp->budgetBoxes != eBudgetBoxesOff) && !loaded.empty();
     SceneDrawFilter::Rules rules;
+    SceneDrawBoxes::Purposes purposes;
     if (boxArrivals) {
         std::lock_guard<std::mutex> lock(_imp->rulesMutex);
         rules = _imp->drawRules;
+        purposes = _imp->fedPurposes;
     }
     const double time = _imp->timeCode();
     std::map<SdfPath, U64> prototypes;
@@ -9954,7 +10013,7 @@ SceneViewportRenderer::countCommittedStageLoads(const std::function<bool()>& can
                 }
                 if (boxArrivals) {
                     const Implementation::Span span(_imp.get(), "loadedBoxes");
-                    boxed = SceneDrawBoxes::loadedBoxes(prim, rules, time, cancelled);
+                    boxed = SceneDrawBoxes::loadedBoxes(prim, rules, purposes, time, cancelled);
                 }
             } else {
                 faces.erase(path);
@@ -25040,6 +25099,16 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("culledPaths")] = pathList(stats.culledPaths);
     published[QString::fromUtf8("fractionedPaths")] = pathList(stats.fractionedPaths);
     setProperty("natronSceneBudget", published);
+    // Storm resets itemsDrawn per command buffer and runs one per material tag, and the counters are
+    // process-wide, so these hold a scene of default materials in a single viewer.
+    if (property("natronSceneRecordBudget").toBool()) {
+        const SceneViewportRenderer::StormCounts storm = _imp->renderer.getStormCounts();
+        QVariantMap counts;
+        counts[QString::fromUtf8("itemsDrawn")] = storm.itemsDrawn;
+        counts[QString::fromUtf8("totalItemCount")] = storm.totalItemCount;
+        counts[QString::fromUtf8("frames")] = QVariant::fromValue<qulonglong>(storm.frames);
+        setProperty("natronSceneStormCounts", counts);
+    }
 } // publishBudget
 
 SceneViewport::StaleWorkEnum

@@ -44,6 +44,7 @@ Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON
 import math
 import os
 import sys
+import time
 import traceback
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
@@ -62,11 +63,16 @@ INSTANCE_CELLS = 10
 MESH_FACES = GRID_CELLS * GRID_CELLS
 INSTANCE_FACES = INSTANCE_CELLS * INSTANCE_CELLS
 TOTAL_FACES = GRID * GRID * MESH_FACES + INSTANCES * INSTANCE_FACES
-DEFAULT_LIMIT = 20000000
+DEFAULT_LIMIT = 10000000
 DEFAULT_LOAD_LIMIT = 200000000
 # The frames from the camera's last move to the first drawn with the budget solved for its stop: the
 # move's own, any the renderer takes to converge, and the budget's.
 STOP_FRAMES = 10
+# The camera rests once no new camera frame comes for twice the average gap between them, held to
+# 60-250 ms; steps this far apart stay under the floor, and this many outlast the ceiling.
+IDLE_MAX_MS = 250
+MOVE_STEP_MS = 20
+MOVE_STEPS = 21
 # Every unit is a 2 x 2 plane; its bounds reach this far from its centre.
 UNIT_RADIUS = math.sqrt(2.0)
 # Within this fraction of the demotion distance a unit keeps its previous decision, so after a camera
@@ -258,7 +264,7 @@ try:
           "Load Budget is off by default")
     check(viewer.getParam("loadLimit").getValue() == DEFAULT_LOAD_LIMIT
           and viewer.getParam("loadLimit").getDefaultValue() == DEFAULT_LOAD_LIMIT,
-          "Load Limit defaults to ten times the Polygon Limit (%r)" % viewer.getParam("loadLimit").getValue())
+          "Load Limit defaults to %d (%r)" % (DEFAULT_LOAD_LIMIT, viewer.getParam("loadLimit").getValue()))
 
     def view():
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
@@ -725,15 +731,40 @@ try:
 
         section("camera moves")
         yield from resolve("Polygon Limit %d" % limit, set_knob("polygonLimit", limit))
+
+        def move(seen):
+            # Alternating in and out keeps the camera clear of the scene over a long move.
+            for i in range(MOVE_STEPS):
+                wheel(view(), 1 if i % 2 == 0 else -1)
+                yield ("sleep", MOVE_STEP_MS)
+                b = budget()
+                seen.append((int(b.get("serial", 0)), int(b.get("requested", 0)), int(b.get("cameraSerial", 0))))
+
+        # The viewer carries its average gap between camera frames from one move to the next, so a
+        # move at this cadence first sets the idle interval the measured move is judged against.
+        before = int(budget().get("requested", 0))
+        yield from move([])
+        ok = yield ("until", lambda: int(budget().get("requested", 0)) > before and solved(), POLL_TIMEOUT_S)
+        check(ok, "a warm-up move is solved once the camera rests (%r)" %
+              dict((k, budget().get(k)) for k in ("serial", "requested", "idlePending")))
+        yield settle()
+
         refused = int(budget().get("solvesRefused", 0))
         held = int(budget().get("serial", 0))
-        changed_mid_move = False
-        for _ in range(12):
-            wheel(view())
-            yield ("sleep", 100)
-            if int(budget().get("serial", 0)) != held:
-                changed_mid_move = True
-        check(not changed_mid_move, "the applied budget holds while the camera moves")
+        requested = int(budget().get("requested", 0))
+        camera = int(budget().get("cameraSerial", 0))
+        seen = []
+        started = time.monotonic()
+        yield from move(seen)
+        moved_ms = 1000.0 * (time.monotonic() - started)
+        frames = len(set(c for _, _, c in seen if c != camera))
+        check(moved_ms > IDLE_MAX_MS and frames >= 4,
+              "the move outlasts the longest idle interval and is drawn frame by frame (%.0f ms, %d camera frames)" %
+              (moved_ms, frames))
+        check(all(s == held for s, _, _ in seen), "the applied budget holds while the camera moves (%d -> %r)" %
+              (held, [s for s, _, _ in seen]))
+        check(all(r == requested for _, r, _ in seen), "no budget is requested while the camera moves (%d -> %r)" %
+              (requested, [r for _, r, _ in seen]))
         check(budget().get("idlePending") is True, "a solve waits for the camera to rest")
         ok = yield ("until", lambda: int(budget().get("serial", 0)) > held and solved(), POLL_TIMEOUT_S)
         check(ok, "a new budget is applied once the camera rests (%r -> %r)" % (held, budget().get("serial")))

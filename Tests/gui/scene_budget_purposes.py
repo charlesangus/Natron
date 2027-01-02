@@ -313,11 +313,13 @@ try:
             name = label(purposes)
             total = total_faces(purposes)
             limit = max(total // 2, largest_unit(purposes))
-            before = int(budget().get("requested", 0))
+            # A limit left unchanged requests nothing: the recount the purposes start re-solves on
+            # the box worker, which moves serial past requested.
+            before = int(budget().get("serial", 0))
             set_purposes(purposes)
             viewer.getParam("polygonLimit").setValue(limit)
             check(purposes_shown() == purposes, "%s: the view shows those purposes (%r)" % (name, purposes_shown()))
-            ok = yield ("until", lambda: (int(budget().get("requested", 0)) > before and solved()
+            ok = yield ("until", lambda: (int(budget().get("serial", 0)) > before and solved()
                                           and int(budget().get("counted", 0)) == total), POLL_TIMEOUT_S)
             yield settle()
             b = budget()

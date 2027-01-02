@@ -158,6 +158,17 @@ FrameFuture::getRootPlanes() const
     return _rootPlanes;
 }
 
+std::map<ImageLayerDesc, ImagePtr>
+FrameFuture::takeRootPlanes()
+{
+    std::map<ImageLayerDesc, ImagePtr> planes;
+    QMutexLocker k(&_mutex);
+
+    planes.swap(_rootPlanes);
+
+    return planes;
+}
+
 std::vector<RegionFallback>
 FrameFuture::getRegionFallbacks() const
 {

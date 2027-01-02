@@ -66,6 +66,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class FrameRequestMap;
 class GpuPlacementPlanner;
 class GeoViewerLayer;
 
@@ -833,6 +834,44 @@ public:
     std::optional<StagedDeviceFrame> stagedFrames[2];
     bool stagedFlushScheduled = false;
 #endif
+};
+
+struct ViewerInstance::PendingViewerRender {
+    // The frame args are thread-local, so a driven render drops them on the preparing thread right after
+    // preparation. Declared first so that, otherwise, they outlive everything rendered under them.
+    ViewerParallelRenderArgsSetterPtr frameArgs;
+
+    // Set by the caller when the scheduler thread prepares the render and another thread completes it: nothing may
+    // then pull synchronously or bind the render to the preparing thread.
+    bool driven = false;
+    // Why a driven render must run synchronously instead.
+    const char* fallbackReason = nullptr;
+    bool needsCompletion = false;
+
+    ViewIdx view;
+    bool singleThreaded = false;
+    bool isSequentialRender = false;
+    U64 viewerHash = 0;
+    NodePtr rotoPaintNode;
+    ViewerCurrentFrameRequestSchedulerStartArgsPtr request;
+    RenderStatsPtr stats;
+    GpuPlacementSnapshotBuilder* placementBuilder = nullptr;
+    ViewerArgs* inArgs = nullptr;
+
+    std::shared_ptr<FrameRequestMap> requestPassData;
+    std::unique_ptr<EffectInstance::NotifyRenderingStarted_RAII> renderingNotifier;
+
+    bool useTextureCache = false;
+    double par = 1.;
+    ImageBitDepthEnum imageDepth = eImageBitDepthFloat;
+    std::list<ImageLayerDesc> requestedComponents;
+    int alphaChannelIndex = -1;
+    std::vector<RectI> splitRoi;
+
+    // The first rect is submitted when preparing; a null future then means it renders through renderRoI.
+    bool firstRectSubmitted = false;
+    FrameFuturePtr future;
+    FrameRenderContextPtr frameContext;
 };
 
 NATRON_NAMESPACE_EXIT

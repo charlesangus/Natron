@@ -1888,6 +1888,9 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
         NodeCreationStageLog::Scope stage("engineCreateNode");
         node->load(args);
     } catch (const std::exception & e) {
+        // Torn down while still owned, as a deleted node is: its destructor can no longer hand the
+        // node out to the group and viewers the teardown updates.
+        node->destroyNode(true, false);
         if (argsGroup) {
             argsGroup->removeNode(node.get());
         }

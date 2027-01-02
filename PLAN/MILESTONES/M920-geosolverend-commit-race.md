@@ -28,13 +28,13 @@ PyroSolver's fix (commit 778b5ca392 on `milestone/m841-pyro-timeline-cache-displ
 
 ## Phase 920.1: Commit under a lock
 
-- [ ] M920.P1.T1 — Port the guarded commit to GeoSolverEnd
+- [x] M920.P1.T1 — Port the guarded commit to GeoSolverEnd
   - files: `Engine/Nodes/Loop/GeoSolverEnd.{h,cpp}` (`resetSimulation` ~504, `recordOutput` ~455, `onNodeHashChanged` ~728, `renderGeometry` ~940-1070)
   - approach: follow `git show 778b5ca392 -- Engine/Nodes/Pyro/PyroSolver.cpp Engine/Nodes/Pyro/PyroSolver.h`. Read `_resetGeneration` at the top of `renderGeometry` (the walk already tests `_simCache->retainHash` there). Replace the three `recordOutput` calls and the insert/retainOnly pair with `commitOutput`. Subclasses (`ParticleSolverEnd` and any other `GeoSolverEnd` subclass) must keep compiling; `onSimulationReset()` stays called after the lock is released.
   - verify: builds; existing `GeoSolver` and `ParticleSolver` tests pass unchanged.
   - size: M
 
-- [ ] M920.P1.T2 — Native test: a reset during a frame keeps no old frame
+- [x] M920.P1.T2 — Native test: a reset during a frame keeps no old frame
   - files: `Tests/Native/GeoSolver_Test.cpp`
   - approach: model on `PyroSolverTest.AResetDuringAFrameKeepsNoFrameOfTheOldSeries` (`Tests/Native/PyroSolver_Test.cpp` on `milestone/m841-pyro-timeline-cache-display`). Use the triangle hook to call `resetSimulation()` while the second frame is being solved, pull a later frame with a non-aborting render info, then check `getKeptFrames()` is empty and the cache holds no frame, then pull again and check the frames are solved afresh. Add a second case that edits an upstream knob inside the hook (`onNodeHashChanged` path). The bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: both tests fail without P1.T1 (run once against the unfixed code in the PR description) and pass with it.
@@ -46,3 +46,4 @@ PyroSolver's fix (commit 778b5ca392 on `milestone/m841-pyro-timeline-cache-displ
 ## Decisions
 
 - 2026-12-14 — Port PyroSolver's commit-mutex design as is (reviewer finding on PR #656; no further user decision).
+- 2027-01-01 — Ported as designed (3a69fcf99e). The walk's start-frame insert goes through `commitOutput` with kept=true, so the start frame is recorded as output until the next frame is solved (the scoped signature has no insert-without-output path).

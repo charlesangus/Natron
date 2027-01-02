@@ -440,6 +440,54 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
           tools/ci/local/test.sh ctest debug
 
+      # Only after a green ctest run, so the log holds a result line for every case.
+      # A suite over the budget here is only a candidate: GPU suites on a shared runner
+      # spike well past its overall slowdown, so the re-check below decides.
+      - name: Check the test time budget
+        id: budget
+        if: success() && github.event_name == 'pull_request'
+        run: |
+          budget_out=build/debug/Testing/Temporary/test-time-budget.txt
+          over_file=build/debug/Testing/Temporary/test-time-over.txt
+          rc=0
+          python3 tools/ci/local/ctest-costs.py budget --build-dir build/debug \
+            --log build/debug/Testing/Temporary/ctest-stdout.log \
+            --over-file "${over_file}" >"${budget_out}" || rc=$?
+          cat "${budget_out}"
+          if (( rc > 1 )); then
+            exit "${rc}"
+          fi
+          if (( rc == 1 )); then
+            # rc 1 also comes from an uncaught exception, which writes no list.
+            if [[ ! -s "${over_file}" ]]; then
+              echo "::error::The budget check exited 1 without listing any over-budget test"
+              exit 2
+            fi
+            echo "over=true" >>"${GITHUB_OUTPUT}"
+          fi
+
+      # The same launcher and GPU variables as the ctest step, one suite at a time with nothing
+      # else running. Its exit status is ignored: the verdict counts a suite that failed or
+      # did not run here as still over.
+      - name: Re-run over-budget tests alone (debug)
+        if: success() && github.event_name == 'pull_request' && steps.budget.outputs.over == 'true'
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_TEST_REQUIRE_GPU: 1
+        run: tools/ci/local/test.sh rerun-tests debug build/debug/Testing/Temporary/test-time-over.txt || true
+
+      - name: Test time budget verdict
+        if: success() && github.event_name == 'pull_request' && steps.budget.outputs.over == 'true'
+        run: |
+          budget_out=build/debug/Testing/Temporary/test-time-budget.txt
+          rc=0
+          python3 tools/ci/local/ctest-costs.py budget --build-dir build/debug \
+            --log build/debug/Testing/Temporary/ctest-stdout.log \
+            --recheck-log build/debug/Testing/Temporary/ctest-recheck-stdout.log >"${budget_out}" || rc=$?
+          cat "${budget_out}"
+          exit "${rc}"
+
       - name: Run Python bindings smoke test (debug)
         if: success() || failure()
         run: tools/ci/local/test.sh smoke debug
@@ -450,6 +498,11 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           NATRON_CTEST_LABEL_EXCLUDE: heavy
         run: tools/ci/summary.sh ctest build/debug ''
+
+      # Writes nothing when the budget step did not run.
+      - name: Test time budget summary
+        if: always()
+        run: tools/ci/summary.sh budget build/debug/Testing/Temporary/test-time-budget.txt
 
   # Runs after main's assets save. The script keeps the current assets entry
   # and touches no other ref.

@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -406,8 +407,9 @@ TEST(DeepCompactionTest, ContiguousVolumeSegmentsSurviveAPositiveMergeDistance)
     DeepPixelOps::flattenFrontToBack(pixel.view(), before);
     DeepCompaction::Settings settings = allOff();
     settings.mergeDistance = 1.f;
+    DeepTidyWorkspace work;
 
-    ASSERT_EQ(4, DeepCompaction::compactSamples(settings, pixel.view(), nullptr));
+    ASSERT_EQ(4, DeepCompaction::compactSamples(settings, pixel.view(), nullptr, &work));
     for (int s = 0; s < 4; ++s) {
         EXPECT_EQ(1.f + 0.5f * (float)s, pixel.z()[s]) << "sample " << s;
         EXPECT_EQ(1.5f + 0.5f * (float)s, pixel.zback()[s]) << "sample " << s;
@@ -415,7 +417,7 @@ TEST(DeepCompactionTest, ContiguousVolumeSegmentsSurviveAPositiveMergeDistance)
 
     // Deep Max Samples still merges them when the pixel is over it.
     settings.maxSamples = 2;
-    ASSERT_EQ(2, DeepCompaction::compactSamples(settings, pixel.view(), nullptr));
+    ASSERT_EQ(2, DeepCompaction::compactSamples(settings, pixel.view(), nullptr, &work));
     pixel.setSampleCount(2);
     EXPECT_EQ(3.f, pixel.zback()[1]);
     float after[4];
@@ -444,6 +446,109 @@ TEST(DeepCompactionTest, MergedSampleKeepsTheIdOfTheHigherCoverageContributor)
     // 0.8 * (1 - 0.2) = 0.64 beats 0.2 behind; against an equal front alpha the front wins.
     EXPECT_EQ(9.f, channelOf(*dst, "primId")[first]);
     EXPECT_EQ(7.f, channelOf(*dst, "primId")[second]);
+}
+
+// Alphas 0.1, 0.2 and 0.3 show 0.1, 0.18 and 0.216 of the pixel: the third shows most, though less than the
+// 0.28 the first two cover together.
+TEST(DeepCompactionTest, AMergeOfThreeKeepsTheIdOfTheContributorThatShowsMost)
+{
+    std::vector<CompactionPixel> pixels(2);
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 7.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.2f, 8.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.3f, 9.f));
+    pixels[1].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.3f, 7.f));
+    pixels[1].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.2f, 8.f));
+    pixels[1].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 9.f));
+    const DeepImagePtr src = makeRow(pixels);
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.1f;
+    const DeepImagePtr dst = compact(settings, src);
+
+    for (std::size_t p = 0; p < pixels.size(); ++p) {
+        ASSERT_EQ(1u, dst->getSampleTable().getCount(p)) << "pixel " << p;
+        EXPECT_NEAR(0.496f, channelOf(*dst, "A")[dst->getSampleTable().getOffset(p)], 1e-6f) << "pixel " << p;
+    }
+    EXPECT_EQ(9.f, channelOf(*dst, "primId")[dst->getSampleTable().getOffset(0)]);
+    // 0.3 in front beats 0.14 and 0.056 behind it.
+    EXPECT_EQ(7.f, channelOf(*dst, "primId")[dst->getSampleTable().getOffset(1)]);
+}
+
+TEST(DeepCompactionTest, TheBudgetKeepsTheIdOfTheContributorThatShowsMost)
+{
+    std::vector<CompactionPixel> pixels(1);
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 7.f));
+    pixels[0].push_back(sample(2.f, 0.f, 0.f, 0.f, 0.2f, 8.f));
+    pixels[0].push_back(sample(3.f, 0.f, 0.f, 0.f, 0.3f, 9.f));
+    const DeepImagePtr src = makeRow(pixels);
+    DeepCompaction::Settings settings = allOff();
+    settings.maxSamples = 1;
+    const DeepImagePtr dst = compact(settings, src);
+
+    ASSERT_EQ(1u, dst->getSampleTable().getCount(0));
+    EXPECT_EQ(9.f, channelOf(*dst, "primId")[0]);
+}
+
+// Two samples of one object are one contributor: together they show 0.28, more than the 0.216 of the third.
+TEST(DeepCompactionTest, SamplesOfOneIdShowAsOneContributor)
+{
+    std::vector<CompactionPixel> pixels(1);
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.1f, 7.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.2f, 7.f));
+    pixels[0].push_back(sample(1.f, 0.f, 0.f, 0.f, 0.3f, 9.f));
+    const DeepImagePtr src = makeRow(pixels);
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.1f;
+    const DeepImagePtr dst = compact(settings, src);
+
+    ASSERT_EQ(1u, dst->getSampleTable().getCount(0));
+    EXPECT_EQ(7.f, channelOf(*dst, "primId")[0]);
+}
+
+// The front sample is already a merge whose kept contributor shows 0.15 of its 0.5: the back one, showing
+// 0.4 * 0.5 = 0.2, takes over, where a sample of 0.5 of one contributor would keep its id.
+TEST(DeepCompactionTest, CallerSeededSharesDecideTheKeptId)
+{
+    const bool isId[2] = { false, true };
+    const float alphas[2] = { 0.5f, 0.4f };
+    const float ids[2] = { 7.f, 8.f };
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.1f;
+    DeepTidyWorkspace work;
+
+    for (int seeded = 0; seeded < 2; ++seeded) {
+        DeepPixelScratch pixel;
+        pixel.reset(2, 0);
+        pixel.setSampleCount(2);
+        for (int s = 0; s < 2; ++s) {
+            pixel.z()[s] = 1.f;
+            pixel.zback()[s] = 1.f;
+            pixel.channel(0)[s] = alphas[s];
+            pixel.channel(1)[s] = ids[s];
+        }
+        const float shares[2] = { 0.15f, 0.4f };
+
+        ASSERT_EQ(1, DeepCompaction::compactSamples(settings, pixel.view(), isId, &work, seeded ? shares : nullptr));
+        EXPECT_EQ(seeded ? 8.f : 7.f, pixel.channel(1)[0]) << "seeded " << seeded;
+        EXPECT_NEAR(0.7f, pixel.channel(0)[0], 1e-6f);
+    }
+}
+
+TEST(DeepCompactionTest, SameIdsComparesOnlyIdChannelsByBits)
+{
+    const bool isId[2] = { false, true };
+    float front[2] = { 0.5f, 3.f };
+    float back[2] = { 0.25f, 3.f };
+    const float* frontChannels[2] = { &front[0], &front[1] };
+    const float* backChannels[2] = { &back[0], &back[1] };
+
+    EXPECT_TRUE(DeepCompaction::sameIds(frontChannels, 0, backChannels, 0, isId, 2));
+    back[1] = 4.f;
+    EXPECT_FALSE(DeepCompaction::sameIds(frontChannels, 0, backChannels, 0, isId, 2));
+
+    const std::uint32_t nanBits = 0x7fc00001u;
+    std::memcpy(&front[1], &nanBits, sizeof(float));
+    std::memcpy(&back[1], &nanBits, sizeof(float));
+    EXPECT_TRUE(DeepCompaction::sameIds(frontChannels, 0, backChannels, 0, isId, 2));
 }
 
 TEST(DeepCompactionTest, PixelWithNoSamplesStaysEmpty)

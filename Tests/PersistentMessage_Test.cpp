@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Channel/Shuffle.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Project.h"
+#include "Engine/PyNode.h"
 #include "Engine/ViewIdx.h"
 
 #include <ofxImageEffect.h>
@@ -69,6 +70,16 @@ messageOf(const NodePtr& node)
     node->getPersistentMessage(&message, &type, false);
 
     return message;
+}
+
+int
+messageTypeOf(const NodePtr& node)
+{
+    QString message;
+    int type = -1;
+    node->getPersistentMessage(&message, &type, false);
+
+    return type;
 }
 
 bool
@@ -554,6 +565,58 @@ TEST_F(PersistentMessageTest, InfoPostedAfterAWarningIsStoredAndReplacesIt)
     node->getPersistentMessage(&replaced, &type, false);
     EXPECT_EQ(type, int(eMessageTypeInfo));
     EXPECT_EQ(replaced.toStdString(), std::string("all fine"));
+}
+
+TEST_F(PersistentMessageTest, ClearedMessageReportsNoType)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+    ASSERT_TRUE(bool(node));
+
+    node->setPersistentMessage(eMessageTypeError, "generic error");
+    ASSERT_EQ(int(eMessageTypeError), messageTypeOf(node));
+    node->clearPersistentMessage(false);
+    EXPECT_TRUE(messageOf(node).isEmpty());
+    EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearPersistentMessage kept the type";
+
+    node->setPersistentMessage(eMessageTypeWarning, "generic warning");
+    node->clearPersistentMessage(true);
+    EXPECT_TRUE(messageOf(node).isEmpty());
+    EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "the recursive clear kept the type";
+
+    node->setPersistentMessage(eMessageTypeError, "matched error");
+    ASSERT_TRUE(node->clearPersistentMessageIfEquals("matched error"));
+    EXPECT_TRUE(messageOf(node).isEmpty());
+    EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearPersistentMessageIfEquals kept the type";
+
+    node->setPersistentMessage(eMessageTypeError, "preview error");
+    node->clearPersistentMessageForPreview();
+    EXPECT_TRUE(messageOf(node).isEmpty());
+    EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearPersistentMessageForPreview kept the type";
+
+    node->setPersistentMessage(eMessageTypeWarning, "scripted warning");
+    Natron::Python::Effect effect(node);
+    EXPECT_EQ(eMessageTypeWarning, effect.getPersistentMessageType());
+    node->clearPersistentMessage(false);
+    EXPECT_EQ(eMessageTypeInfo, effect.getPersistentMessageType()) << "the Python reader kept the type";
+}
+
+TEST_F(PersistentMessageTest, ClearedChannelSelectorMessageReportsNoType)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+    ASSERT_TRUE(bool(node));
+
+    const U64 posting = AbortableRenderInfo::getLatestRenderSequence() + 10;
+    node->setChannelSelectorMessage("diffuse.G is missing", posting);
+    ASSERT_EQ(int(eMessageTypeError), messageTypeOf(node));
+    node->clearChannelSelectorMessageFromRender(posting + 1, false);
+    EXPECT_TRUE(messageOf(node).isEmpty());
+    EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearChannelSelectorMessageFromRender kept the type";
+
+    node->setChannelSelectorMessage("diffuse.B is missing", std::numeric_limits<U64>::max());
+    ASSERT_EQ(int(eMessageTypeError), messageTypeOf(node));
+    node->clearChannelSelectorMessage();
+    EXPECT_TRUE(messageOf(node).isEmpty());
+    EXPECT_EQ(int(eMessageTypeInfo), messageTypeOf(node)) << "clearChannelSelectorMessage kept the type";
 }
 
 // Group forwarding only runs outside background mode, which gtests never leave, so the decision

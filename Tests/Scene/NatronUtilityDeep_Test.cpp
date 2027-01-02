@@ -54,7 +54,10 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/DeepCompaction.h"
+#include "Engine/DeepPixelOps.h"
 #include "Engine/Nodes/Scene/HydraDeepBuffer.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
@@ -822,6 +825,117 @@ TEST_P(NatronUtilityDeep, AMergedSampleKeepsTheIdOfTheHigherCoverage)
             EXPECT_EQ(2, film.id(x, y, 0, UtilityAov::PrimId));
             EXPECT_EQ(3, film.id(x, y, 1, UtilityAov::PrimId));
             EXPECT_EQ(4, film.id(x, y, 2, UtilityAov::PrimId));
+        }
+    }
+}
+
+// The cards show 0.1, 0.18 and 0.216 of the pixel through one another: the third shows most, though less than the 0.28
+// of the first two together. DeepCompaction and the host's folding of points at one depth keep the same id for the same
+// three contributors.
+TEST_P(NatronUtilityDeep, ThreeFragmentsInOneBinKeepTheIdOfTheOneThatShowsMost)
+{
+    if (!available()) {
+        return;
+    }
+    const float alphas[3] = { 0.1f, 0.2f, 0.3f };
+
+    addCard("A", 0., alphas[0]);
+    addCard("B", -0.3, alphas[1]);
+    addCard("C", -0.6, alphas[2]);
+
+    DeepFilm film(32);
+
+    film.setMergeDistance(1.f);
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(1u, film.used(x, y)) << x << ", " << y;
+            EXPECT_NEAR(0.496, film.alpha(x, y, 0), kTolerance);
+            EXPECT_NEAR(0.216, film.bins().bin(x, y, 0)[kKernelDeepIdShare] / film.bins().pixel(x, y)[kKernelDeepPixelWeight], kTolerance);
+            EXPECT_EQ(3, film.id(x, y, 0, UtilityAov::PrimId));
+        }
+    }
+
+    DeepPixelScratch pixel;
+
+    pixel.reset(2, 0);
+    pixel.setSampleCount(3);
+    for (int s = 0; s < 3; ++s) {
+        const std::int32_t index = s + 1;
+
+        pixel.z()[s] = static_cast<float>(kCameraZ);
+        pixel.zback()[s] = static_cast<float>(kCameraZ);
+        pixel.channel(0)[s] = alphas[s];
+        std::memcpy(pixel.channel(1) + s, &index, sizeof(float));
+    }
+
+    const bool isId[2] = { false, true };
+    DeepCompaction::Settings merging;
+    DeepTidyWorkspace work;
+
+    merging.mergeDistance = 1.f;
+    ASSERT_EQ(1, DeepCompaction::compactSamples(merging, pixel.view(), isId, &work));
+
+    std::int32_t compacted = 0;
+
+    std::memcpy(&compacted, pixel.channel(1), sizeof(compacted));
+    EXPECT_EQ(3, compacted);
+
+    HydraDeepBuffer deep;
+    std::shared_ptr<HydraDeepSamples> held = std::make_shared<HydraDeepSamples>();
+
+    deep.width = 1;
+    deep.height = 1;
+    deep.channelNames = { "Z", "ZBack", "A", "primId.id" };
+    held->sampleCounts.push_back(3);
+    held->offsets.push_back(0);
+    held->channels.resize(4);
+    for (int s = 0; s < 3; ++s) {
+        const std::int32_t index = s + 1;
+        float bits = 0.f;
+
+        std::memcpy(&bits, &index, sizeof(bits));
+        held->channels[0].push_back(static_cast<float>(kCameraZ));
+        held->channels[1].push_back(static_cast<float>(kCameraZ));
+        held->channels[2].push_back(alphas[s]);
+        held->channels[3].push_back(bits);
+    }
+    deep.samples = held;
+
+    DeepCompaction::Settings none;
+
+    none.mergeDistance = 0.f;
+    ASSERT_TRUE(HydraDeepHost::tidyAndCompact(none, nullptr, &deep));
+    ASSERT_EQ(1u, deep.sampleCount(0, 0));
+
+    std::int32_t folded = 0;
+
+    std::memcpy(&folded, deep.samples->channels[3].data(), sizeof(folded));
+    EXPECT_EQ(3, folded);
+}
+
+// With two bins for four cards, A and B merge when C comes, then A and B's bin with C's when D does: C, showing 0.216
+// of the pixel, takes over from B, which shows 0.18, though A and B show 0.28 together.
+TEST_P(NatronUtilityDeep, OverflowKeepsTheIdOfTheBinThatShowsMost)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("A", 0., 0.1f);
+    addCard("B", -0.5, 0.2f);
+    addCard("C", -1.2, 0.3f);
+    addCard("D", -20., 0.5f);
+
+    DeepFilm film(2);
+
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(2u, film.used(x, y)) << x << ", " << y;
+            EXPECT_NEAR(0.496, film.alpha(x, y, 0), kTolerance);
+            EXPECT_NEAR(0.5, film.alpha(x, y, 1), kTolerance);
+            EXPECT_EQ(3, film.id(x, y, 0, UtilityAov::PrimId));
+            EXPECT_EQ(4, film.id(x, y, 1, UtilityAov::PrimId));
         }
     }
 }

@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -132,6 +133,9 @@ public:
 
     // Main thread.
     void applyFrame(int shape, const VectorFollowFrame& frame);
+
+    // Main thread. Each frame by index of its shape, in the order given.
+    void applyFrames(const std::vector<std::pair<int, VectorFollowFrame>>& frames);
 
     /**
      * @brief Main thread. The whole follow becomes one undo step, pushed on the node, or handed over

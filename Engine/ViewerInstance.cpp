@@ -51,7 +51,6 @@ CLANG_DIAG_OFF(deprecated)
 #include <QDebug>
 #include <QFutureWatcher>
 #include <QMutex>
-#include <QRegularExpression>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -1224,36 +1223,6 @@ knobChangesViewerProcess(const std::string& name)
     return (name == kViewerParamEnableViewerProcess) || (name == kViewerParamViewerProcess) || (name == kViewerParamProcessOutput) || (name == kViewerParamGainOrder);
 }
 
-// The label is rich text: once edited in the panel its lines sit inside a font tag, possibly
-// ahead of a custom-data tag, so the lock lines have to go inside those too.
-QString
-withLockLines(QString label,
-              const QString& lockLines)
-{
-    const QString lockLine = QString::fromUtf8("Locked input \\d+ to [^\\n<]*");
-    const QString fontStart = QString::fromUtf8("<font[^>]*>");
-
-    label.remove(QRegularExpression(QString::fromUtf8("\\n") + lockLine));
-    label.replace(QRegularExpression(QString::fromUtf8("(^|") + fontStart + QString::fromUtf8(")") + lockLine + QString::fromUtf8("\\n?")),
-                  QString::fromUtf8("\\1"));
-    if (lockLines.isEmpty()) {
-        return label;
-    }
-
-    int insertAt = label.indexOf(QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_START));
-    if (insertAt == -1) {
-        insertAt = label.lastIndexOf(QString::fromUtf8(kFontEndTag));
-    }
-    if (insertAt == -1) {
-        insertAt = label.size();
-    }
-    const QString before = label.left(insertAt);
-    const bool startsContent = before.isEmpty() || before.contains(QRegularExpression(fontStart + QString::fromUtf8("$")));
-    label.insert(insertAt, (startsContent ? QString() : QString::fromUtf8("\n")) + lockLines);
-
-    return label;
-}
-
 const char kViewerLookNoneID[] = "none";
 
 // The name a display, view or look menu holds; empty for its first entry, Project default or None.
@@ -1841,21 +1810,6 @@ ViewerInstance::initializeKnobs()
     }
 } // ViewerInstance::initializeKnobs
 
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-const double kLockGrey = 0x11 / 255.;
-
-bool
-isLockGrey(const Node& node)
-{
-    double r, g, b;
-    node.getUserColor(&r, &g, &b);
-
-    return node.hasUserColor() && (std::abs(r - kLockGrey) < 1e-3) && (std::abs(g - kLockGrey) < 1e-3) && (std::abs(b - kLockGrey) < 1e-3);
-}
-
-NATRON_NAMESPACE_ANONYMOUS_EXIT
-
 std::string
 ViewerInstance::getLockedInput(int inputNb) const
 {
@@ -1900,49 +1854,15 @@ ViewerInstance::refreshLockDecoration()
     if (!node) {
         return;
     }
-    QString lockLines;
-    bool anyLock = false;
-
-    const int nLockable = std::min<int>(getNInputs(), static_cast<int>(std::size(_imp->knobs.lockedInputs)));
-    for (int i = 0; i < nLockable; ++i) {
-        const std::string name = getLockedInput(i);
-        if (name.empty()) {
-            continue;
-        }
-        if (anyLock) {
-            lockLines += QLatin1Char('\n');
-        }
-        lockLines += QString::fromUtf8("Locked input %1 to %2").arg(i + 1).arg(QString::fromUtf8(name.c_str()));
-        anyLock = true;
-    }
+    const QString lockLines = viewerLockLines(*this);
 
     KnobStringPtr label = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUserLabelKnobName));
     if (label) {
-        const QString updated = withLockLines(QString::fromUtf8(label->getValue().c_str()), lockLines);
+        const QString updated = withViewerLabelLines(QString::fromUtf8(label->getValue().c_str()), lockLines, false);
         SetterKnobWrites guard(&_imp->knobWritesFromSetter);
         label->setValue(updated.toStdString());
     }
-
-    if (anyLock) {
-        if (!_imp->lockColourApplied) {
-            _imp->colourBeforeLock = node->hasUserColor();
-            if (_imp->colourBeforeLock) {
-                node->getUserColor(&_imp->savedColour[0], &_imp->savedColour[1], &_imp->savedColour[2]);
-            }
-            node->setColor(kLockGrey, kLockGrey, kLockGrey);
-            _imp->lockColourApplied = true;
-        }
-    } else if (_imp->lockColourApplied) {
-        _imp->lockColourApplied = false;
-        // A colour other than the grey set on lock was chosen by the user meanwhile.
-        if (isLockGrey(*node)) {
-            if (_imp->colourBeforeLock) {
-                node->setColor(_imp->savedColour[0], _imp->savedColour[1], _imp->savedColour[2]);
-            } else {
-                node->resetColor();
-            }
-        }
-    }
+    _imp->lockColour.update(*node, !lockLines.isEmpty());
 }
 
 bool
@@ -1950,15 +1870,20 @@ ViewerInstance::getColourToSave(bool* hasColour,
                                 double* rgb) const
 {
     NodePtr node = getNode();
-    if (!_imp->lockColourApplied || !node || !isLockGrey(*node)) {
-        return false;
-    }
-    *hasColour = _imp->colourBeforeLock;
-    for (int i = 0; i < 3; ++i) {
-        rgb[i] = _imp->savedColour[i];
-    }
 
-    return true;
+    return node && _imp->lockColour.getColourToSave(*node, hasColour, rgb);
+}
+
+int
+ViewerInstance::getLockableInputCount() const
+{
+    return std::min<int>(getNInputs(), static_cast<int>(std::size(_imp->knobs.lockedInputs)));
+}
+
+int
+ViewerInstance::revealLockableInput(int slot)
+{
+    return ((slot >= 0) && (slot < getNInputs())) ? slot : -1;
 }
 
 bool
@@ -3654,9 +3579,9 @@ static bool checkTreeCanRender(Node* node);
 // A network is never rendered. A Viewer is refused one, but a loaded project can still wire one
 // in; the Viewer then shows what it shows with nothing connected.
 static bool
-isNetworkInput(const EffectInstancePtr& input)
+isNetworkInput(const NodePtr& inputNode)
 {
-    return input->getNode()->getEffectiveOutputDataKind() == eDataKindNetwork;
+    return inputNode->getEffectiveOutputDataKind() == eDataKindNetwork;
 }
 
 struct ViewerInstance::GpuPlacementUiState {
@@ -3721,7 +3646,8 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     if (upstream) {
         args.activeInputToRender = upstream->getNearestNonDisabled(time);
     }
-    if (!args.activeInputToRender || isNetworkInput(args.activeInputToRender) || !checkTreeCanRender(args.activeInputToRender->getNode().get())) {
+    const NodePtr inputNode = args.activeInputToRender ? args.activeInputToRender->getNode() : NodePtr();
+    if (!inputNode || isNetworkInput(inputNode) || !checkTreeCanRender(inputNode.get())) {
         builder->addUnplacedGraph();
 
         return;
@@ -3733,7 +3659,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
         return;
     }
-    args.rawUpstream = args.activeInputToRender->getNode()->getEffectiveOutputDataKind() == eDataKindRaw;
+    args.rawUpstream = inputNode->getEffectiveOutputDataKind() == eDataKindRaw;
     args.forceRender = false;
     args.userRoIEnabled = ui.userRoIEnabled;
     args.mustComputeRoDAndLookupCache = false;
@@ -3765,7 +3691,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
                                              getTimeline().get(),
                                              false,
                                              NodePtr(),
-                                             args.activeInputToRender->getNode(),
+                                             inputNode,
                                              args.draftModeEnabled,
                                              RenderStatsPtr());
 
@@ -4689,8 +4615,8 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
     outArgs->params->rod = rod;
     outArgs->params->mipmapLevel = mipmapLevel;
 
+    // Both callers hold the input's node and return early without it, so it outlives this lookup.
     std::string inputToRenderName = outArgs->activeInputToRender->getNode()->getScriptName_mt_safe();
-
 
     // Texture rect contains the pixel coordinates in the image to be rendered
 
@@ -5051,10 +4977,15 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     if (upstreamInput) {
         outArgs->activeInputToRender = upstreamInput->getNearestNonDisabled(time);
     }
-    // Detection only: this runs on the main thread, where the resolved kind is a memoized read
-    // and no render may be started.
+    // During playback this runs on the playback thread, so the node may be destroyed from the main thread
+    // while its effect is still held here.
+    const NodePtr nearestInputNode = outArgs->activeInputToRender ? outArgs->activeInputToRender->getNode() : NodePtr();
+    if (outArgs->activeInputToRender && !nearestInputNode) {
+        return eViewerRenderRetCodeFail;
+    }
+    // Detection only: the resolved kind is a memoized read and no render may be started.
     outArgs->deepUpstream = outArgs->activeInputToRender && outArgs->activeInputToRender->producesDeepData();
-    outArgs->rawUpstream = outArgs->activeInputToRender && (outArgs->activeInputToRender->getNode()->getEffectiveOutputDataKind() == eDataKindRaw);
+    outArgs->rawUpstream = nearestInputNode && (nearestInputNode->getEffectiveOutputDataKind() == eDataKindRaw);
     {
         std::string rawLabel;
         if (outArgs->rawUpstream) {
@@ -5103,7 +5034,8 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     // Before rendering we check that all mandatory inputs in the graph are connected else we fail.
     // An unconnected display scene is reported by the scene evaluation instead.
     const bool missingDisplayScene = outArgs->displaySource && !outArgs->displaySceneConnected;
-    if (!outArgs->activeInputToRender || isNetworkInput(outArgs->activeInputToRender) || (!missingDisplayScene && !checkTreeCanRender(outArgs->activeInputToRender->getNode().get()))) {
+    const NodePtr activeInputNode = outArgs->activeInputToRender ? outArgs->activeInputToRender->getNode() : NodePtr();
+    if (!activeInputNode || isNetworkInput(activeInputNode) || (!missingDisplayScene && !checkTreeCanRender(activeInputNode.get()))) {
         return eViewerRenderRetCodeFail;
     }
 
@@ -5843,44 +5775,6 @@ ViewerInstance::claimScenePublish(const ViewerArgs& inArgs,
     return _imp->checkAndUpdateDisplayAge(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
 }
 
-struct ViewerInstance::PendingViewerRender {
-    // The frame args are thread-local, so a driven render drops them on the preparing thread right after
-    // preparation. Declared first so that, otherwise, they outlive everything rendered under them.
-    ViewerParallelRenderArgsSetterPtr frameArgs;
-
-    // Set by the caller when the scheduler thread prepares the render and another thread completes it: nothing may
-    // then pull synchronously or bind the render to the preparing thread.
-    bool driven = false;
-    // Why a driven render must run synchronously instead.
-    const char* fallbackReason = nullptr;
-    bool needsCompletion = false;
-
-    ViewIdx view;
-    bool singleThreaded = false;
-    bool isSequentialRender = false;
-    U64 viewerHash = 0;
-    NodePtr rotoPaintNode;
-    ViewerCurrentFrameRequestSchedulerStartArgsPtr request;
-    RenderStatsPtr stats;
-    GpuPlacementSnapshotBuilder* placementBuilder = nullptr;
-    ViewerArgs* inArgs = nullptr;
-
-    std::shared_ptr<FrameRequestMap> requestPassData;
-    std::unique_ptr<EffectInstance::NotifyRenderingStarted_RAII> renderingNotifier;
-
-    bool useTextureCache = false;
-    double par = 1.;
-    ImageBitDepthEnum imageDepth = eImageBitDepthFloat;
-    std::list<ImageLayerDesc> requestedComponents;
-    int alphaChannelIndex = -1;
-    std::vector<RectI> splitRoi;
-
-    // The first rect is submitted when preparing; a null future then means it renders through renderRoI.
-    bool firstRectSubmitted = false;
-    FrameFuturePtr future;
-    FrameRenderContextPtr frameContext;
-};
-
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::renderViewer_internal(ViewIdx view,
                                       bool singleThreaded,
@@ -5927,6 +5821,8 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     // The request was queued behind a render and its node may have been destroyed since.
     const NodePtr activeInputNode = inArgs.activeInputToRender->getNode();
     if (!activeInputNode) {
+        renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+
         return eViewerRenderRetCodeRedraw;
     }
 
@@ -6206,6 +6102,15 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
     const int alphaChannelIndex = pending.alphaChannelIndex;
     const std::vector<RectI>& splitRoi = pending.splitRoi;
 
+    // The input's node may have been destroyed while the render was prepared or queued; holding it keeps it
+    // alive until the render completes.
+    const NodePtr activeInputNode = inArgs.activeInputToRender->getNode();
+    if (!activeInputNode) {
+        renderEndedWithoutImage(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+
+        return eViewerRenderRetCodeRedraw;
+    }
+
     // Without the frame args of the thread that prepared it, the render resolves them, and whether it was aborted,
     // through its frame context.
     std::optional<AppTLS::FrameContextScope> contextScope;
@@ -6294,7 +6199,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                         placementBuilder->finishGraph(retCode, future->getRegionFallbacks(), frameContext ? &renderedNodes : nullptr);
                     }
                     layers = future->getRootPlanes();
-                    inputFresh = frameContext && frameContext->hasFreshOutput(inArgs.activeInputToRender->getNode().get(), inArgs.params->time, view);
+                    inputFresh = frameContext && frameContext->hasFreshOutput(activeInputNode.get(), inArgs.params->time, view);
                     if (const SchedulerResultHook hook = schedulerResultHook()) {
                         hook(frameContext, &layers);
                     }
@@ -6360,7 +6265,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                     }
                     inputFresh = EffectInstance::takeLastPullFresh();
                     if (EffectInstance::takeLastRenderExecuted()) {
-                        inArgs.activeInputToRender->getNode()->noteExecution(Node::eExecutionDeviceCpu);
+                        activeInputNode->noteExecution(Node::eExecutionDeviceCpu);
                     }
                 }
             }
@@ -6468,7 +6373,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
             updateParams->deviceCacheTiles.clear();
             // The tiles would be keyed by a viewer hash the upstream render may not have seen.
             if (useTextureCache && !updateParams->refining && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
-                const std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
+                const std::string inputToRenderName = activeInputNode->getScriptName_mt_safe();
                 for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                     UpdateViewerParams::DeviceCacheTile cacheTile;
                     cacheTile.key = FrameKey(getNode().get(),
@@ -6645,7 +6550,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 
                 return eViewerRenderRetCodeRedraw;
             }
-            std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
+            std::string inputToRenderName = activeInputNode->getScriptName_mt_safe();
             for (std::list<UpdateViewerParams::CachedTile>::iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                 if (it->isCached) {
                     assert(it->ramBuffer);

@@ -41,7 +41,7 @@ const PortTypeClassName kPortTypeClassNames[] = {
     { PortTypeClass::Closure, "closure" },
     { PortTypeClass::Displacement, "displacement" },
     { PortTypeClass::Texture, "texture" },
-    { PortTypeClass::Channel, "channel" },
+    { PortTypeClass::Curve, "curve" },
     { PortTypeClass::Custom, "custom" },
 };
 

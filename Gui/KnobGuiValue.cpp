@@ -2128,6 +2128,9 @@ KnobGuiValue::reflectAnimationLevel(int dimension,
         value = 0;
         break;
     }
+    if (isDimensionDriven(_imp->getKnob(), dimension)) {
+        value = 4;
+    }
     _imp->setBoxAnimation(dimension, value);
 }
 
@@ -2188,7 +2191,7 @@ KnobGuiValue::sliderEditingEnd(double d)
         int written = 1;
 
         for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
-            driven[i] = knob && (!knob->getExpression((int)i).empty() || knob->isSlave((int)i));
+            driven[i] = knob && (!knob->getExpression((int)i).empty() || knob->isSlave((int)i) || isDimensionLockedByDriver(knob, (int)i));
             if (!driven[i]) {
                 _imp->setBoxValue(i, d);
                 written = (int)i + 1;
@@ -2430,10 +2433,10 @@ void
 KnobGuiValue::setEnabled()
 {
     KnobIPtr knob = _imp->getKnob();
-    bool enabled0 = knob->isEnabled(0)  && !knob->isSlave(0) && knob->getExpression(0).empty();
+    bool enabled0 = knob->isEnabled(0) && !knob->isSlave(0) && knob->getExpression(0).empty() && !isDimensionLockedByDriver(knob, 0);
 
     for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
-        bool b = knob->isEnabled(i) && !knob->isSlave(i);
+        bool b = knob->isEnabled(i) && !knob->isSlave(i) && !isDimensionLockedByDriver(knob, (int)i);
         if (KnobGuiValuePrivate::PendingDimensionState* pending = _imp->pendingFor(i)) {
             pending->readOnly = !b;
             pending->labelReadOnly = !b;
@@ -2452,7 +2455,7 @@ KnobGuiValue::setEnabled()
     }
     for (std::size_t i = 1; i < _imp->dimensionSliders.size(); ++i) {
         if (_imp->dimensionSliders[i]) {
-            bool enabled = knob->isEnabled(i) && !knob->isSlave(i) && knob->getExpression(i).empty();
+            bool enabled = knob->isEnabled(i) && !knob->isSlave(i) && knob->getExpression(i).empty() && !isDimensionLockedByDriver(knob, (int)i);
             _imp->dimensionSliders[i]->setReadOnly(!enabled);
         }
     }
@@ -2498,7 +2501,16 @@ KnobGuiValue::reflectExpressionState(int dimension,
 {
     KnobIPtr knob = _imp->getKnob();
 
-    if (hasExpr) {
+    if (isDimensionLockedByDriver(knob, dimension)) {
+        _imp->setBoxAnimation(dimension, 4);
+        _imp->setBoxReadOnly(dimension, true);
+        if (_imp->slider && ((dimension == 0) || !_imp->dimensionLines)) {
+            _imp->slider->setReadOnly(true);
+        }
+        if ((dimension > 0) && (dimension < (int)_imp->dimensionSliders.size()) && _imp->dimensionSliders[dimension]) {
+            _imp->dimensionSliders[dimension]->setReadOnly(true);
+        }
+    } else if (hasExpr) {
         _imp->setBoxAnimation(dimension, 3);
         //_spinBoxes[dimension].first->setReadOnly_NoFocusRect(true);
         // With per-dimension lines the row's slider only ever drives dimension 0 once another
@@ -2521,6 +2533,9 @@ KnobGuiValue::reflectExpressionState(int dimension,
         if ((dimension > 0) && (dimension < (int)_imp->dimensionSliders.size()) && _imp->dimensionSliders[dimension]) {
             _imp->dimensionSliders[dimension]->setReadOnly(!isEnabled || knob->isSlave(dimension));
         }
+    }
+    if (isDimensionDriven(knob, dimension) && !isDimensionLockedByDriver(knob, dimension)) {
+        _imp->setBoxAnimation(dimension, 4);
     }
 }
 

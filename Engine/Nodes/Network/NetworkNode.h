@@ -172,6 +172,8 @@ struct NetworkNodeLayout {
     // The submenu of its target's left toolbar button the node is listed in; empty lists it
     // directly in the button's menu.
     std::string category;
+    // The resource path of the icon the node's menu entries show; empty for none.
+    std::string icon;
     std::vector<std::string> targets;
     std::vector<std::string> pages;
     std::vector<NetworkAttribute> attributes;
@@ -196,6 +198,10 @@ struct NetworkNodeLayout {
     // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
     // fixed number, and users cannot delete them.
     bool graphInput = false;
+    // A node a builder hosting it holds exactly one of from its creation on (see
+    // NetworkBuilder::populateNewGraph()): another is refused, users cannot delete it, and no
+    // menu offers it.
+    bool builderUnique = false;
     // The plug-in is left out of the node menus (NetworkBuilder::networkMenuPlugins()), though a
     // builder still takes its nodes: something else creates them.
     bool unlisted = false;
@@ -210,7 +216,7 @@ struct NetworkNodeLayout {
 
 /**
  * @brief The one class every network plug-in builds: a node of a port network (shaders,
- * kernels, channels), reading its layout from its plug-in ID. Every attribute with a value is a
+ * kernels, curves), reading its layout from its plug-in ID. Every attribute with a value is a
  * knob; the shown ones are also inputs, in the order of the ports knob, and the output each
  * input reads is named on the downstream node. A network node joins network nodes only and is
  * never rendered: what reads the network walks it.
@@ -251,7 +257,7 @@ public:
 
     /**
      * @brief Registers the plug-in of layout, which must have been added or have a builder; only
-     * its plug-in ID, label, grouping and targets are read. It is for internal use only: hidden
+     * its plug-in ID, label, grouping, icon and targets are read. It is for internal use only: hidden
      * from the nodes menu, created by ID or from the menu of a builder's graph. Returns null when
      * registration fails.
      **/
@@ -289,7 +295,7 @@ public:
 
     bool isUserDeletable() const
     {
-        return !layout().builderResult && !layout().graphInput;
+        return !layout().builderResult && !layout().graphInput && !layout().builderUnique;
     }
 
     virtual NodePtr getPortsNode() const OVERRIDE FINAL;

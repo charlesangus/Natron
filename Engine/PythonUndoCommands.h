@@ -96,6 +96,12 @@ void recordPythonTemplateImport(const ProjectPtr& project,
 void destroyNodeFromPython(const NodePtr& node, bool autoReconnect);
 
 /**
+ * @brief The command destroyNodeFromPython() records, not yet run: redo removes node, undo brings
+ * it back, and destroying the command while node is removed destroys node.
+ **/
+UndoCommandPtr makeNodeRemovedCommand(const NodePtr& node, bool autoReconnect) WARN_UNUSED_RETURN;
+
+/**
  * @brief Runs command's redo() for a Python call that edits node, recording command so that
  * undoing the step undoes it. When nothing records, it only runs it.
  **/

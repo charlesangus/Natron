@@ -611,6 +611,21 @@ is still registered (the fork still ships it), or when its replacement is not a
 native plug-in registered once. It does not check the doc, icon or kernel
 fragments.
 
+## Curve network nodes
+
+A node type of the curve network (`Nodes/Network/CurveNet/`) is a `NetworkNodeLayout`
+rather than a `NodeSpec`, so it follows its own checklist:
+
+- `layout.icon`: the node's icon, `NATRON_IMAGES_PATH "NativeNodes/<Name>.png"`, drawn from
+  `tools/icons/src/<Name>.svg`. The container's icon is set where it registers in
+  `AppManager.cpp`. A layout's `category` picks its toolbar button and submenu; a category
+  has its own icon in `networkCategoryIconPath()` (`Gui/GuiPrivate.cpp`).
+- `Nodes/Network/CurveNet/docs/<Name>.md`: the node's doc. The help page looks a doc up by
+  plug-in ID, so add the file to `NatronEngine_NODE_DOCS` in `Engine/CMakeLists.txt` and, when
+  the plug-in ID differs from the file name, give it the ID as its resource alias there.
+  Every knob gets a `**Label**` entry; `CurveNetwork.EveryKnobHasHintAndDocEntry` checks it.
+- A plug-in ID that no `NodeSpec` names goes in `NOT_NODESPEC` in `Tests/gui/node_icons_present.py`.
+
 ## Data kinds
 
 `DataKindEnum` (`Global/Enums.h`) has six values:

@@ -296,6 +296,13 @@ public:
     std::map<ImageLayerDesc, ImagePtr> getRootPlanes() const;
 
     /**
+     * @brief Moves what the root task rendered out of the future, which a later getRootPlanes() finds empty. The thread
+     * that finished the frame can still hold the future after wait() returned, so planes left in it count as a use that
+     * keeps their cache entries through a clear made right after the frame.
+     **/
+    std::map<ImageLayerDesc, ImagePtr> takeRootPlanes();
+
+    /**
      * @brief The regions that fell back to the CPU, in the order they ended; empty until the frame finished.
      **/
     std::vector<RegionFallback> getRegionFallbacks() const;

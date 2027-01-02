@@ -94,10 +94,14 @@ set(_natron_heavy_suites
     NativeLoopFeedbackTest
     NativeRawColorCalibrationReferenceTest
     NativeScreenKeyerTest
+    NatronUtilityGoldenTest
     NatronUtilityLights
+    NatronUtilityPointsRaster
     NatronUtilityRasterPart2
     NatronUtilityRasterPart3
     NatronUtilityRasterPart4
+    NatronUtilityRasterPart5
+    NatronUtilityRasterPart6
     NatronUtilityRender
     NatronUtilitySubdivRender
     Operators/RotoPaintDirectCompositeTest
@@ -139,6 +143,7 @@ set(_natron_heavy_suites
     USDRenderMoonRayMaterialSettingsTest
     USDRenderMoonRayMtlxSurfacesTest
     USDRenderMoonRayTest
+    USDRenderNodeTest
     USDRenderStormTest
     USDTexturePaintPart1
     USDTexturePaintPart2
@@ -294,6 +299,8 @@ endif()
 # Tests/Gpu/SuiteProperties.cmake, since ctest adds them only after this file has run.
 if(NATRON_GPU)
     list(APPEND _natron_heavy_suites
+        CardProject25DGpuLensTest
+        CardProject25DGpuTest
         Filters/NativeAutoStraightenGpuFilterTest
         Filters/NativeCornerPinGpuFilterTest
         Filters/NativeIWarpGpuFilterTest
@@ -313,7 +320,9 @@ if(NATRON_GPU)
         NativeRawDenoiseGpuTest
         NativeRawPrepTempGpuTest
         NativeSplineWarpGpuTest
+        NativeWarpGpuChainTest
         NativeWarpGpuTest
+        NatronUtilityPointsGpu
         ParticleGpuBirthPart2
         ParticleSolverGpuGraphTest
         ParticleSolverGpuTest

@@ -652,7 +652,7 @@ protected:
 
             return false;
         }
-        const std::map<ImageLayerDesc, ImagePtr> planes = run.future->getRootPlanes();
+        const std::map<ImageLayerDesc, ImagePtr> planes = run.future->takeRootPlanes();
         if (planes.empty() || !planes.begin()->second || !run.context->takeRootDevicePlanes().empty()) {
             *error = "the frame without the flag has no RAM root, or a device one";
 

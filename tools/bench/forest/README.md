@@ -54,9 +54,13 @@ tools/bench/forest/run_forest_bench.sh --xvfb --appimage /path/in/checkout/Natro
 # GPU host or VM, the forest
 tools/bench/forest/run_forest_bench.sh --host --appimage Natron.AppImage --stage forest.usdc
 
-# GPU host or VM, Island (give it time to stream in before orbiting)
+# GPU host or VM, Island: load every payload, and give it time to stream in before orbiting
 tools/bench/forest/run_forest_bench.sh --host --appimage Natron.AppImage --stage /data/island/island.usda \
-    --label island --settle-s 20 --settle-rss-mb 256
+    --label island --load-payloads --settle-s 20 --settle-rss-mb 256 --settle-timeout-s 1800 --min-rss-mb 25000
+
+# A sampled profile pass, after the timing runs: gdb stacks of every thread while full runs
+tools/bench/forest/run_forest_bench.sh --host --appimage Natron.AppImage --stage forest.usdc \
+    --label forest-sampled --modes bbox,full --sample --sample-modes full --symbols natron-symbols.tar.gz
 ```
 
 - **Camera:** the viewer's own camera. It is framed on the stage, and `--pitch` can tilt it once. It is
@@ -64,25 +68,72 @@ tools/bench/forest/run_forest_bench.sh --host --appimage Natron.AppImage --stage
   same path.
 - **Timing:** each move waits for its frame, and its time runs from the move to that frame's paint.
 - **Modes:** BBox is USDRead's Levels initial draw (`--bbox-levels`). Budgeted is Geometry with the
-  viewer's polygon budget on at its default limit. Full is Geometry with the budget off.
-- **Before each orbit:** the mode waits until loads, draw changes and the budget have been quiet for
-  `--settle-s`.
-- **Stand-in:** it stays off, as in every GUI test, so each step times a real frame.
+  viewer's polygon budget on at its default limit. Full is Geometry with the budget off. With
+  `--load-payloads`, Budgeted and Full use Geometry (Load Payloads).
+- **Open:** the stage opens in `--open-draw` (default Budgeted with `--load-payloads`, else the first
+  mode), and the open record waits for the settled view. With `--load-payloads` that wait is the whole
+  load, so no mode's record times it, and BBox runs on a loaded stage.
+- **Before each orbit:** the mode waits until loads, draw changes and the budget are quiet, the fill is
+  complete (`natronSceneFillComplete`, which takes in texture and budget box uploads) and a paint has
+  landed after the quiet window opened, all for `--settle-s`. The wait is capped by `--settle-timeout-s`.
+- **Stand-in:** it stays off, as in every GUI test, so each step times a real frame. Each step still
+  records whether it showed the stand-in.
+- **Vsync:** `--host` turns it off (`NATRON_GL_SWAP_INTERVAL=0`, `__GL_SYNC_TO_VBLANK=0`). With it on,
+  each step waits for the display's refresh, so a 60 Hz display holds every step at 33 ms.
+- **Profile spans:** `--host` also sets `NATRON_BUDGET_PROFILE=1`, `NATRON_DRAW_STATE_TIMING=1` and
+  `NATRON_GPU_TIMER_EAGER=1`. The environment can override each. The records' `natron_env` says what
+  was set.
 
 Records (see `bench_viewer.py` for every field):
 
-- **`open`:** `first_frame_ms`.
+- **Every record:** `gl_renderer`, `gl_swap_interval` (`natronGlSwapInterval`, 0 with vsync off),
+  `natron_env`, `open_draw`, `stack_sampled` and `symbols`.
+- **`open`:** `first_frame_ms`, then `load_ms` (to the settled view, with every payload in when loading),
+  `rss_mb_settled` and `budget_settled` (the budget's counted and drawn polygons at rest).
 - **`mode:bbox`, `mode:budgeted`, `mode:full`:**
-  - the frame times: `switch_ms`, `frame_ms_mean`, `frame_ms_p50`, `frame_ms_p90`, `frame_ms_p99`,
-    `frame_ms_max` and `fps`
+  - the switch: `apply_ms`, `switch_ms` (the change to the start of the quiet window), `settle_wall_ms`,
+    `switch_stall_ms` (`settle_wall_ms - switch_ms - settle_s`, the main thread blocked by the switch),
+    `settle_poll_gap_max_ms` (the longest the settle's 100 ms poll was held off) and
+    `switch_draw_timings` (the five slowest draw timing records of the switch)
+  - `first_step_ms`, the first orbit step, which takes in what the switch left; the frame times of the
+    other steps: `frame_ms_mean`, `frame_ms_p50`, `frame_ms_p90`, `frame_ms_p99`, `frame_ms_max` and
+    `fps`
   - the orbit's progress: `steps_done`, `step_timeouts` and `truncated`
-  - memory: `peak_rss_mb`
+  - what each step drew, in `steps`: its frame time, whether it showed the stand-in, the fill's progress
+    and completeness, the purposes shown (proxy, render, guide) and the latest Storm frame's cost and
+    passes; summed up in `stand_in_steps`, `fill_complete_steps` and `purposes_seen`
+  - the profile spans of the orbit: `orbit_spans` (totals), `orbit_spans_per_frame_ms`, and
+    `gpu_split_ms`, the GPU time per presented frame of Hydra's draws, Storm's cull, the overlay pass and
+    the budget boxes
+  - memory: `peak_rss_mb` and `rss_mb_settled`. Below `--min-rss-mb`, the record's result is `fail`
+    with a `failed_reason`: an Island that never loaded its payloads.
+  - `screenshot`: a grab of the screen once the mode settled, `<out>/<label>/<label>-<mode>.png`
+    (`--no-shots` leaves it out)
   - for Budgeted only: the budget state
 - **VRAM:** with `--host`, `vram_peak_mb` and the other memory fields come from `sample_vram.sh` (amdgpu
   sysfs or nvidia-smi).
 - **Watchdog:** `tools/bench/heavy_scene_watchdog.sh` enforces a limit on each record's stage of the run
   and writes a record for any mode that never reported.
 
+## Profiling
+
+`--sample` (with `--host`) takes gdb stack samples of every thread of Natron, one every
+`--sample-interval` seconds (default 1), into `<out>/<label>.jsonl.stacks`. The samples run only while
+a mode of `--sample-modes` runs, from its switch to the end of its orbit, never during the open or the
+load. Each sample stops the process, so a sampled run's frame times are skewed: run it after the timing
+runs, and keep only its stacks. `heavy_scene_stack_window.py` folds one mode's samples into the top stacks
+of the main and render threads:
+
+```
+python3 tools/bench/heavy_scene_stack_window.py out/forest-sampled.jsonl.stacks \
+    --results out/forest-sampled.jsonl --label forest-sampled --scenario mode:full --symbols out/symbols
+```
+
+gdb names the libraries' exported frames on its own. Natron's own frames need `--symbols`: the
+`natron-symbols.tar.gz` that `tools/ci/remote/build.sh --debug-symbols` downloads with its AppImage, or
+the directory it unpacks to. A tarball is unpacked into `<out>/symbols`. Without gdb, or when gdb cannot
+attach, the run goes on without samples, and `<result>.stacks.err` says why.
+
 **Time budget:** one run should stay within about 30 minutes. Each mode's orbits stop at
 `--mode-limit-s` (default 480 s) and the record is marked `truncated`. Lower `--steps` or `--reps` when a
-machine is slow.
+machine is slow. Island's `--load-payloads` open takes about 10 minutes of that on its own.

@@ -11,21 +11,45 @@ Normally started by tools/bench/forest/run_forest_bench.sh, which sets the envir
   FOREST_REPS            orbits per mode (default 1)
   FOREST_PITCH_DEG       elevation change applied once after framing, before any orbit (default 0)
   FOREST_BBOX_LEVELS     USDRead's Levels for the bbox mode (default 1: the top-level prims' children are boxes)
-  FOREST_LOAD_PAYLOADS   1: budgeted and full open with Geometry (Load Payloads) rather than Geometry
+  FOREST_LOAD_PAYLOADS   1: budgeted and full draw with Geometry (Load Payloads) rather than Geometry, and the
+                         stage opens in budgeted and loads every payload inside the open record, so no mode's
+                         record times the load
+  FOREST_OPEN_DRAW       the draw mode the stage opens in (default budgeted with FOREST_LOAD_PAYLOADS=1, else
+                         the first of FOREST_MODES)
   FOREST_SETTLE_S        how long loads, draw changes and the budget hold still before a mode's orbit (default 3)
   FOREST_SETTLE_RSS_MB   the settle window restarts while RSS grows this much in it (default 0, off); Island
                          needs a few hundred, as its prims stream in long after the view first settles
   FOREST_SETTLE_TIMEOUT_S  the longest settle wait (default 900)
+  FOREST_MIN_RSS_MB      a record whose rss_mb_settled is below this gets result "fail" (default 0, off); for
+                         Island, a stage that never loaded its payloads
   FOREST_STEP_TIMEOUT_S  the longest wait for one orbit step's frame (default 60)
   FOREST_MODE_LIMIT_S    a mode's orbits stop after this many seconds and the record is truncated (default 480)
-  FOREST_OPEN_LIMIT_S    the watchdog's limit on the open (default 1800)
+  FOREST_OPEN_LIMIT_S    the watchdog's limit on the open's first frame (default 1800)
+  FOREST_SHOTS           1 (default): one screen grab per mode, of the settled view before its orbit
+  FOREST_PID_FILE        the file this process writes its pid to, for a stack sampler
+  FOREST_SAMPLE_GATE     the file a stack sampler reads before each sample: "idle" but while a mode of
+                         FOREST_SAMPLE_MODES runs, from its switch to the end of its orbit
+  FOREST_SAMPLE_MODES    the modes sampled (default all of FOREST_MODES)
+  FOREST_SYMBOLS         what the sampler resolves Natron's frames from, recorded as symbols
 
-Records, one JSON object per line, each with label, stage, scenario, started_at, ended_at, peak_rss_mb
-and gl_renderer, so heavy_scene_vram.py can add the GPU memory sampled between started_at and ended_at:
-  scenario "open"        first_frame_ms: from setting the file name to the first painted frame of the scene
-  scenario "mode:<m>"    switch_ms (the mode's change to the settled view), per-step frame times (mean, p50,
-                         p90, p99, max, fps), steps_done, step_timeouts, truncated, and for budgeted the
-                         viewer's budget state
+The settle a mode waits for before its orbit: no load pending or composing, every posted draw change
+presented, the budget solved, the fill complete (natronSceneFillComplete) and a paint after the quiet window
+opened, all held for FOREST_SETTLE_S.
+
+Records, one JSON object per line, each with label, stage, scenario, started_at, ended_at, peak_rss_mb,
+gl_renderer, gl_swap_interval (natronGlSwapInterval, 0 with vsync off) and the profiling environment, so
+heavy_scene_vram.py can add the GPU memory sampled between started_at and ended_at:
+  scenario "open"        first_frame_ms: from setting the file name to the first painted frame of the scene;
+                         load_ms and rss_mb_settled: to the settled view, with every payload in when loading
+  scenario "mode:<m>"    switch_ms (the mode's change to the settled view), switch_stall_ms (the settle's wall
+                         time beyond switch_ms and the quiet window: the main thread blocked on the switch),
+                         settle_poll_gap_max_ms, first_step_ms apart from the per-step frame times of the rest
+                         (mean, p50, p90, p99, max, fps), steps_done, step_timeouts, truncated, per-step samples
+                         (frame ms, stand-in shown, fill progress and completeness, purposes shown, the Storm
+                         frame's cost), the profile spans of the orbit per presented frame (the GPU times of
+                         Hydra's draws, Storm's cull and the overlay pass with NATRON_BUDGET_PROFILE=1), the
+                         draw timing records of the switch (NATRON_DRAW_STATE_TIMING=1), a screenshot, and for
+                         budgeted the viewer's budget state
 The watchdog (tools/bench/heavy_scene_watchdog.sh) writes timed_out, aborted or out_of_memory records for
 a mode that never reported, so a full draw the GPU cannot hold is a result too, not a missing line.
 
@@ -77,7 +101,7 @@ def jsonable(value):
 
 try:
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent, QOffscreenSurface, QOpenGLContext
+    from PySide6.QtGui import QGuiApplication, QMouseEvent, QOffscreenSurface, QOpenGLContext
     from PySide6.QtWidgets import QApplication, QWidget
     import NatronEngine
 
@@ -106,6 +130,15 @@ try:
     step_timeout_s = env_float("FOREST_STEP_TIMEOUT_S", 60.0)
     mode_limit_s = env_float("FOREST_MODE_LIMIT_S", 480.0)
     open_limit_s = env_float("FOREST_OPEN_LIMIT_S", 1800.0)
+    min_rss_mb = env_float("FOREST_MIN_RSS_MB", 0.0)
+    open_draw = os.environ.get("FOREST_OPEN_DRAW") or ("budgeted" if load_payloads else modes[0])
+    require(open_draw in MODES, "FOREST_OPEN_DRAW %r is one of %s" % (open_draw, ", ".join(MODES)))
+    shots = os.environ.get("FOREST_SHOTS", "1") == "1"
+    sample_gate = os.environ.get("FOREST_SAMPLE_GATE", "")
+    sample_modes = [m.strip() for m in (os.environ.get("FOREST_SAMPLE_MODES") or ",".join(modes)).split(",") if m.strip()]
+    if os.environ.get("FOREST_PID_FILE"):
+        with open(os.environ["FOREST_PID_FILE"], "w") as pid_file:
+            pid_file.write("%d\n" % os.getpid())
 
     def gl_renderer():
         """Asks a context of our own, on the same display and driver the viewer gets."""
@@ -129,6 +162,13 @@ try:
         "bbox_levels": bbox_levels,
         "load_payloads": load_payloads,
         "stand_in_mode": None,
+        "open_draw": open_draw,
+        "min_rss_mb": min_rss_mb or None,
+        "natron_env": {name: os.environ.get(name) for name in ("NATRON_GL_SWAP_INTERVAL", "__GL_SYNC_TO_VBLANK", "NATRON_GPU_TIMER_EAGER",
+                                                              "NATRON_DRAW_STATE_TIMING", "NATRON_BUDGET_PROFILE", "QT_SCALE_FACTOR")},
+        "stack_sampled": bool(sample_gate),
+        "sample_modes": sample_modes if sample_gate else [],
+        "symbols": os.environ.get("FOREST_SYMBOLS") or None,
     }
 
     def write_record(record):
@@ -210,37 +250,61 @@ try:
         value = prop("natronSceneBudget")
         return dict(value) if value else {}
 
+    def write_gate(text):
+        if not sample_gate:
+            return
+        temporary = sample_gate + ".tmp"
+        with open(temporary, "w") as f:
+            f.write(text + "\n")
+        os.replace(temporary, sample_gate)
+
     def quiet():
-        """No load pending or composing, every posted draw change presented and the budget solved for the view."""
+        """No load pending or composing, every posted draw change presented, the budget solved for the view, and
+        the last paint found the fill complete: no prim, texture or budget box still to come in."""
         stats = prop("natronSceneDrawStats")
         stats = dict(stats) if stats else {}
         if prop("natronSceneLoadsPending") or prop("natronSceneComposing") or stats.get("revealing"):
             return False
         if int(prop("natronSceneDrawPresented", 0) or 0) < int(stats.get("posted", 0)):
             return False
+        if not prop("natronSceneFillComplete", False):
+            return False
         budget = budget_state()
         return not budget.get("on") or (int(budget.get("solved", 0)) == int(budget.get("serial", 0)) and not budget.get("idlePending"))
 
     def settle(name):
-        """Waits until quiet() holds for settle_s with RSS growing less than settle_rss_mb in that window;
-        returns (settled, ms from the start of the wait to the start of that window)."""
+        """Generator: waits until quiet() holds for settle_s, with RSS growing less than settle_rss_mb in that
+        window, and a paint lands after the window opened. Returns settled, quiet_ms (from the start of the
+        wait to the start of that window), poll_gap_max_ms (the longest the main thread kept the poll from
+        running) and repaints (the paints asked for to see the settled state)."""
         t0 = time.perf_counter()
         deadline = t0 + settle_timeout_s
-        since, rss_since = None, None
+        since, since_ms, rss_since = None, None, None
+        last_poll, max_gap, repaints = t0, 0.0, 0
+
+        def result(settled, at):
+            return {"settled": settled, "quiet_ms": round((at - t0) * 1000.0, 1), "poll_gap_max_ms": round(max_gap * 1000.0, 1),
+                    "repaints": repaints, "fill_complete": bool(prop("natronSceneFillComplete", False))}
+
         while True:
             now = time.perf_counter()
+            max_gap = max(max_gap, now - last_poll)
+            last_poll = now
             rss = status_mb("VmRSS:")
-            if view() is None or not shown() or not quiet():
+            v = view()
+            if v is None or not shown() or not quiet():
                 since = None
-            elif since is None:
-                since, rss_since = now, rss
-            elif settle_rss_mb > 0 and rss is not None and rss_since is not None and rss - rss_since >= settle_rss_mb:
-                since, rss_since = now, rss
+            elif since is None or (settle_rss_mb > 0 and rss is not None and rss_since is not None and rss - rss_since >= settle_rss_mb):
+                since, since_ms, rss_since = now, time.time() * 1000.0, rss
             if since is not None and now - since >= settle_s:
-                return True, round((since - t0) * 1000.0, 1)
+                if float(prop("natronSceneLastPaintMs", 0) or 0) >= since_ms:
+                    return result(True, since)
+                # A view at rest paints nothing, and the state it settled in has to be seen by a paint.
+                v.update()
+                repaints += 1
             if now >= deadline:
                 check(False, "%s: the view settled within %.0f s" % (name, settle_timeout_s))
-                return False, round((now - t0) * 1000.0, 1)
+                return result(False, now)
             yield ("sleep", SETTLE_POLL_MS)
 
     def apply_mode(name):
@@ -255,6 +319,57 @@ try:
 
     def clear_draw_states(v):
         require(QMetaObject.invokeMethod(v, "clearDrawStates"), "the scene view has clearDrawStates")
+
+    def fail_low_rss(m, name):
+        """A stage that should hold its payloads but settled small never loaded them; its numbers are not its own."""
+        if min_rss_mb <= 0 or m.get("rss_mb_settled") is None or m["rss_mb_settled"] >= min_rss_mb:
+            return
+        m["result"] = "fail"
+        m["failed_reason"] = "rss_mb_settled %d MB is below FOREST_MIN_RSS_MB %d MB" % (m["rss_mb_settled"], min_rss_mb)
+        check(False, "%s: %s" % (name, m["failed_reason"]))
+
+    def shot(name):
+        QApplication.processEvents()
+        path = os.path.join(OUT, "%s-%s.png" % (label, name))
+        if QGuiApplication.primaryScreen().grabWindow(0).save(path):
+            report("SHOT " + path)
+            return path
+        report("NOTE could not save screenshot " + path)
+        return None
+
+    def draw_timings():
+        v = view()
+        return [dict(r) for r in (v.property("natronSceneDrawTimings") or [])] if v is not None else []
+
+    def budget_spans():
+        return {str(name): dict(value) for name, value in dict(budget_state().get("spans") or {}).items()}
+
+    # Profile spans of the GPU's time (NATRON_BUDGET_PROFILE=1), as heavy_scene_bench.py names them.
+    GPU_SPANS = (("gpuHydraRender", "instanced_draws_ms"), ("gpuStormCull", "storm_cull_ms"), ("gpuOverlayPass", "overlay_pass_ms"),
+                 ("gpuBudgetBoxes", "budget_box_draws_ms"), ("gpuBudgetBoxUpload", "budget_box_upload_ms"))
+
+    def span_split(before, after, frames):
+        """The profile spans between two budget_spans() as totals, and as the mean per presented frame; the
+        count_* spans hold counts, not ms."""
+        totals = {}
+        for name, value in after.items():
+            was = before.get(name, {})
+            count = int(value.get("count", 0)) - int(was.get("count", 0))
+            if count > 0:
+                totals[name] = {"count": count, "total_ms": round(float(value.get("totalMs", 0.0)) - float(was.get("totalMs", 0.0)), 2)}
+        per_frame = {name: round(total["total_ms"] / frames, 3) for name, total in totals.items()} if frames > 0 else {}
+        return totals, per_frame
+
+    def step_state(ms):
+        """What the frame a step waited for showed; the Storm cost is of the latest Storm frame begun."""
+        storm = list(prop("natronSceneStormFrames") or [])
+        last = list(storm[-1]) if storm else None
+        purposes = prop("natronScenePurposes")
+        return {"ms": ms, "stand_in": bool(prop("natronSceneStandIn", False)), "fill": prop("natronSceneFillProgress"),
+                "fill_complete": bool(prop("natronSceneFillComplete", False)),
+                "purposes": [bool(p) for p in purposes] if purposes is not None else None,
+                "storm_cost_ms": round(float(last[1]), 2) if last and last[1] is not None else None,
+                "storm_passes": int(last[2]) if last and last[2] is not None else None}
 
     class Orbit(object):
         """Alt+left-drag tumbles under the Maya navigation; the orbit is split into drags of DRAG_SPAN_PX."""
@@ -309,8 +424,11 @@ try:
         orbit.release()
 
     def run_orbits(v, m, deadline):
-        """reps orbits of steps_per_orbit moves, each waiting for its frame; stops at the deadline."""
+        """reps orbits of steps_per_orbit moves, each waiting for its frame; stops at the deadline. The first
+        step, which takes in whatever the mode switch left, is kept apart from the percentiles."""
         times, timeouts, done = [], 0, 0
+        samples = []
+        first_step_ms = None
         orbit = Orbit(v)
         per_drag = max(1, DRAG_SPAN_PX // step_px)
         truncated = False
@@ -328,16 +446,20 @@ try:
                 sent_ms = time.time() * 1000.0
                 orbit.move(step_px, 0)
                 ms = yield from wait_frame(before, sent_ms, step_timeout_s)
+                samples.append(step_state(ms))
+                if done == 0:
+                    first_step_ms = ms
                 done += 1
                 if ms is None:
                     timeouts += 1
-                else:
+                elif done > 1:
                     times.append(ms)
             if orbit.pos is not None:
                 orbit.release()
             if truncated:
                 break
         elapsed = time.perf_counter() - started
+        purposes_seen = sorted({tuple(s["purposes"]) for s in samples if s["purposes"] is not None})
         m.update({
             "steps_done": done,
             "steps_planned": reps * steps_per_orbit,
@@ -345,18 +467,23 @@ try:
             "truncated": truncated,
             "orbit_s": round(elapsed, 2),
             "degrees_orbited": round(done * step_px * DEGREES_PER_PIXEL, 1),
+            "first_step_ms": first_step_ms,
             "frame_ms_mean": round(sum(times) / len(times), 2) if times else None,
             "frame_ms_p50": percentile(times, 0.5),
             "frame_ms_p90": percentile(times, 0.9),
             "frame_ms_p99": percentile(times, 0.99),
             "frame_ms_max": round(max(times), 2) if times else None,
             "fps": round(len(times) / (sum(times) / 1000.0), 2) if times else None,
+            "stand_in_steps": sum(1 for s in samples if s["stand_in"]),
+            "fill_complete_steps": sum(1 for s in samples if s["fill_complete"]),
+            "purposes_seen": [list(p) for p in purposes_seen],
+            "steps": samples,
         })
 
     def open_stage(m):
         t0 = time.time()
         t0_ms = t0 * 1000.0
-        apply_mode(modes[0])
+        apply_mode(open_draw)
         usd.getParam("filename").setValue(stage_path)
         require(viewer.connectInput(0, usd), "connect the Viewer to USDRead")
 
@@ -368,10 +495,22 @@ try:
         check(ok, "open: the scene view shows the stage (%r)" % (prop("natronSceneError"),))
         painted = prop("natronSceneLastPaintMs")
         m["opened"] = bool(ok)
-        m["open_draw"] = modes[0]
         m["first_frame_ms"] = round(painted - t0_ms, 1) if ok and painted is not None else None
         m["scene_error"] = prop("natronSceneError")
-        return bool(ok)
+        if not ok:
+            return False
+        # With payloads loading, this settle is the load, so no mode's record times it.
+        settle_started = time.time()
+        s = yield from settle("open")
+        m["load_settled"] = s["settled"]
+        m["load_ms"] = round((settle_started - t0) * 1000.0 + s["quiet_ms"], 1)
+        m["settle_poll_gap_max_ms"] = s["poll_gap_max_ms"]
+        m["fill_complete"] = s["fill_complete"]
+        m["rss_mb_settled"] = status_mb("VmRSS:")
+        budget = budget_state()
+        m["budget_settled"] = {key: budget.get(key) for key in ("on", "limit", "counted", "drawn", "demoted", "culled")}
+        fail_low_rss(m, "open")
+        return True
 
     def scenario(name, remaining, limit_s, body):
         """Generator: runs body(m) under the watchdog's limit and writes the record."""
@@ -388,35 +527,67 @@ try:
         write_progress("idle\n")
         record = dict(common_fields, scenario=name, result="error" if error else "ok", started_at=round(started, 3),
                       ended_at=round(ended, 3), wall_s=round(ended - started, 1), time=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                      peak_rss_mb=status_mb("VmHWM:"), rss_mb=status_mb("VmRSS:"))
+                      peak_rss_mb=status_mb("VmHWM:"), rss_mb=status_mb("VmRSS:"), gl_swap_interval=prop("natronGlSwapInterval"))
         if error:
             record["error"] = error.strip().splitlines()[-1]
         record.update(jsonable(m))
         write_record(record)
         return m
 
+    def timing_summary(records):
+        """The mode switch's draw timing records, the five slowest to present, with their critical-path parts."""
+        keys = ("presentedMs", "queueMs", "applyMs", "renderStartMs", "renderMs", "gpuTailMs", "frameDoneMs", "applies", "revealStep")
+        worst = sorted(records, key=lambda r: float(r.get("presentedMs") or 0.0), reverse=True)[:5]
+        return {"count": len(records), "worst": [{key: r.get(key) for key in keys} for r in worst]}
+
     def mode_body(name):
         def body(m):
             v = view()
             require(v is not None, "%s: a scene view is visible" % name)
-            t0 = time.perf_counter()
-            clear_draw_states(v)
-            apply_mode(name)
-            yield ("sleep", 500)
-            settled, settle_ms = yield from settle("mode:" + name)
-            m["settled"] = settled
-            m["switch_ms"] = round(settle_ms + 500.0, 1)
-            m["settle_wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
-            m["rss_mb_settled"] = status_mb("VmRSS:")
-            if name == "budgeted":
-                m["polygon_limit"] = polygon_limit.getValue()
-                m["budget_before"] = budget_state()
-            v.activateWindow()
-            v.setFocus()
-            QApplication.processEvents()
-            yield from run_orbits(v, m, time.time() + mode_limit_s)
-            m["budget"] = budget_state() if name != "full" else {"on": bool(budget_state().get("on"))}
-            m["scene_error"] = prop("natronSceneError")
+            sampled = name in sample_modes
+            if sampled:
+                write_gate("mode:" + name)
+            try:
+                timings_before = len(draw_timings())
+                t0 = time.perf_counter()
+                clear_draw_states(v)
+                apply_mode(name)
+                m["apply_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                yield ("sleep", 500)
+                settle_started = time.perf_counter()
+                s = yield from settle("mode:" + name)
+                m["settled"] = s["settled"]
+                m["fill_complete"] = s["fill_complete"]
+                m["switch_ms"] = round((settle_started - t0) * 1000.0 + s["quiet_ms"], 1)
+                m["settle_wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                m["switch_stall_ms"] = round(m["settle_wall_ms"] - m["switch_ms"] - settle_s * 1000.0, 1)
+                m["settle_poll_gap_max_ms"] = s["poll_gap_max_ms"]
+                m["settle_repaints"] = s["repaints"]
+                m["switch_draw_timings"] = timing_summary(draw_timings()[timings_before:])
+                m["rss_mb_settled"] = status_mb("VmRSS:")
+                fail_low_rss(m, "mode:" + name)
+                if name == "budgeted":
+                    m["polygon_limit"] = polygon_limit.getValue()
+                    m["budget_before"] = budget_state()
+                if shots:
+                    m["screenshot"] = shot(name)
+                v.activateWindow()
+                v.setFocus()
+                QApplication.processEvents()
+                spans_before = budget_spans()
+                presented_before = frames_presented()
+                yield from run_orbits(v, m, time.time() + mode_limit_s)
+                presented = frames_presented() - presented_before
+                totals, per_frame = span_split(spans_before, budget_spans(), presented)
+                m["orbit_frames_presented"] = presented
+                m["orbit_spans"] = totals
+                m["orbit_spans_per_frame_ms"] = per_frame
+                m["gpu_split_ms"] = {key: per_frame[span] for span, key in GPU_SPANS if span in per_frame}
+                m["budget"] = budget_state() if name != "full" else {"on": bool(budget_state().get("on"))}
+                m["scene_error"] = prop("natronSceneError")
+            finally:
+                if sampled:
+                    write_gate("idle")
         return body
 
     def steps():
@@ -427,10 +598,11 @@ try:
         navigation.setValue(1)
         stand_in = settings.getParam("sceneStandInMode")
         common_fields["stand_in_mode"] = list(stand_in.getOptions())[stand_in.getValue()] if stand_in is not None else None
+        write_gate("idle")
         watchdog = start_watchdog()
         try:
             names = ["mode:" + name for name in modes]
-            opened = yield from scenario("open", names, open_limit_s, open_stage)
+            opened = yield from scenario("open", names, open_limit_s + settle_timeout_s + 120, open_stage)
             require(opened.get("opened"), "the stage opened", repr(opened.get("scene_error")))
             v = view()
             require(QMetaObject.invokeMethod(v, "frameScene"), "the scene view has frameScene")
@@ -442,6 +614,7 @@ try:
         finally:
             navigation.setValue(original_navigation)
             write_progress("idle\n")
+            write_gate("idle")
             watchdog.terminate()
 
     run(steps())

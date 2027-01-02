@@ -70,7 +70,7 @@ try:
         for n in range(INSTANCES):
             positions.append("(%g, %g, %g)" % ((n % side) * 0.1, (n // side) * 0.1, (n % 7) * 0.02))
         with open(path, "w") as f:
-            f.write('#usda 1.0\n(\n    defaultPrim = "World"\n    upAxis = "Y"\n)\n\n')
+            f.write('#usda 1.0\n(\n    defaultPrim = "World"\n    metersPerUnit = 1\n    upAxis = "Y"\n)\n\n')
             f.write('def Xform "World"\n{\n')
             f.write('    def PointInstancer "Scatter"\n    {\n')
             f.write("        rel prototypes = [</World/Scatter/Protos/Grid>]\n")
@@ -252,6 +252,7 @@ try:
             return
         yield from set_initial_draw(DRAW_GEOMETRY, "Geometry again")
         check(not error(), "Geometry again: no error (%r)" % error())
+        check(not node_message(), "Geometry again: the USDRead has no warning (%r)" % node_message())
         made = engines()
         view().setProperty("natronSceneFailNextFrame", "reset")
         yield from orbit(10)

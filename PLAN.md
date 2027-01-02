@@ -1303,6 +1303,7 @@ future core work has solid ground to build on.
 | M1231 | PyroSolver Spill Writes Outside Commit Lock | todo | M920 |  |  |  |  | [M1231-pyrosolver-spill-writes-outside-commit-lock.md](PLAN/MILESTONES/M1231-pyrosolver-spill-writes-outside-commit-lock.md) |
 | M1232 | Render Output Edge Mode Black | todo | - |  |  |  |  | [M1232-render-output-edge-mode-black.md](PLAN/MILESTONES/M1232-render-output-edge-mode-black.md) |
 | M1233 | Core Profile GL Refusal Works | todo | - |  |  |  |  | [M1233-core-profile-gl-refusal-works.md](PLAN/MILESTONES/M1233-core-profile-gl-refusal-works.md) |
+| M1234 | Budget Camera-Move Check Tolerates Slow Frames | todo | - |  |  |  |  | [M1234-budget-camera-move-check-tolerates-slow-frames.md](PLAN/MILESTONES/M1234-budget-camera-move-check-tolerates-slow-frames.md) |
 
 # Epics
 

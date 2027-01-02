@@ -71,6 +71,23 @@ private:
     QWidget* _watched;
 };
 
+// One processEvents() pass only delivers the events posted before it started, and a delivered
+// layout request posts the next one up the parent chain, so this passes until a pass lays nothing
+// out.
+void
+settle(QWidget* watched)
+{
+    for (int pass = 0; pass < 100; ++pass) {
+        LayoutRequestCounter counter(watched);
+        qApp->installEventFilter(&counter);
+        QCoreApplication::processEvents();
+        qApp->removeEventFilter(&counter);
+        if (counter.count == 0) {
+            return;
+        }
+    }
+}
+
 void
 hover(InfoViewerWidget& bar,
       int i)
@@ -100,7 +117,7 @@ TEST(InfoViewerWidget, PointerMovesLayNothingOut)
     for (int i = 1; i <= 200; ++i) {
         hover(*bar, i);
     }
-    QCoreApplication::processEvents();
+    settle(bar);
 
     LayoutRequestCounter counter(bar);
     qApp->installEventFilter(&counter);
@@ -108,6 +125,7 @@ TEST(InfoViewerWidget, PointerMovesLayNothingOut)
         hover(*bar, i);
         QCoreApplication::processEvents();
     }
+    settle(bar);
     qApp->removeEventFilter(&counter);
 
     EXPECT_EQ(0, counter.count);
@@ -122,7 +140,7 @@ TEST(InfoViewerWidget, WiderTextStillGrowsItsLabel)
     pane.show();
     bar->showMouseInfo();
     bar->setMousePos(QPoint(1, 1));
-    QCoreApplication::processEvents();
+    settle(bar);
 
     LayoutRequestCounter counter(bar);
     qApp->installEventFilter(&counter);

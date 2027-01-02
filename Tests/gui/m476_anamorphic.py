@@ -38,12 +38,13 @@ FORMAT_SIZE = (640, 360)
 SQUEEZED_FORMAT = ("m476squeezed", 2.0, (640, 360))
 DESQUEEZED_FORMAT = ("m476desqueezed", 1.0, (1280, 360))
 ISOLATED_DIVISIONS = None
-ISOLATED_LIGHT_SIZE = 8.0
-# The fixture's front cylinders are focused for 5 m and the lens focuses by moving the sensor, so its x and y
-# foci only coincide near 5 m. Focused there, a light at 0.8 m is clearly taller than wide and large enough
-# to measure; a far light is not.
-ISOLATED_FOCUS_M = 5.0
-ISOLATED_DEPTH_M = 0.8
+# The disc at this defocus is only a few times the light's size, so a smaller light keeps the light's own
+# square from rounding the measured shape.
+ISOLATED_LIGHT_SIZE = 4.0
+# The fixture's front cylinders are designed for 5 m; focused at 2 m its front group moves so the x and y foci
+# still meet, and a light behind focus at 8 m stays clearly taller than wide.
+ISOLATED_FOCUS_M = 2.0
+ISOLATED_DEPTH_M = 8.0
 ISOLATED_MAX_SIZE = 200.0
 ISOLATED_WINDOW_HALF = 90
 DISC_AREA_MIN_FACTOR = 2.0

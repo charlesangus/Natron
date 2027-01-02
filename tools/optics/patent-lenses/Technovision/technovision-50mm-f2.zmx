@@ -3,13 +3,13 @@
 #META basis: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)
 #META method: optimised
 #META source: https://www.scheimpflug.com/post/a-history-of-technovision, https://cinelenswiki.com/mfg:technovision, https://patents.google.com/patent/US2821110A/en, https://patents.google.com/patent/US1955591A/en
-#META character: Plausible design matching published specs; not the manufacturer's prescription. Front Galilean cylinder attachment on a Speed Panchro taking lens; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Front Galilean cylinder attachment on a Speed Panchro taking lens; vertical oval bokeh.
 #META efl: 50
 #META fnum: 2
 #META squeeze: 2
 #META imageCircle: 28.8
 #META frame: 21.95x18.6
-#META notes: stop: from F#; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2 in y, BFD 31.81 mm. X/Y focus split -7.73e-05 mm at infinity and -0.379 mm at 5 m; focus is by image-plane shift only.; starting design: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.; Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 114 mm front diameter (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published.
+#META notes: stop: from F#; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2 in y, BFD 31.81 mm.; starting design: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.; Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 114 mm front diameter (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published.
 VERS 161019 507 33785
 MODE SEQ
 NAME Reconstruction: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)

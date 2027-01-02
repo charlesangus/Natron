@@ -98,12 +98,15 @@ VINTAGE = {"model": "database", "lens": "Classic Designs/petzval100", "focalLeng
 TRACED = {"model": "database", "lens": "Classic Designs/dgauss50", "focalLength": 50.0, "fStop": 1.4,
           "focalPlane": 0.4}
 ANAMORPHIC_LENS_FILE = os.path.join(ROOT, "Tests", "fixtures", "optics", "anamorphic_2x.zmx")
-# The fixture's front cylinders are focused for 5 m and the lens focuses by moving the sensor, so its x and y
-# foci only coincide near 5 m. Focused there, a highlight much nearer is clearly taller than wide; at the
-# ramp's 6-10 m the disc is small and barely elongated, so this section puts every highlight at one depth.
-ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "fStop": 1.4, "focalPlane": 5.0,
-              "plate": "desqueezed"}
-ANAMORPHIC_DEPTH_M = 0.8
+# The fixture's front cylinders are designed for 5 m; focused at 2 m its front group moves so the x and y foci
+# still meet, and a highlight behind focus is clearly taller than wide. This section puts every highlight at
+# one depth, so the measured disc is the one at ANAMORPHIC_DEPTH_M.
+ANAMORPHIC = {"model": "fromFile", "lensFile": ANAMORPHIC_LENS_FILE, "focalLength": 50.0, "fStop": 1.4,
+              "focalPlane": 2.0, "plate": "desqueezed"}
+ANAMORPHIC_DEPTH_M = 8.0
+# The fixture's stop holds it near f/2.8, so the measured disc is only about 1.5 by 4.5 pixels, and a 10 pixel
+# light rounds it to about 1.25 high over wide. The measured light alone is this size during the section.
+ANAMORPHIC_LIGHT_SIZE = 4.0
 
 CAT_EYE = 1.0
 CAT_EYE_COVERAGE = 2.0
@@ -265,6 +268,8 @@ try:
                                   (LIGHT_SIZE, LIGHT_SIZE), (LIGHT_VALUE, LIGHT_VALUE, LIGHT_VALUE, 1.0),
                                   (0.0, 0.0, 0.0, 1.0))
                 nodes.append(light)
+                if i == LIGHTS_X // 2 and j == LIGHTS_Y // 2:
+                    _scene["centre_light"] = (light, cx, cy)
                 if lights is None:
                     lights = light
                     continue
@@ -745,14 +750,22 @@ try:
             param(ramp, "color0").set(near, near, near, near)
             param(ramp, "color1").set(far, far, far, far)
 
+        light, cx, cy = _scene["centre_light"]
+
+        def set_light_size(size):
+            param(light, "bottomLeft").set(cx - size / 2.0, cy - size / 2.0)
+            param(light, "size").set(size, size)
+
         def anamorphic():
             configure(node, ANAMORPHIC)
             set_depth(ANAMORPHIC_DEPTH_M, ANAMORPHIC_DEPTH_M)
+            set_light_size(ANAMORPHIC_LIGHT_SIZE)
 
         try:
             img = yield from shoot("the anamorphic lens desqueezed", "m479-anamorphic-desqueezed.png", anamorphic)
         finally:
             set_depth(DEPTH_NEAR_M, DEPTH_FAR_M)
+            set_light_size(LIGHT_SIZE)
         check(param(node, "lensFile").get() == ANAMORPHIC_LENS_FILE, "the lens file is the 2x anamorphic fixture")
         check(param(node, "anamorphicPlate").get() == find_option(param(node, "anamorphicPlate"), "desqueezed"),
               "Anamorphic Plate is Desqueezed")

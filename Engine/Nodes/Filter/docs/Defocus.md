@@ -56,6 +56,13 @@ disc, as at a far focus, the disc within the kernel is correspondingly small.
   stages (distortion, breathing, lateral colour) are likewise traced per axis, so breathing scales
   x and y by different amounts; vignetting is one falloff curve read at the elliptical field radius. A rotationally symmetric lens keeps the
   one-dimensional table and renders exactly as before.
+- A front anamorphic lens, whose cylinder group meets the light before any powered spherical
+  group (usually ahead of the iris), focuses by moving that group: the air gap inside it opens or closes until the horizontal and vertical foci meet, and the
+  sensor then finds the best focus behind the rest of the lens. Its bokeh therefore keeps the same
+  oval, taller than wide on a desqueezed plate, at every focus distance. The gap is found from the
+  prescription itself, so no lens file needs extra data. The squeeze and the closest focus stay at
+  their design values, and so does the iris, so the working stop drifts a little with focus as on
+  a real lens. A lens whose cylinders sit behind its powered taking lens focuses by the sensor alone.
 - `anamorphicPlate` says how the source was shot through an anamorphic lens. Squeezed takes the
   plate as it came off the sensor, squeezed along x. Desqueezed takes a plate already stretched
   back to the scene's proportions: the kernels keep the shape the lens traces and the field table is read
@@ -199,8 +206,11 @@ object one focal length in front of its front focal point, and never nearer than
 length. A Focus Distance or a Filmback Offset asking for a nearer focus renders at that closest focus,
 and the node's status says so. A Filmback Offset that would put the sensor inside the lens, or so
 near the last surface that the outer field or the nearest defocuses no longer trace, renders at the
-nearest offset where the whole table traces, and the warning names that offset. Both change only
-where the lens focuses, never the bokeh's traced shape, and the warning clears once the focus is back in reach.
+nearest offset where the whole table traces, and the warning names that offset. A front anamorphic
+group's gap can close only until its surfaces nearly touch and open at most one focal length past its
+design; a focus beyond that travel renders with the group at the end of it, and the status says so.
+`Venus Laowa/nanomorph-35mm-t2.4` reaches the end of its travel near 2 m. These change only where
+the lens focuses, never the bokeh's traced shape, and the warning clears once the focus is back in reach.
 
 **Size Scale.** `sizeScale` (default 1, 0 to 10) multiplies the circle of confusion Size From Lens
 gives, leaving the bokeh's shape unchanged. It is disabled while Size From Lens is off.

@@ -24,7 +24,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <limits>
 #include <memory>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -460,6 +463,145 @@ TEST(OpticsPatentLenses, EveryCoverageShortfallNamesACheckedLens)
     for (const CoverageShortfall& shortfall : kCoverageShortfalls) {
         EXPECT_NE(ids.end(), std::find(ids.begin(), ids.end(), shortfall.lensId)) << shortfall.lensId;
     }
+}
+
+namespace {
+
+// Each surface's index at 550 nm with Schott glass, as the lens table focuses.
+std::vector<double>
+greenIndex(const Prescription& lens)
+{
+    const TraceSystem media(lens, catalogue(), "Schott", 0., { 550. });
+    std::vector<double> out;
+    for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+        out.push_back(media.ior((int)i, 0));
+    }
+
+    return out;
+}
+
+// The x-z image less the y-z image of the object distanceMm in front of the y-z entrance pupil; NaN
+// where either meridian has no paraxial image of it.
+double
+meridianSplit(const Prescription& lens,
+              double distanceMm,
+              const std::vector<double>& ior)
+{
+    ParaxialFacts y, x;
+    std::string error;
+    double zY = 0., zX = 0.;
+    if (!paraxialFacts(lens, &y, &error, ior, Meridian::YZ) || !paraxialFacts(lens, &x, &error, ior, Meridian::XZ)
+        || !focusTo(lens, distanceMm, &zY, &error, ior, Meridian::YZ)
+        || !focusTo(lens, distanceMm + x.entrancePupilZ - y.entrancePupilZ, &zX, &error, ior, Meridian::XZ)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    return zX - zY;
+}
+
+// The closest focus a lens's notes record ("close focus 0.56 m", "MOD 850 mm"), or 0.
+double
+recordedClosestFocusMm(const LensInfo& info)
+{
+    static const std::regex pattern("(?:close focus|MOD) ([0-9]+(?:\\.[0-9]+)?) ?(mm|m)\\b");
+    for (const std::string* text : { &info.notes, &info.source, &info.character }) {
+        std::smatch match;
+        if (std::regex_search(*text, match, pattern)) {
+            return std::stod(match[1].str()) * (match[2].str() == "m" ? 1000. : 1.);
+        }
+    }
+
+    return 0.;
+}
+
+} // namespace
+
+// Every bundled front anamorphic focuses by its front group's air gap at 12 m, 2 m and the close
+// focus its notes record, bringing the x and y images together, and only the known rear anamorphics
+// focus by the sensor alone. A lens the gap's travel cannot reach stops at its limit, still far
+// closer than the sensor alone gets it, but fails here by id: each one goes to the user rather than
+// to a tweak of that lens. The known clamped lenses must still clamp, with the split still well below
+// the sensor-only one; one that stops clamping is listed as well, as its entry would hide a change.
+TEST(OpticsPatentLenses, FrontGroupFocusBringsXAndYTogether)
+{
+    const std::vector<std::string> knownClamped = { "Venus Laowa/nanomorph-35mm-t2.4" };
+    const std::vector<std::string> knownRear = { "Servicevision/scorpiolens-130mm-t2.8" };
+    std::vector<std::string> clamped, sensorOnly, unclampedKnown;
+    int knownSeen = 0;
+    int audited = 0;
+    std::printf("%-46s %4s %9s %9s %9s %10s %10s %10s %8s\n", "lens", "gap", "design", "lo", "hi", "split 2m/f", "12m/f", "MOD/f", "MOD m");
+    for (const LensInfo& info : database().lenses()) {
+        if (!info.anamorphic) {
+            continue;
+        }
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database().prescription(info.id, &lens, &error)) << error;
+        const std::vector<double> ior = greenIndex(lens);
+        ParaxialFacts facts;
+        ASSERT_TRUE(paraxialFacts(lens, &facts, &error, ior)) << info.id << ": " << error;
+        const double f = std::fabs(facts.effectiveFocalLength);
+        const int gap = frontFocusGap(lens, ior);
+        if (gap < 0) {
+            sensorOnly.push_back(info.id);
+            std::printf("%-46s %4d\n", info.id.c_str(), gap);
+            continue;
+        }
+        ++audited;
+        double lo = 0., hi = 0.;
+        ASSERT_TRUE(frontGroupTravel(lens, gap, f, ior, &lo, &hi)) << info.id;
+
+        const double closest = recordedClosestFocusMm(info);
+        bool limitedAnywhere = false;
+        double splits[3] = { 0., 0., 0. };
+        const double distances[3] = { 2000., 12000., closest };
+        for (int k = 0; k < 3; ++k) {
+            if (distances[k] <= 0.) {
+                splits[k] = std::numeric_limits<double>::quiet_NaN();
+                continue;
+            }
+            double spacing = 0.;
+            bool limited = false;
+            ASSERT_TRUE(focusFrontGroup(lens, distances[k], gap, ior, &spacing, &limited, &error)) << info.id << ": " << error;
+            Prescription moved = lens;
+            moved.surfaces[gap].spacing = spacing;
+            const double split = std::fabs(meridianSplit(moved, distances[k], ior));
+            splits[k] = split / f;
+            if (limited) {
+                limitedAnywhere = true;
+                EXPECT_LT(split, 0.25 * std::fabs(meridianSplit(lens, distances[k], ior))) << info.id << " at " << distances[k] << " mm";
+            } else {
+                EXPECT_LT(split, 1e-3 * f) << info.id << " at " << distances[k] << " mm";
+            }
+        }
+        const bool known = std::find(knownClamped.begin(), knownClamped.end(), info.id) != knownClamped.end();
+        if (known) {
+            ++knownSeen;
+            if (!limitedAnywhere) {
+                unclampedKnown.push_back(info.id);
+            }
+        } else if (limitedAnywhere) {
+            clamped.push_back(info.id);
+        }
+        std::printf("%-46s %4d %9.4f %9.4f %9.4f %10.2e %10.2e %10.2e %8.3f%s\n", info.id.c_str(), gap, lens.surfaces[gap].spacing, lo, hi, splits[0], splits[1], splits[2], closest / 1000., limitedAnywhere ? " LIMITED" : "");
+    }
+    EXPECT_GT(audited, 0);
+
+    EXPECT_EQ(knownSeen, (int)knownClamped.size());
+
+    std::string clampedIds, sensorOnlyIds, unclampedKnownIds;
+    for (const std::string& id : clamped) {
+        clampedIds += " " + id;
+    }
+    for (const std::string& id : unclampedKnown) {
+        unclampedKnownIds += " " + id;
+    }
+    EXPECT_TRUE(unclampedKnown.empty()) << "known clamped lenses no longer at their travel limit:" << unclampedKnownIds;
+    for (const std::string& id : sensorOnly) {
+        sensorOnlyIds += " " + id;
+    }
+    EXPECT_TRUE(clamped.empty()) << "front group at its travel limit at 2 m, 12 m or the recorded close focus:" << clampedIds;
+    EXPECT_TRUE(sensorOnly == knownRear) << "focused by the sensor alone:" << sensorOnlyIds;
 }
 
 INSTANTIATE_TEST_CASE_P(Bundled, OpticsPatentLens, ::testing::ValuesIn(checkedPatentLensIds()));

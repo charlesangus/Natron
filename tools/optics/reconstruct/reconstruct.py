@@ -1102,10 +1102,13 @@ def describe(lens, spec):
     f = T.facts(lens, spec.close_focus)
     y, x = f["y"], f["x"]
     split = x.get("focusZ", math.nan) - y.get("focusZ", math.nan)
-    return f, (
-        "Traced: fY %.4g mm, fX %.4g mm, squeeze %.4g, F# %.3g in y, BFD %.4g mm. X/Y focus split %.3g mm at infinity and %.3g mm at %.4g m; "
-        "focus is by image-plane shift only." % (y["efl"], x["efl"], f["squeeze"], y["fNumber"], y["bfd"], x["backFocusZ"] - y["backFocusZ"], split, spec.close_focus / 1000)
-    )
+    traced = "Traced: fY %.4g mm, fX %.4g mm, squeeze %.4g, F# %.3g in y, BFD %.4g mm." % (y["efl"], x["efl"], f["squeeze"], y["fNumber"], y["bfd"])
+    split = "X/Y focus split %.3g mm at infinity and %.3g mm at %.4g m" % (x["backFocusZ"] - y["backFocusZ"], split, spec.close_focus / 1000)
+    if spec.squeeze == 1.0:
+        return f, "%s %s; focus is by image-plane shift only." % (traced, split), ""
+    # Natron focuses a front anamorphic by its front group, so the split of the image plane moved
+    # alone is reported but not recorded.
+    return f, traced, "%s with the image plane moved alone." % split
 
 
 def output_meta(lens, spec, summary):
@@ -1339,8 +1342,8 @@ def reconstruct(spec):
         raise SystemExit("reconstruct.py: unknown mode %r (compose or optimise)" % mode)
     lens = finish(lens, spec)
     lens.name = "Reconstruction: %s" % spec.data["meta"]["basis"]
-    _, summary = describe(lens, spec)
-    return lens, output_meta(lens, spec, summary), summary
+    _, summary, split = describe(lens, spec)
+    return lens, output_meta(lens, spec, summary), " ".join(x for x in (summary, split) if x)
 
 
 def main(argv=None):

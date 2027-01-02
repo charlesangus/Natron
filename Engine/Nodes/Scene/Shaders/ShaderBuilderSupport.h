@@ -68,6 +68,13 @@ void appendLiveTextureWarnings(const ShaderAuthoring::InputTextures& textures,
 // Shows warnings on builder as one warning, one per line, or clears its messages when there are none.
 void showWarnings(NetworkBuilder& builder,
                   const std::vector<std::string>& warnings);
+
+// showWarnings() of warnings and those of appendLiveTextureWarnings(), read and shown through
+// SceneNodeAuthoring::showLiveTextureWarnings().
+void showWarningsWithLiveTextures(NetworkBuilder& builder,
+                                  const std::vector<std::string>& warnings,
+                                  const ShaderAuthoring::InputTextures& textures,
+                                  double time);
 } // namespace ShaderBuilderSupport
 
 NATRON_NAMESPACE_EXIT

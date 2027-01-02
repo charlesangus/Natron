@@ -650,10 +650,11 @@ private:
     void setFailureLocked(const std::string& uri,
                           const std::string& failure,
                           const std::vector<int>& tiles = std::vector<int>());
-    // Adds failure and tiles to what uri already records, rather than replacing it.
-    void addFailureLocked(const std::string& uri,
-                          const std::string& failure,
-                          const std::vector<int>& tiles);
+    // Records failure as tile's in the UDIM set setUri, or clears it when empty, and makes the set's
+    // failure and failed tiles from what its tiles record: tiles render, fail and export apart.
+    void setTileFailureLocked(const std::string& setUri,
+                              int tile,
+                              const std::string& failure);
     // Points entry at buffer, which holds the same image, keeping the counts of shared buffers.
     void replaceBufferLocked(std::map<std::string, Entry>::iterator entry,
                              const LiveTextureBufferConstPtr& buffer);
@@ -674,6 +675,8 @@ private:
     std::map<std::string, std::weak_ptr<const LiveTextureBuffer>> _exported;
     std::map<std::string, std::string> _failures;
     std::map<std::string, std::vector<int>> _failedTiles;
+    // The failure of each failed tile of each UDIM set, by set URI and tile.
+    std::map<std::string, std::map<int, std::string>> _setTileFailures;
     std::map<int, std::size_t> _renderCounts;
     std::map<std::string, std::string> _noRoom;
     // The URIs of the prepare() calls under way, with how many hold each.

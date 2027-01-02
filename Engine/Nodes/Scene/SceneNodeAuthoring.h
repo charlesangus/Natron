@@ -246,11 +246,19 @@ LiveTextureSource recordLiveTexture(const SceneLayerEdit& edit,
  * store's reason it could not be rendered, a UDIM set's failed tiles showing magenta, the tiles
  * above what USD reads and the frames without tiles. time is held to the source's frames, as its
  * URIs are. A consumer's LiveTextureStore::prepare() warns once, and an
- * evaluation clears its messages, so the consumer repeats these, holding
- * LiveTextureStore::lockWarnings() from this call until its message is set or cleared.
+ * evaluation clears its messages, so the consumer repeats these through showLiveTextureWarnings().
  **/
 std::vector<std::string> getLiveTextureWarnings(const LiveTextureSource& source,
                                                 double time);
+
+/**
+ * @brief Sets effect's persistent warning to readWarnings()'s lines, joined by newlines, or clears
+ * it when there are none. Every consumer that reads live-texture failures reads them in
+ * readWarnings(): LiveTextureStore::lockWarnings() is held from the read to the set or clear, so a
+ * warning the store posts after the read is not cleared by it, and one posted before is read.
+ **/
+void showLiveTextureWarnings(EffectInstance& effect,
+                             const std::function<std::vector<std::string>()>& readWarnings);
 
 // True when the window of recorded changes over the frames it was recorded for.
 bool liveTextureWindowVaries(const LiveTextureSource& recorded);

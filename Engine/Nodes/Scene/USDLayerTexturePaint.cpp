@@ -1039,18 +1039,18 @@ USDLayerTexturePaint::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    // Held until the message is set or cleared, so a store warning posted after this read is not cleared by it.
-    const std::unique_lock<std::recursive_mutex> warningLock = LiveTextureStore::instance().lockWarnings();
-    for (const std::pair<const std::string, LiveTextureSource>& plane : plan.planes) {
-        for (const std::string& warning : SceneNodeAuthoring::getLiveTextureWarnings(plane.second, args.time)) {
-            warnings.push_back(QString::fromStdString(warning));
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        std::vector<std::string> lines;
+        for (const QString& warning : warnings) {
+            lines.push_back(warning.toStdString());
         }
-    }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
-    }
+        for (const std::pair<const std::string, LiveTextureSource>& plane : plan.planes) {
+            const std::vector<std::string> liveWarnings = SceneNodeAuthoring::getLiveTextureWarnings(plane.second, args.time);
+            lines.insert(lines.end(), liveWarnings.begin(), liveWarnings.end());
+        }
+
+        return lines;
+    });
 
     return eStatusOK;
 } // USDLayerTexturePaint::renderScene

@@ -1234,28 +1234,11 @@ protected:
         return message.toStdString();
     }
 
-    // Sets or clears consumer's message from warnings, as a consumer's evaluation does.
-    static void postWarnings(const NodePtr& consumer,
-                             const std::vector<std::string>& warnings)
-    {
-        if (warnings.empty()) {
-            consumer->getEffectInstance()->clearPersistentMessage(false);
-
-            return;
-        }
-        std::string text;
-        for (const std::string& warning : warnings) {
-            text += (text.empty() ? "" : "\n") + warning;
-        }
-        consumer->getEffectInstance()->setPersistentMessage(eMessageTypeWarning, text);
-    }
-
-    // A whole evaluation of consumer, reading and posting under the store's lock.
+    // What a consumer's evaluation does with the warnings of its live texture source.
     static void evaluateConsumer(const NodePtr& consumer,
                                  const LiveTextureSource& source)
     {
-        const std::unique_lock<std::recursive_mutex> lock = LiveTextureStore::instance().lockWarnings();
-        postWarnings(consumer, SceneNodeAuthoring::getLiveTextureWarnings(source, 1.));
+        SceneNodeAuthoring::showLiveTextureWarnings(*consumer->getEffectInstance(), [&source]() { return SceneNodeAuthoring::getLiveTextureWarnings(source, 1.); });
     }
 };
 
@@ -1516,8 +1499,7 @@ TEST_F(LiveTextureUdimTest, AConsumerThatReadNoFailureDoesNotClearTheWarningPost
 
     int numFailed = -1;
     std::thread worker;
-    {
-        const std::unique_lock<std::recursive_mutex> lock = store.lockWarnings();
+    SceneNodeAuthoring::showLiveTextureWarnings(*consumer->getEffectInstance(), [&]() {
         const std::vector<std::string> read = SceneNodeAuthoring::getLiveTextureWarnings(source, 1.);
         EXPECT_TRUE(read.empty());
         worker = std::thread([&]() { numFailed = store.prepare(LiveTextureSourceList(1, source), 1.); });
@@ -1527,8 +1509,9 @@ TEST_F(LiveTextureUdimTest, AConsumerThatReadNoFailureDoesNotClearTheWarningPost
             std::this_thread::yield();
         }
         EXPECT_FALSE(store.getFailure(failedTile).empty());
-        postWarnings(consumer, read);
-    }
+
+        return read;
+    });
     worker.join();
     EXPECT_EQ(1, numFailed);
     ASSERT_TRUE(consumer->hasPersistentMessage());
@@ -1573,6 +1556,36 @@ TEST_F(LiveTextureUdimTest, AFailureWarnedByAnAbortedPrepareIsKeptForTheConsumer
     effect->setFailing(1011, false);
     EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
     EXPECT_TRUE(store.getFailure(source.getUri(1.)).empty());
+    evaluateConsumer(consumer, source);
+    EXPECT_FALSE(consumer->hasPersistentMessage()) << messageOf(consumer);
+}
+
+// A tile that failed before and renders in a prepare() aborted afterwards is no longer reported:
+// an abort keeps only what the set's tiles still record.
+TEST_F(LiveTextureUdimTest, ATileThatRendersInAnAbortedPrepareLeavesTheSetsFailure)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    const LiveTextureSource source = udimSource(node, consumer);
+    const std::string set = source.getUri(1.);
+    const std::string failedTile = source.getTileUri(1., 1011);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    effect->setFailing(1011, true);
+    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_EQ(std::vector<int>(1, 1011), store.getFailedTiles(set));
+
+    effect->setFailing(1011, false);
+    int numFailed = -1;
+    std::thread worker([&]() {
+        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile]() { return store.getFailure(failedTile).empty(); });
+    });
+    worker.join();
+    EXPECT_EQ(0, numFailed);
+    EXPECT_TRUE(store.getFailure(set).empty()) << store.getFailure(set);
+    EXPECT_TRUE(store.getFailedTiles(set).empty());
     evaluateConsumer(consumer, source);
     EXPECT_FALSE(consumer->hasPersistentMessage()) << messageOf(consumer);
 }

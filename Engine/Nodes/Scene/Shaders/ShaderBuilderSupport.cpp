@@ -118,6 +118,20 @@ showWarnings(NetworkBuilder& builder,
     }
     builder.setPersistentMessage(eMessageTypeWarning, message);
 }
+
+void
+showWarningsWithLiveTextures(NetworkBuilder& builder,
+                             const std::vector<std::string>& warnings,
+                             const ShaderAuthoring::InputTextures& textures,
+                             double time)
+{
+    SceneNodeAuthoring::showLiveTextureWarnings(builder, [&]() {
+        std::vector<std::string> lines = warnings;
+        appendLiveTextureWarnings(textures, time, &lines);
+
+        return lines;
+    });
+}
 } // namespace ShaderBuilderSupport
 
 NATRON_NAMESPACE_EXIT

@@ -26,6 +26,8 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,6 +48,7 @@
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/FrontFilterKnobs.h"
+#include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
@@ -415,6 +418,47 @@ TEST_F(NativeDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
     ASSERT_TRUE(setTracedLens(defocus, true));
     expectParity(defocus, "traced, high", kLensTolerance);
 }
+
+#ifdef NATRON_HAVE_GPU
+// The GPU builds every traced kernel on the host before its first dispatch: an abort once the
+// first kernel is built stops the build, leaving kernels for the next frame to build.
+TEST_F(NativeDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, true));
+    ASSERT_TRUE(setKnobValues(defocus, "apertureDustStrength", { 0.5 }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+    // An aspect ratio no other case uses, so that none of its kernels is in the shared cache.
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamAspectRatio, { 1.43 }));
+
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+    const std::size_t before = cache->buildCount();
+    const AbortedFrameResult result = renderFrameAbortedWhen(std::vector<NodePtr>({ defocus }), defocus, kWindow, kTime, [&cache, before]() {
+        return cache->buildCount() > before;
+    });
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    ASSERT_TRUE(result.fired) << "the frame built no traced kernel";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, result.code);
+    EXPECT_FALSE(result.hasPlanes);
+    EXPECT_TRUE(result.fallbacks.empty()) << "the abort moved work to the CPU";
+    EXPECT_LT(result.abortToEndMs, 2000.);
+    const std::size_t builtBeforeTheAbortEnded = cache->buildCount();
+
+    const EndToEndResult clean = renderEndToEnd(std::vector<NodePtr>({ defocus }), defocus, kWindow, kTime);
+    ASSERT_TRUE(clean.ok) << clean.error;
+    EXPECT_TRUE(clean.ranInRegion(defocus));
+    EXPECT_GT(cache->buildCount(), builtBeforeTheAbortEnded) << "the aborted frame built every kernel";
+    ASSERT_EQ(clean.cpu.size(), clean.gpu.size());
+    const ImageDiff diff = compareImages(clean.cpu, clean.gpu, kLensTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+#endif // NATRON_HAVE_GPU
 
 // A negative Filmback Offset builds the table at a virtual focus, whose radius at infinity and
 // meshes are negative: the GPU draws the kernels and the breathing as the CPU does.

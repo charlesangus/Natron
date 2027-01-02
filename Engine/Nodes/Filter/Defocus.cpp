@@ -54,9 +54,12 @@
 #include "Engine/Nodes/Filter/TracedStagesGpu.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/FilmFormats.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/RenderScheduler.h"
+#include "Engine/TLSHolder.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
@@ -66,6 +69,19 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+/// clamp, with the sensor-inside hold of a manual size's Filmback Offset that the table's build cannot report.
+LensTrace::LensFocusClamp
+withSensorHold(const DefocusParams& params,
+               LensTrace::LensFocusClamp clamp)
+{
+    if (!std::isnan(params.sensorHeldOffsetMm)) {
+        clamp.sensorInside = true;
+        clamp.filmbackOffsetMm = params.sensorHeldOffsetMm;
+    }
+
+    return clamp;
+}
+
 constexpr InputSpec kDefocusInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
@@ -1044,6 +1060,13 @@ Defocus::getParams(double time,
     bool reachable = false;
     if (traced) {
         reachable = readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.lens.coverage, &params.traced, &reach);
+        if (reachable && !sizeFromLens && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset)) {
+            const double offset = reader.value(_filmbackOffset);
+            const double held = tracedReachableOffsetMm(reach, offset);
+            if (held > offset) {
+                params.sensorHeldOffsetMm = held;
+            }
+        }
     }
     const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     if (sizeFromLens) {
@@ -1511,8 +1534,16 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     LensRunTally tally(((uint64_t)lensRunTableWords(kernels) * count + mapWords * ((uint64_t)io.output.width() + (uint64_t)io.output.height())) * sizeof(uint32_t), limit);
     const BokehShapeParams shape = params.shape;
     const uint64_t imageHash = image ? BokehRunCache::imageHash(kernelImage->values.data(), kernelImage->width, kernelImage->height) : 0;
-    parallelForOnGlobalPool((int)count, appPTR->getNCPUsAvailableForEffect(), [&](int k) {
-        if (tally.over()) {
+    RenderCancellation cancel(io.aborted);
+    const std::function<bool()> cancelled = [&cancel]() { return cancel.check(); };
+    int nThreads = appPTR->getNCPUsAvailableForEffect();
+    std::shared_ptr<void> threadLease;
+    if (AppTLS::isRunningScheduledTask()) {
+        // A region task runs with a budget of one thread, which would build every kernel in turn on it.
+        threadLease = appPTR->getRenderScheduler()->leaseCpuThreads(&nThreads);
+    }
+    parallelForCancellable((int)count, nThreads, cancel, [&](int k) {
+        if (tally.over() || cancel.check()) {
             return;
         }
         int group = 0;
@@ -1524,7 +1555,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
         }
         const std::pair<double, double>& r = groupRadii[group];
         if (traced) {
-            kernels.runs[k] = tracedKernelRuns(*table, params.traced, lens, shape, *cache, u, r.first, r.second, infX, infY, capX, capY, group, i, j);
+            kernels.runs[k] = tracedKernelRuns(*table, params.traced, lens, shape, *cache, u, r.first, r.second, infX, infY, capX, capY, group, i, j, cancelled);
             if (kernels.runs[k]) {
                 kernels.centres[k] = lensCellCentre(*kernels.runs[k], capX, capY);
             }
@@ -1536,7 +1567,8 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
         }
         tally.add(0, kernels.runs[k]);
     });
-    if (tally.over()) {
+    threadLease.reset();
+    if (cancel.check() || tally.over()) {
         return eStatusFailed;
     }
 
@@ -1823,7 +1855,7 @@ Defocus::refreshFocusWarning(double time,
     }
     LensTrace::LensFocusClamp clamp;
     if (_tracedLensKnobs.knownFocusClamp(KnobReader(time, view), params.traced.table, &clamp)) {
-        _lensError.setWarning(getNode(), tracedFocusWarning(clamp, 1000., "m"));
+        _lensError.setWarning(getNode(), tracedFocusWarning(withSensorHold(params, clamp), 1000., "m"));
     }
 }
 
@@ -2005,7 +2037,7 @@ Defocus::readSideInputs(double time,
 
             return eStatusOK;
         }
-        _lensError.set(getNode(), tracedFocusWarning(inputs->table->focusClamp(), 1000., "m"), eMessageTypeWarning);
+        _lensError.set(getNode(), tracedFocusWarning(withSensorHold(*params, inputs->table->focusClamp()), 1000., "m"), eMessageTypeWarning);
         inputs->stages = tracedStages(*inputs->table, params->traced);
     } else {
         _lensError.set(getNode(), std::string());

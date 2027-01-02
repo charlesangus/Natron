@@ -93,14 +93,13 @@ struct ConstImageView
     }
 };
 
-enum DepthConventionEnum
-{
-    eDepthPlanarZ = 0,   // distance along the camera axis (ScanlineRender depth.Z, Cycles Depth)
-    eDepthRadial,        // distance along the pixel's ray (FastVolumeRender Depth)
-    eDepthInverse,       // 1/Z, far = 0 (Nuke convention)
-    eDepthNormalized,    // 0..1 remapped between Normalized Near/Far (AI / 2.5D depth maps)
-    eDepthDirectCoC,     // the value is the signed CoC radius in pixels (full-res)
-    eDepthPosition,      // planar depth computed from the Position plane (needs camera space or a camera)
+enum DepthConventionEnum {
+    eDepthPlanarZ = 0, // distance along the camera axis (ScanlineRender depth.Z, Cycles Depth)
+    eDepthRadial, // distance along the pixel's ray (FastVolumeRender Depth)
+    eDepthInverse, // 1/Z, far = 0 (inverse depth)
+    eDepthNormalized, // 0..1 remapped between Normalized Near/Far (AI / 2.5D depth maps)
+    eDepthDirectCoC, // the value is the signed CoC radius in pixels (full-res)
+    eDepthPosition, // planar depth computed from the Position plane (needs camera space or a camera)
 };
 
 enum SpaceEnum

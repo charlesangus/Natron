@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <optional>
@@ -114,6 +115,10 @@ struct DefocusParams {
     // scaleToManualSize() has a table.
     double tracedScale = 1.;
     TracedLensSettings traced;
+    // With a manual size, the table is built by the focus a Filmback Offset gives, so the build
+    // cannot see an offset that puts the sensor inside the lens: the offset it is held at then,
+    // else NaN.
+    double sensorHeldOffsetMm = std::numeric_limits<double>::quiet_NaN();
     /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
     bool apertureMap = false;
     /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.

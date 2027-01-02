@@ -2629,12 +2629,22 @@ splitEdges(ZDefocusEdgeSplitMode mode,
 
 /// How far, in pixels, the fill looks for a seed: past both the nearer content's blur and the group's own.
 double
-fillReach(const std::vector<ZDefocusSlice>& sliceList)
+fillReach(const ZDefocusParams& params,
+          const PassContext& context,
+          const std::vector<ZDefocusSlice>& sliceList,
+          const LensTrace::LensTable* table)
 {
     double largest = 0.;
 
     for (const ZDefocusSlice& slice : sliceList) {
         largest = std::max(largest, std::max(slice.radiusX, slice.radiusY));
+    }
+    if (params.traced.enabled) {
+        // A traced kernel's tails and the lens's channel scales carry the blur past the thin-lens radius.
+        int haloX = 0;
+        int haloY = 0;
+        ZDefocus::halo(params, context, sliceList, table, &haloX, &haloY);
+        largest = std::max(largest, (double)std::max(haloX, haloY));
     }
 
     return 2. * largest + ZDefocusFill::kSlackPixels;
@@ -2646,13 +2656,15 @@ fillReach(const std::vector<ZDefocusSlice>& sliceList)
  **/
 int
 edgeMargin(const ZDefocusParams& params,
-           const std::vector<ZDefocusSlice>& sliceList)
+           const PassContext& context,
+           const std::vector<ZDefocusSlice>& sliceList,
+           const LensTrace::LensTable* table)
 {
     int margin = edgeSplitMargin(params.edgeSplit);
 
     if (params.fillBehind) {
         // The seeds read the holes of the 3x3 around them.
-        margin += ZDefocusFill::floodReach(ZDefocusFill::floodSteps(fillReach(sliceList))) + 1;
+        margin += ZDefocusFill::floodReach(ZDefocusFill::floodSteps(fillReach(params, context, sliceList, table))) + 1;
     }
 
     return margin;
@@ -2660,7 +2672,10 @@ edgeMargin(const ZDefocusParams& params,
 
 /// Each used slice's occlusion group and signed radius, the groups' nearest slices, and the fill's flood.
 void
-setUpFill(const std::vector<ZDefocusSlice>& sliceList,
+setUpFill(const ZDefocusParams& params,
+          const PassContext& context,
+          const std::vector<ZDefocusSlice>& sliceList,
+          const LensTrace::LensTable* table,
           const std::vector<unsigned char>& used,
           ZDefocusState* state)
 {
@@ -2684,7 +2699,7 @@ setUpFill(const std::vector<ZDefocusSlice>& sliceList,
         state->groupOpener[k] = opener;
         state->groupNearest[opener] = k;
     }
-    state->floodSteps = ZDefocusFill::floodSteps(fillReach(sliceList));
+    state->floodSteps = ZDefocusFill::floodSteps(fillReach(params, context, sliceList, table));
 }
 
 double
@@ -6366,7 +6381,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         }
     }
     if (fill) {
-        floodSteps = ZDefocusFill::floodSteps(fillReach(sliceList));
+        floodSteps = ZDefocusFill::floodSteps(fillReach(params, context, sliceList, table.get()));
         meta[kGpuMetaFloodSteps] = (uint32_t)meta.size();
         meta.push_back((uint32_t)ZDefocusFill::floodReach(floodSteps));
         meta.push_back((uint32_t)floodSteps.size());
@@ -8331,7 +8346,7 @@ ZDefocus::opPasses(double time,
     halo(params, context, sliceList, table.get(), &haloX, &haloY);
     // Every slice gathers its layer and its coverage, at most two reads per kernel row each.
     const std::size_t taps = (std::size_t)(2 * (2 * haloY + 1)) * sliceList.size();
-    const int margin = edgeMargin(params, sliceList);
+    const int margin = edgeMargin(params, context, sliceList, table.get());
     haloX += margin;
     haloY += margin;
     PassList list = resultPasses(haloX, haloY, taps, ZDefocusStatePtr(), std::vector<unsigned char>());
@@ -9132,6 +9147,7 @@ ZDefocus::renderResult(const RenderActionArgs& args,
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
     ZDefocusStatePtr state = std::make_shared<ZDefocusState>();
     std::vector<ZDefocusSlice> sliceList;
+    std::shared_ptr<const LensTrace::LensTable> fillTable;
     // The traced lens's image stages resample what the defocus computes over the window and their reach.
     const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
     std::shared_ptr<const LensTrace::LensStages> stages;
@@ -9182,6 +9198,7 @@ ZDefocus::renderResult(const RenderActionArgs& args,
         }
         const std::shared_ptr<const DefocusKernelImage> image = inputs->kernelImage;
         const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
+        fillTable = table;
         if (occupancy && !table) {
             return eStatusOK;
         }
@@ -9408,7 +9425,7 @@ ZDefocus::renderResult(const RenderActionArgs& args,
     }
     groupBounds(sliceList, used, context.scale.toOfxPointD().y, &state->opensGroup, &state->closesGroup);
     if (params.fillBehind) {
-        setUpFill(sliceList, used, state.get());
+        setUpFill(params, context, sliceList, fillTable.get(), used, state.get());
     }
     std::size_t fftSlices = 0;
     const StatsClock::time_point choiceStarted = StatsClock::now();

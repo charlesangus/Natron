@@ -1705,6 +1705,35 @@ TEST_F(NativeDefocusTest, TracedFilmbackOffsetInsideTheLensRendersAndWarns)
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
 }
 
+// A manual size builds the table by the focus a Filmback Offset gives, so an offset that puts the
+// sensor inside the traced Double-Gauss renders at the nearest valid offset and warns as the lens's
+// size does, until a render with a valid offset takes the warning back.
+TEST_F(NativeDefocusTest, TracedManualSizeOffsetInsideTheLensRendersAndWarns)
+{
+    NodePtr source = makeBoxOverBlack(RectI(28, 20, 36, 28), { 1., 1., 1., 1. });
+    NodePtr defocus = makeTracedDefocus(source, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 0. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(animateKnob(defocus, kDefocusParamFilmbackOffset, -200., -1.));
+
+    EXPECT_GT(renderedGreenSum(defocus), 0.);
+    const QString warning = persistentMessage(defocus);
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("sensor inside the lens"))) << warning.toStdString();
+
+    const DefocusParams held = paramsOf(defocus);
+    ASSERT_TRUE(std::isfinite(held.sensorHeldOffsetMm));
+    EXPECT_GT(held.sensorHeldOffsetMm, -200.);
+    LensTrace::LensFocusClamp atHold;
+    atHold.sensorInside = true;
+    atHold.filmbackOffsetMm = held.sensorHeldOffsetMm;
+    EXPECT_TRUE(warning.contains(QString::fromUtf8(tracedFocusWarning(atHold, 1000., "m").c_str()))) << warning.toStdString();
+
+    EXPECT_GT(renderedGreenSum(defocus, kTime + 1.), 0.);
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+}
+
 // A front group at the end of its travel is named whichever other clamp the warning leads with.
 TEST(TracedFocusWarning, NamesTheFrontGroupBesideAnotherClamp)
 {

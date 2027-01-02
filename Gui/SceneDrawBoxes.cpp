@@ -214,8 +214,8 @@ countsMightVary(const UsdPrim& prim)
     return false;
 }
 
-// Whether the viewer leaves the prim and everything below it out: invisible, or of a purpose it
-// does not draw.
+// Whether the viewer leaves the prim and everything below it out. A purpose it hides leaves out the
+// prim alone, as a prim below may author a purpose it shows.
 bool
 notDrawn(const UsdPrim& prim,
          double time)
@@ -226,24 +226,123 @@ notDrawn(const UsdPrim& prim,
         return false;
     }
     TfToken visibility;
-    if (imageable.GetVisibilityAttr().Get(&visibility, UsdTimeCode(time)) && (visibility == UsdGeomTokens->invisible)) {
+
+    return imageable.GetVisibilityAttr().Get(&visibility, UsdTimeCode(time)) && (visibility == UsdGeomTokens->invisible);
+}
+
+// Empty when the prim authors none.
+TfToken
+authoredPurpose(const UsdPrim& prim)
+{
+    const UsdGeomImageable imageable(prim);
+
+    if (!imageable) {
+        return TfToken();
+    }
+    const UsdAttribute attribute = imageable.GetPurposeAttr();
+    TfToken purpose;
+    if (attribute && attribute.HasAuthoredValue() && attribute.Get(&purpose)) {
+        return purpose;
+    }
+
+    return TfToken();
+}
+
+// Storm draws only the render tags it is given, so a purpose outside the four draws nothing.
+bool
+purposeShown(const SceneDrawBoxes::Purposes& purposes,
+             const TfToken& purpose)
+{
+    if (purpose == UsdGeomTokens->default_) {
         return true;
     }
-    TfToken purpose;
-    if (imageable.GetPurposeAttr().Get(&purpose) && ((purpose == UsdGeomTokens->guide) || (purpose == UsdGeomTokens->render))) {
-        return true;
+    if (purpose == UsdGeomTokens->proxy) {
+        return purposes.proxy;
+    }
+    if (purpose == UsdGeomTokens->render) {
+        return purposes.render;
+    }
+    if (purpose == UsdGeomTokens->guide) {
+        return purposes.guide;
     }
 
     return false;
 }
 
+TfTokenVector
+boundPurposes(const SceneDrawBoxes::Purposes& purposes)
+{
+    TfTokenVector tokens { UsdGeomTokens->default_ };
+
+    if (purposes.proxy) {
+        tokens.push_back(UsdGeomTokens->proxy);
+    }
+    if (purposes.render) {
+        tokens.push_back(UsdGeomTokens->render);
+    }
+    if (purposes.guide) {
+        tokens.push_back(UsdGeomTokens->guide);
+    }
+
+    return tokens;
+}
+
+/**
+ * The purpose Storm draws each prim of a pre-order walk under: the prim's own authored one, else the
+ * nearest authored one above it, else default. This is how Hydra flattens it
+ * (pxr/imaging/hd/flattenedPurposeDataSourceProvider.cpp, from the inheritable purpose
+ * pxr/usdImaging/usdImaging/dataSourcePrim.cpp gives an authored value) and how
+ * UsdGeomImageable::ComputePurposeInfo() resolves it, so a default child of a render parent draws
+ * as default. A point instancer's prototype resolves through its own ancestors on the stage.
+ */
+class PurposeWalk {
+public:
+    explicit PurposeWalk(const UsdPrim& root)
+    {
+        for (UsdPrim at = root ? root.GetParent() : UsdPrim(); at && !at.IsPseudoRoot(); at = at.GetParent()) {
+            const TfToken purpose = authoredPurpose(at);
+            if (!purpose.IsEmpty()) {
+                _authored.emplace_back(at.GetPath(), purpose);
+                break;
+            }
+        }
+    }
+
+    TfToken enter(const UsdPrim& prim)
+    {
+        const SdfPath& path = prim.GetPath();
+
+        while (!_authored.empty() && !path.HasPrefix(_authored.back().first)) {
+            _authored.pop_back();
+        }
+        const TfToken own = authoredPurpose(prim);
+        if (!own.IsEmpty()) {
+            _authored.emplace_back(path, own);
+
+            return own;
+        }
+
+        return _authored.empty() ? UsdGeomTokens->default_ : _authored.back().second;
+    }
+
+private:
+    std::vector<std::pair<SdfPath, TfToken>> _authored;
+};
+
+TfToken
+resolvedPurpose(const UsdPrim& prim)
+{
+    return PurposeWalk(prim).enter(prim);
+}
+
 // Instancers inside prototypes count this deep, and draw nothing deeper.
 const int kMaxInstancerNesting = 8;
 
-U64 subtreeFaces(const UsdPrim& root, double time, int depth);
+U64 subtreeFaces(const UsdPrim& root, const SceneDrawBoxes::Purposes& purposes, double time, int depth);
 
 std::vector<U64>
 prototypeFaces(const UsdGeomPointInstancer& instancer,
+               const SceneDrawBoxes::Purposes& purposes,
                double time,
                int depth,
                SdfPathVector* paths)
@@ -255,7 +354,7 @@ prototypeFaces(const UsdGeomPointInstancer& instancer,
     const UsdStageWeakPtr stage = instancer.GetPrim().GetStage();
     for (const SdfPath& target : targets) {
         const UsdPrim prototype = stage->GetPrimAtPath(target);
-        faces.push_back(prototype ? subtreeFaces(prototype, time, depth) : 0);
+        faces.push_back(prototype ? subtreeFaces(prototype, purposes, time, depth) : 0);
     }
     if (paths) {
         *paths = targets;
@@ -287,14 +386,17 @@ instancedFaces(const VtIntArray& protoIndices,
 
 U64
 subtreeFaces(const UsdPrim& root,
+             const SceneDrawBoxes::Purposes& purposes,
              double time,
              int depth)
 {
     U64 total = 0;
     UsdPrimRange range(root, rowPredicate());
+    PurposeWalk walk(root);
 
     for (UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
         const UsdPrim& prim = *it;
+        const TfToken purpose = walk.enter(prim);
         if (notDrawn(prim, time) || !prim.IsLoaded()) {
             it.PruneChildren();
             continue;
@@ -305,11 +407,11 @@ subtreeFaces(const UsdPrim& root,
             if (depth < kMaxInstancerNesting) {
                 VtIntArray protoIndices;
                 instancer.GetProtoIndicesAttr().Get(&protoIndices, UsdTimeCode(time));
-                total += instancedFaces(protoIndices, instancer.ComputeMaskAtTime(UsdTimeCode(time)), prototypeFaces(instancer, time, depth + 1, nullptr));
+                total += instancedFaces(protoIndices, instancer.ComputeMaskAtTime(UsdTimeCode(time)), prototypeFaces(instancer, purposes, time, depth + 1, nullptr));
             }
             continue;
         }
-        if (prim.IsA<UsdGeomGprim>()) {
+        if (prim.IsA<UsdGeomGprim>() && purposeShown(purposes, purpose)) {
             total += SceneDrawBoxes::gprimFaces(prim, time);
         }
     }
@@ -341,11 +443,14 @@ unitForced(const ForcedPaths& forced,
     return false;
 }
 
-// What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
-// decides it; without one, a Children parent makes it a box.
+// What the units pass does at a prim whose ancestors the rules draw, purpose being the prim's as
+// PurposeWalk resolves it. A rule of the prim's own decides it; without one, a Children parent
+// makes it a box. An instancer is a unit whatever its purpose, as its prototypes resolve their own.
 UnitStepEnum
 unitStep(const SceneDrawFilter::Rules& rules,
+         const SceneDrawBoxes::Purposes& purposes,
          const UsdPrim& prim,
+         const TfToken& purpose,
          double time)
 {
     const SdfPath& path = prim.GetPath();
@@ -364,11 +469,15 @@ unitStep(const SceneDrawFilter::Rules& rules,
     if (notDrawn(prim, time)) {
         return eUnitStepPrune;
     }
-    if (!prim.IsLoaded() || prim.IsA<UsdGeomPointInstancer>()) {
+    const bool shown = purposeShown(purposes, purpose);
+    if (!prim.IsLoaded()) {
+        return shown ? eUnitStepUnitPrune : eUnitStepPrune;
+    }
+    if (prim.IsA<UsdGeomPointInstancer>()) {
         return eUnitStepUnitPrune;
     }
     if (prim.IsA<UsdGeomGprim>()) {
-        return eUnitStepUnit;
+        return shown ? eUnitStepUnit : eUnitStepWalk;
     }
 
     return eUnitStepWalk;
@@ -740,6 +849,23 @@ SceneDrawBoxes::setRules(const SceneDrawFilter::Rules& rules)
             return;
         }
         _rules = rules;
+        ++_generation;
+        ++_drawnGeneration;
+        ++_contentGeneration;
+        ++_editGeneration;
+    }
+    _changed.notify_all();
+}
+
+void
+SceneDrawBoxes::setPurposes(const Purposes& purposes)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (purposes == _purposes) {
+            return;
+        }
+        _purposes = purposes;
         ++_generation;
         ++_drawnGeneration;
         ++_contentGeneration;
@@ -2420,6 +2546,7 @@ SceneDrawBoxes::gprimBudgetBoxes(std::vector<Box>&& boxes)
 std::vector<SceneDrawBoxes::Box>
 SceneDrawBoxes::loadedBoxes(const UsdPrim& root,
                             const SceneDrawFilter::Rules& rules,
+                            const Purposes& purposes,
                             double time,
                             const std::function<bool()>& cancelled)
 {
@@ -2431,14 +2558,15 @@ SceneDrawBoxes::loadedBoxes(const UsdPrim& root,
     // The units pass reaches root only through the prims it walks into.
     const Usd_PrimFlagsPredicate predicate = rowPredicate();
     for (UsdPrim at = root; at && !at.IsPseudoRoot(); at = at.GetParent()) {
-        if (!predicate(at) || ((at != root) && (unitStep(rules, at, time) != eUnitStepWalk))) {
+        if (!predicate(at) || ((at != root) && (unitStep(rules, purposes, at, resolvedPurpose(at), time) != eUnitStepWalk))) {
             return boxes;
         }
     }
     const UsdTimeCode at(time);
-    UsdGeomBBoxCache bounds(at, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
+    UsdGeomBBoxCache bounds(at, boundPurposes(purposes), true);
     UsdGeomXformCache xforms(at);
     UsdPrimRange range(root, predicate);
+    PurposeWalk walk(root);
     for (UsdPrimRange::iterator next = range.begin(); next != range.end(); ++next) {
         if (cancelled && cancelled()) {
             boxes.clear();
@@ -2446,7 +2574,7 @@ SceneDrawBoxes::loadedBoxes(const UsdPrim& root,
             return boxes;
         }
         const UsdPrim prim = *next;
-        const UnitStepEnum step = unitStep(rules, prim, time);
+        const UnitStepEnum step = unitStep(rules, purposes, prim, walk.enter(prim), time);
         if ((step == eUnitStepPrune) || (step == eUnitStepUnitPrune)) {
             next.PruneChildren();
         }
@@ -2773,6 +2901,7 @@ SceneDrawBoxes::run()
             }
             if (_taken != _generation) {
                 request.rules = _rules;
+                request.purposes = _purposes;
                 request.time = _time;
                 request.generation = _generation;
                 request.contentGeneration = _contentGeneration;
@@ -2819,14 +2948,16 @@ void
 SceneDrawBoxes::syncStage(const UsdStageRefPtr& stage,
                           U64 version,
                           U64 loadVersion,
+                          const Purposes& purposes,
                           double time)
 {
-    if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion)) {
+    if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion) || (purposes != _entriesPurposes)) {
         _entries.clear();
         _unitEntries.clear();
         _bboxCache.reset();
         _entriesStage = get_pointer(stage);
         _entriesVersion = version;
+        _entriesPurposes = purposes;
     } else if (loadVersion != _entriesLoadVersion) {
         _entries.clear();
         _bboxCache.reset();
@@ -2834,7 +2965,7 @@ SceneDrawBoxes::syncStage(const UsdStageRefPtr& stage,
     _entriesLoadVersion = loadVersion;
     const UsdTimeCode at(time);
     if (!_bboxCache) {
-        _bboxCache.reset(new UsdGeomBBoxCache(at, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true));
+        _bboxCache.reset(new UsdGeomBBoxCache(at, boundPurposes(purposes), true));
     } else if (_bboxCache->GetTime() != at) {
         _bboxCache->SetTime(at);
     }
@@ -2929,7 +3060,7 @@ SceneDrawBoxes::computeBoxes(const Request& taken)
             if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion) || (loadVersion != _entriesLoadVersion)) {
                 listed = false;
             }
-            syncStage(stage, version, loadVersion, request.time);
+            syncStage(stage, version, loadVersion, request.purposes, request.time);
             if (!followLoads(&request)) {
                 dropped = true;
 
@@ -3050,6 +3181,7 @@ SceneDrawBoxes::countUnits(const Request& taken)
     std::vector<Unit> units;
     std::unique_ptr<UsdPrimRange> range;
     UsdPrimRange::iterator next;
+    std::unique_ptr<PurposeWalk> walk;
     const void* passStage = nullptr;
     U64 passVersion = 0;
     U64 passLoadVersion = 0;
@@ -3073,11 +3205,12 @@ SceneDrawBoxes::countUnits(const Request& taken)
 
                 return;
             }
-            syncStage(stage, version, loadVersion, request.time);
+            syncStage(stage, version, loadVersion, request.purposes, request.time);
             if (!started || (get_pointer(stage) != passStage) || (version != passVersion) || (loadVersion != passLoadVersion)) {
                 // The walk so far was of another stage, or of this one before an edit or load.
                 range.reset(new UsdPrimRange(UsdPrimRange::Stage(stage, rowPredicate())));
                 next = range->begin();
+                walk.reset(new PurposeWalk(stage->GetPseudoRoot()));
                 units.clear();
                 passStage = get_pointer(stage);
                 passVersion = version;
@@ -3097,12 +3230,12 @@ SceneDrawBoxes::countUnits(const Request& taken)
                     return;
                 }
                 const UsdPrim prim = *next;
-                const UnitStepEnum step = unitStep(request.rules, prim, request.time);
+                const UnitStepEnum step = unitStep(request.rules, request.purposes, prim, walk->enter(prim), request.time);
                 if ((step == eUnitStepUnit) || (step == eUnitStepUnitPrune)) {
                     std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash>::iterator found = _unitEntries.find(prim.GetPath());
                     if ((found == _unitEntries.end()) || (found->second.varying && (found->second.time != request.time))
                         || unitEntryLoadStale(prim, &found->second)) {
-                        found = _unitEntries.insert_or_assign(prim.GetPath(), computeUnit(prim, request.time)).first;
+                        found = _unitEntries.insert_or_assign(prim.GetPath(), computeUnit(prim, request.purposes, request.time)).first;
                         found->second.loaded = unitLoaded(prim, found->second.unit);
                         found->second.loadVersion = _entriesLoadVersion;
                         ++_unitsComputed;
@@ -3183,6 +3316,7 @@ SceneDrawBoxes::countUnits(const Request& taken)
 
 SceneDrawBoxes::UnitEntry
 SceneDrawBoxes::computeUnit(const UsdPrim& prim,
+                            const Purposes& purposes,
                             double time)
 {
     UnitEntry entry;
@@ -3195,7 +3329,7 @@ SceneDrawBoxes::computeUnit(const UsdPrim& prim,
         entry.unit.path = prim.GetPath();
         entry.varying = boundMightVary(prim) || countsMightVary(prim);
         entry.settle = true;
-        readInstances(instancer, time, &entry);
+        readInstances(instancer, purposes, time, &entry);
 
         return entry;
     }
@@ -3230,6 +3364,7 @@ SceneDrawBoxes::computeUnit(const UsdPrim& prim,
 
 void
 SceneDrawBoxes::readInstances(const UsdGeomPointInstancer& instancer,
+                              const Purposes& purposes,
                               double time,
                               UnitEntry* entry)
 {
@@ -3245,7 +3380,7 @@ SceneDrawBoxes::readInstances(const UsdGeomPointInstancer& instancer,
     instancer.GetScalesAttr().Get(&instances->scales, at);
     instances->mask = instancer.ComputeMaskAtTime(at);
     SdfPathVector paths;
-    const std::vector<U64> faces = prototypeFaces(instancer, time, 1, &paths);
+    const std::vector<U64> faces = prototypeFaces(instancer, purposes, time, 1, &paths);
     const UsdStageWeakPtr stage = prim.GetStage();
     instances->prototypes.reserve(paths.size());
     for (std::size_t index = 0; index < paths.size(); ++index) {

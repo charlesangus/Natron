@@ -85,7 +85,8 @@ class GeoUsdConvert;
  *
  * With counting on, the same thread also lists the units a polygon budget weighs: every gprim and
  * PointInstancer the rules draw, with its world box and the faces it draws, and every unloaded
- * payload among them, which draws nothing. A PointInstancer is one unit carrying its prototypes'
+ * payload among them, which draws nothing. Only the purposes shown count, and only they are bounded:
+ * default geometry always, and proxy, render and guide each while shown. A PointInstancer is one unit carrying its prototypes'
  * boxes and counts and its instances' authored arrays, never a box per instance. The units are
  * published whole and apart from the boxes, after them, so counting never delays a box. A
  * PointInstancer's arrays are read under the lock and its world bound and face count are taken from
@@ -125,6 +126,21 @@ public:
     };
 
     using ListPtr = std::shared_ptr<const List>;
+
+    // The purposes drawn besides default geometry, as the viewer's render tags have them.
+    struct Purposes {
+        bool proxy = true;
+        bool render = true;
+        bool guide = true;
+
+        bool operator==(const Purposes& other) const
+        {
+            return (proxy == other.proxy) && (render == other.render) && (guide == other.guide);
+        }
+
+        bool operator!=(const Purposes& other) const { return !(*this == other); }
+    };
+
     // A null stage means there is no scene. loadVersion changes with every load or unload of the
     // stage, version with every other edit.
     using StageRead = std::function<void(const PXR_NS::UsdStageRefPtr& stage, U64 version, U64 loadVersion)>;
@@ -311,6 +327,8 @@ public:
     ~SceneDrawBoxes();
 
     void setRules(const SceneDrawFilter::Rules& rules);
+    // All shown until set. A change recounts the units and bounds every box again.
+    void setPurposes(const Purposes& purposes);
     // The rows whose units the budget leaves alone, as SceneDrawStates::forcedRows() gives them.
     using ForcedRowsPtr = std::shared_ptr<const SceneDrawStates::ForcedRows>;
     void setForcedRows(const ForcedRowsPtr& forced);
@@ -478,6 +496,7 @@ public:
      */
     static std::vector<Box> loadedBoxes(const PXR_NS::UsdPrim& root,
                                         const SceneDrawFilter::Rules& rules,
+                                        const Purposes& purposes,
                                         double time,
                                         const std::function<bool()>& cancelled);
 
@@ -534,6 +553,7 @@ public:
 private:
     struct Request {
         SceneDrawFilter::Rules rules;
+        Purposes purposes;
         double time = 0.;
         U64 generation = 0;
         U64 contentGeneration = 0;
@@ -571,6 +591,7 @@ private:
     void syncStage(const PXR_NS::UsdStageRefPtr& stage,
                    U64 version,
                    U64 loadVersion,
+                   const Purposes& purposes,
                    double time);
     // Under the stage read lock, for a pass that reads the stage as it is now: false when an edit
     // since request drops the pass; otherwise a request that differs from the latest by loads alone
@@ -587,9 +608,11 @@ private:
     // False when the pass was dropped.
     bool countUnits(const Request& request);
     UnitEntry computeUnit(const PXR_NS::UsdPrim& prim,
+                          const Purposes& purposes,
                           double time);
     // Needs the stage read lock.
     void readInstances(const PXR_NS::UsdGeomPointInstancer& instancer,
+                       const Purposes& purposes,
                        double time,
                        UnitEntry* entry);
     // Off the lock, solving a budget that falls due between chunks. False when the pass was
@@ -621,6 +644,7 @@ private:
     mutable std::mutex _mutex;
     mutable std::condition_variable _changed;
     SceneDrawFilter::Rules _rules;
+    Purposes _purposes;
     ForcedRowsPtr _forced;
     U64 _forcedGeneration = 0;
     double _time = 0.;
@@ -672,6 +696,7 @@ private:
     const void* _entriesStage = nullptr;
     U64 _entriesVersion = 0;
     U64 _entriesLoadVersion = 0;
+    Purposes _entriesPurposes;
     // The units of the native geometry last counted, and what they were counted from.
     std::weak_ptr<const GeoUsdConvert> _nativeConvert;
     PXR_NS::SdfPath _nativePrefix;

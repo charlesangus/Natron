@@ -2294,3 +2294,209 @@ TEST(SceneDrawBoxes, ARequestedBudgetIsSolvedOffTheCallingThreadAndOnlyTheLatest
         EXPECT_LT(published[at - 1], published[at]);
     }
 }
+
+namespace {
+// A mesh of faces triangles spanning size either side of its origin in X and Y, with purpose
+// authored unless it is empty.
+std::string
+purposeMesh(const std::string& name,
+            const std::string& purpose,
+            int faces,
+            float size)
+{
+    std::string counts;
+    std::string indices;
+
+    for (int face = 0; face < faces; ++face) {
+        counts += (face ? ", 3" : "3");
+        indices += (face ? ", 0, 1, 2" : "0, 1, 2");
+    }
+    const std::string s = std::to_string(size);
+    std::string text = "def Mesh \"" + name + "\"\n{\n";
+    if (!purpose.empty()) {
+        text += "    uniform token purpose = \"" + purpose + "\"\n";
+    }
+    text += "    int[] faceVertexCounts = [" + counts + "]\n";
+    text += "    int[] faceVertexIndices = [" + indices + "]\n";
+    text += "    point3f[] points = [(-" + s + ", -" + s + ", 0), (" + s + ", -" + s + ", 0), (0, " + s + ", 0)]\n";
+    text += "    float3[] extent = [(-" + s + ", -" + s + ", 0), (" + s + ", " + s + ", 0)]\n";
+    text += "}\n";
+
+    return text;
+}
+
+UsdStageRefPtr
+openText(const std::string& text)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous(".usda");
+
+    EXPECT_TRUE(layer->ImportFromString(text));
+
+    return UsdStage::Open(layer);
+}
+
+// One mesh of each purpose under /World, each with its own face count, and under a render group
+// one mesh inheriting render and one authoring default.
+UsdStageRefPtr
+openPurposeScene()
+{
+    return openText("#usda 1.0\ndef Xform \"World\"\n{\n"
+                    + purposeMesh("Geo", "", 1, 1.f)
+                    + purposeMesh("Proxy", "proxy", 2, 1.f)
+                    + purposeMesh("Render", "render", 3, 1.f)
+                    + purposeMesh("Guide", "guide", 4, 1.f)
+                    + "def Xform \"RenderGroup\"\n{\n    uniform token purpose = \"render\"\n"
+                    + purposeMesh("Inherits", "", 5, 1.f)
+                    + purposeMesh("OwnDefault", "default", 6, 1.f)
+                    + "}\n}\n");
+}
+
+SceneDrawBoxes::Purposes
+purposesOf(int bits)
+{
+    SceneDrawBoxes::Purposes purposes;
+
+    purposes.proxy = (bits & 1) != 0;
+    purposes.render = (bits & 2) != 0;
+    purposes.guide = (bits & 4) != 0;
+
+    return purposes;
+}
+
+void
+expectUnitFaces(const SceneDrawBoxes::UnitsPtr& units,
+                const std::string& path,
+                bool shown,
+                U64 faces)
+{
+    const SceneDrawBoxes::Unit* unit = unitOf(units, path);
+
+    if (!shown) {
+        EXPECT_EQ(unit, nullptr) << path;
+
+        return;
+    }
+    ASSERT_NE(unit, nullptr) << path;
+    EXPECT_EQ(unit->faces, faces) << path;
+}
+
+class SceneDrawBoxesPurposes
+    : public ::testing::TestWithParam<int> {
+};
+} // anon namespace
+
+TEST_P(SceneDrawBoxesPurposes, EachMeshIsAUnitOnlyWhileItsPurposeIsShown)
+{
+    const SceneDrawBoxes::Purposes purposes = purposesOf(GetParam());
+    const UsdStageRefPtr stage = openPurposeScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setPurposes(purposes);
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+
+    expectUnitFaces(units, "/World/Geo", true, 1u);
+    expectUnitFaces(units, "/World/Proxy", purposes.proxy, 2u);
+    expectUnitFaces(units, "/World/Render", purposes.render, 3u);
+    expectUnitFaces(units, "/World/Guide", purposes.guide, 4u);
+    expectUnitFaces(units, "/World/RenderGroup/Inherits", purposes.render, 5u);
+    // Its own purpose wins over its parent's.
+    expectUnitFaces(units, "/World/RenderGroup/OwnDefault", true, 6u);
+}
+
+INSTANTIATE_TEST_CASE_P(EveryToggle, SceneDrawBoxesPurposes, ::testing::Range(0, 8));
+
+TEST(SceneDrawBoxes, AStandaloneRenderMeshIsAUnitOnlyWhileRenderIsShown)
+{
+    const UsdStageRefPtr stage = openPurposeScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setCounting(true);
+    SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    EXPECT_NE(unitOf(units, "/World/Render"), nullptr);
+
+    const U64 content = boxes->getContentGeneration();
+    SceneDrawBoxes::Purposes purposes;
+    purposes.render = false;
+    boxes->setPurposes(purposes);
+    EXPECT_GT(boxes->getContentGeneration(), content);
+    units = latestUnits(*boxes);
+    EXPECT_EQ(unitOf(units, "/World/Render"), nullptr);
+    EXPECT_EQ(unitOf(units, "/World/RenderGroup/Inherits"), nullptr);
+    EXPECT_NE(unitOf(units, "/World/RenderGroup/OwnDefault"), nullptr);
+
+    // The same purposes again change nothing.
+    const U64 unchanged = boxes->getContentGeneration();
+    boxes->setPurposes(purposes);
+    EXPECT_EQ(boxes->getContentGeneration(), unchanged);
+
+    purposes.render = true;
+    boxes->setPurposes(purposes);
+    units = latestUnits(*boxes);
+    expectUnitFaces(units, "/World/Render", true, 3u);
+}
+
+// Two trees, each a render group of 10-face branches and 20-face leaves pointing at a 3-face proxy.
+TEST(SceneDrawBoxes, AForestCountsItsProxyAndItsRenderGeometryWhileBothAreShown)
+{
+    const UsdStageRefPtr stage = openText(std::string("#usda 1.0\ndef Xform \"World\"\n{\n")
+                                          + "def PointInstancer \"Forest\"\n{\n"
+                                          + "    rel prototypes = [</World/Forest/Prototypes/Tree>]\n"
+                                          + "    int[] protoIndices = [0, 0]\n"
+                                          + "    point3f[] positions = [(0, 0, 0), (100, 0, 0)]\n"
+                                          + "def Scope \"Prototypes\"\n{\ndef Xform \"Tree\"\n{\n"
+                                          + "def Xform \"Render\"\n{\n    uniform token purpose = \"render\"\n"
+                                          + "    rel proxyPrim = </World/Forest/Prototypes/Tree/Proxy>\n"
+                                          + purposeMesh("Branches", "", 10, 1.f)
+                                          + purposeMesh("Leaves", "", 20, 1.f)
+                                          + "}\n"
+                                          + purposeMesh("Proxy", "proxy", 3, 1.f)
+                                          + "}\n}\n}\n}\n");
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    const struct {
+        bool proxy;
+        bool render;
+        U64 perTree;
+    } cases[] = {
+        { true, true, 33u },
+        { true, false, 3u },
+        { false, true, 30u },
+        { false, false, 0u },
+    };
+    boxes->setCounting(true);
+    for (const auto& at : cases) {
+        SceneDrawBoxes::Purposes purposes;
+        purposes.proxy = at.proxy;
+        purposes.render = at.render;
+        boxes->setPurposes(purposes);
+        const SceneDrawBoxes::Unit* forest = unitOf(latestUnits(*boxes), "/World/Forest");
+        ASSERT_NE(forest, nullptr) << at.proxy << at.render;
+        EXPECT_EQ(forest->faces, 2u * at.perTree) << at.proxy << at.render;
+        ASSERT_NE(forest->instances, nullptr);
+        ASSERT_EQ(forest->instances->prototypes.size(), 1u);
+        EXPECT_EQ(forest->instances->prototypes[0].faces, at.perTree) << at.proxy << at.render;
+    }
+}
+
+TEST(SceneDrawBoxes, ARenderMeshBiggerThanItsProxyWidensTheRowBoxOnlyWhileRenderIsShown)
+{
+    const UsdStageRefPtr stage = openText("#usda 1.0\ndef Xform \"Asset\"\n{\n"
+                                          + purposeMesh("Proxy", "proxy", 1, 1.f)
+                                          + purposeMesh("Render", "render", 1, 5.f)
+                                          + "}\n");
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+
+    boxes->setRules(rules({ { "/Asset", SceneDrawFilter::eRuleHide } }));
+    expectBox(latest(*boxes), "/Asset", GfVec3f(-5, -5, 0), GfVec3f(5, 5, 0));
+
+    SceneDrawBoxes::Purposes purposes;
+    purposes.render = false;
+    boxes->setPurposes(purposes);
+    expectBox(latest(*boxes), "/Asset", GfVec3f(-1, -1, 0), GfVec3f(1, 1, 0));
+
+    purposes.render = true;
+    boxes->setPurposes(purposes);
+    expectBox(latest(*boxes), "/Asset", GfVec3f(-5, -5, 0), GfVec3f(5, 5, 0));
+}

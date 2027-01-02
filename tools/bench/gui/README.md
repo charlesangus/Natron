@@ -618,10 +618,14 @@ Every pass also carries the paint split, the draw-list split and one entry per o
   the context has no GL 3.3 query entry points.
 - A pen motion writes its own line, with `pen: 1`, `start_ms`, `end_ms`, `pen_ms` (all of
   `ViewerTab::notifyOverlaysPenMotion`), `roto_hover_ms` (the part in Roto nodes' pen motion
-  handlers) and `box_lookups` (how many shape overlay lookups its hit tests made: one per shape per
-  hover when nothing repeats a lookup). It has no `duration_ms`. An op record whose window holds pen
-  motions gets `pen` and `pen_roto_hover` spreads, `pen_box_lookups_p50`, `_p95` and `_max`, and
-  `stall_pen`: each stall with the `pen_ms` and `roto_hover_ms` of the pen motions it overlaps.
+  handlers), `box_lookups` (how many shape overlay lookups its hit tests made: one per shape per
+  hover when nothing repeats a lookup), and `ctx_wait_count`, `ctx_wait_ms` and `ctx_wait_max_ms`
+  (the main thread's waits on a roto context's mutex during the motion, outside any viewer paint,
+  which the pass records count instead). It has no `duration_ms`. An op record whose window holds pen
+  motions gets `pen` and `pen_roto_hover` spreads, `pen_box_lookups_p50`, `_p95` and `_max`, a
+  `pen_ctx_wait` spread with `pen_ctx_wait_count` and `pen_ctx_wait_max` (absent for logs from
+  before the pen records had them), and `stall_pen`: each stall with the `pen_ms`, `roto_hover_ms`
+  and `ctx_wait_ms` of the pen motions it overlaps.
 - `NATRON_OVERLAY_PROBE_GL=noshadow|nosmooth|nodash`, read when the probe starts: the renderer then
   skips the shadow pass, draws without line and point smoothing, or draws dashed lines solid, to time
   what each costs the GPU. Without the probe the variable does nothing.
@@ -684,7 +688,7 @@ A stall takes the first class that fits (`tools/bench/gui/stall_classify.py`):
    stopping cannot be ruled out. `--xvfb` runs have no canary, so every stall they do not put down
    to the bench is `unattributed`.
 4. `product`: anything else. The entry carries the stall log's `stacks` when it has them, the pen
-   motions it overlaps (`pen_ms`, `roto_hover_ms`, as in `stall_pen`) and the last overlay pass of
+   motions it overlaps (`pen_ms`, `roto_hover_ms`, `ctx_wait_ms`, as in `stall_pen`) and the last overlay pass of
    `overlay-draw.jsonl` that overlaps it (`overlay_pass`), as an `unattributed` one does.
 
 The driver writes `stall-context.jsonl` beside `stalls.jsonl`: a `logs` line naming the stall,

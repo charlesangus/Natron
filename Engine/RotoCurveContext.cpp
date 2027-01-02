@@ -447,7 +447,6 @@ RotoCurveContext::setAutoKeyingEnabled(bool enabled)
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
 
-    QMutexLocker l(&_imp->rotoContextMutex);
     _imp->autoKeying = enabled;
 }
 
@@ -456,8 +455,6 @@ RotoCurveContext::isAutoKeyingEnabled() const
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
-
-    QMutexLocker l(&_imp->rotoContextMutex);
 
     return _imp->autoKeying;
 }
@@ -468,7 +465,6 @@ RotoCurveContext::setFeatherLinkEnabled(bool enabled)
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
 
-    QMutexLocker l(&_imp->rotoContextMutex);
     _imp->featherLink = enabled;
 }
 
@@ -477,8 +473,6 @@ RotoCurveContext::isFeatherLinkEnabled() const
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
-
-    QMutexLocker l(&_imp->rotoContextMutex);
 
     return _imp->featherLink;
 }
@@ -489,10 +483,7 @@ RotoCurveContext::setRippleEditEnabled(bool enabled)
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
 
-    {
-        QMutexLocker l(&_imp->rotoContextMutex);
-        _imp->rippleEdit = enabled;
-    }
+    _imp->rippleEdit = enabled;
     if (_imp->trackLinkWarningPosted) {
         updateTrackLinks(false);
     }
@@ -504,18 +495,13 @@ RotoCurveContext::isRippleEditEnabled() const
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
 
-    QMutexLocker l(&_imp->rotoContextMutex);
-
     return _imp->rippleEdit;
 }
 
 void
 RotoCurveContext::setRippleEditMode(RippleEditModeEnum mode)
 {
-    {
-        QMutexLocker l(&_imp->rotoContextMutex);
-        _imp->rippleEditMode = mode;
-    }
+    _imp->rippleEditMode = mode;
     if (_imp->trackLinkWarningPosted) {
         updateTrackLinks(false);
     }
@@ -524,8 +510,6 @@ RotoCurveContext::setRippleEditMode(RippleEditModeEnum mode)
 RippleEditModeEnum
 RotoCurveContext::getRippleEditMode() const
 {
-    QMutexLocker l(&_imp->rotoContextMutex);
-
     return _imp->rippleEditMode;
 }
 
@@ -533,7 +517,7 @@ void
 RotoCurveContext::setRippleEditRange(double first,
                                      double last)
 {
-    QMutexLocker l(&_imp->rotoContextMutex);
+    std::lock_guard<std::mutex> range(_imp->rippleRangeMutex);
     _imp->rippleEditRangeFirst = first;
     _imp->rippleEditRangeLast = last;
 }
@@ -541,10 +525,10 @@ RotoCurveContext::setRippleEditRange(double first,
 RippleEditKeys
 RotoCurveContext::getRippleEditKeys() const
 {
-    QMutexLocker l(&_imp->rotoContextMutex);
     RippleEditKeys keys;
     keys.enabled = _imp->rippleEdit;
     keys.mode = _imp->rippleEditMode;
+    std::lock_guard<std::mutex> range(_imp->rippleRangeMutex);
     keys.rangeFirst = _imp->rippleEditRangeFirst;
     keys.rangeLast = _imp->rippleEditRangeLast;
 
@@ -949,7 +933,6 @@ RotoCurveContext::onAutoKeyingChanged(bool enabled)
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
-    QMutexLocker l(&_imp->rotoContextMutex);
     _imp->autoKeying = enabled;
 }
 
@@ -958,7 +941,6 @@ RotoCurveContext::onFeatherLinkChanged(bool enabled)
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
-    QMutexLocker l(&_imp->rotoContextMutex);
     _imp->featherLink = enabled;
 }
 
@@ -967,7 +949,6 @@ RotoCurveContext::onRippleEditChanged(bool enabled)
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
-    QMutexLocker l(&_imp->rotoContextMutex);
     _imp->rippleEdit = enabled;
 }
 
@@ -1248,7 +1229,6 @@ RotoCurveContext::getItemsRegionOfDefinition(const std::list<RotoItemPtr>& items
         activeStroke.reset();
     }
 
-    QMutexLocker l(&_imp->rotoContextMutex);
     for (double t = startTime; t <= endTime; t += mbFrameStep) {
         bool first = true;
         RectD bbox;
@@ -1295,25 +1275,39 @@ RotoCurveContext::getItemsRegionOfDefinition(const std::list<RotoItemPtr>& items
     }
 } // RotoCurveContext::getItemsRegionOfDefinition
 
+// Every item under layer, deactivated layers included, reading each layer's own item list so
+// render threads never take the context mutex.
+static void
+appendItemsUnderLayer(const RotoLayerPtr& layer,
+                      std::list<RotoItemPtr>* items)
+{
+    if (!layer->hasItems_mt_safe()) {
+        return;
+    }
+    const RotoItems children = layer->getItems_mt_safe();
+    for (RotoItems::const_iterator it = children.begin(); it != children.end(); ++it) {
+        items->push_back(*it);
+        RotoLayerPtr isLayer = std::dynamic_pointer_cast<RotoLayer>(*it);
+        if (isLayer) {
+            appendItemsUnderLayer(isLayer, items);
+        }
+    }
+}
+
 void
 RotoCurveContext::getMaskRegionOfDefinition(double time,
                                             ViewIdx view,
                                             RectD* rod) // rod is in canonical coordinates
     const
 {
-    std::list<RotoItemPtr> allItems;
+    RotoLayerPtr base;
     {
-        QMutexLocker l(&_imp->rotoContextMutex);
-
-        for (std::list<RotoLayerPtr>::const_iterator it = _imp->layers.begin(); it != _imp->layers.end(); ++it) {
-            if (!(*it)->hasItems_mt_safe()) {
-                continue;
-            }
-            RotoItems items = (*it)->getItems_mt_safe();
-            for (RotoItems::iterator it2 = items.begin(); it2 != items.end(); ++it2) {
-                allItems.push_back(*it2);
-            }
-        }
+        std::lock_guard<std::mutex> order(_imp->renderOrderMutex);
+        base = _imp->renderOrderBase.lock();
+    }
+    std::list<RotoItemPtr> allItems;
+    if (base) {
+        appendItemsUnderLayer(base, &allItems);
     }
 
     getItemsRegionOfDefinition(allItems, time, view, false, rod);
@@ -3092,7 +3086,7 @@ RotoContextMutex::lockContended()
 {
     const QCoreApplication* app = QCoreApplication::instance();
     OverlayDrawProbe* probe = (app && (QThread::currentThread() == app->thread())) ? OverlayDrawProbe::instance() : nullptr;
-    if (!probe || !probe->inPaint()) {
+    if (!probe || !(probe->inPaint() || probe->inPen())) {
         _mutex.lock();
 
         return;

@@ -183,8 +183,9 @@ public:
 
     /**
      * @brief Counts one wait of the main thread on a roto context's mutex inside a viewer paint
-     * (see PaintScope): the pass record's ctx_wait_count, ctx_wait_ms and ctx_wait_max_ms cover the
-     * waits since the previous pass record.
+     * (see PaintScope) or, outside a paint, inside a pen motion (see PenScope). The pass record's
+     * ctx_wait_count, ctx_wait_ms and ctx_wait_max_ms cover the paint waits since the previous pass
+     * record, and the pen record's the pen waits since the previous pen record.
      **/
     void noteContextMutexWait(double ms);
 
@@ -193,6 +194,39 @@ public:
     {
         return _paintDepth > 0;
     }
+
+    // Whether the main thread is inside a pen motion. Main thread only.
+    bool inPen() const
+    {
+        return _penDepth > 0;
+    }
+
+    /**
+     * @brief Marks a pen motion for inPen() while it lives. Does nothing without the probe.
+     **/
+    class PenScope {
+    public:
+        PenScope()
+            : _probe(OverlayDrawProbe::instance())
+        {
+            if (_probe) {
+                ++_probe->_penDepth;
+            }
+        }
+
+        ~PenScope()
+        {
+            if (_probe && (OverlayDrawProbe::instance() == _probe)) {
+                --_probe->_penDepth;
+            }
+        }
+
+        PenScope(const PenScope&) = delete;
+        PenScope& operator=(const PenScope&) = delete;
+
+    private:
+        OverlayDrawProbe* _probe;
+    };
 
     /**
      * @brief Marks a viewer paint for inPaint() while it lives. Does nothing without the probe.
@@ -240,7 +274,8 @@ public:
     /**
      * @brief Logs one pen motion on its own line, with pen_ms (all of ViewerTab::notifyOverlaysPenMotion),
      * roto_hover_ms (the part spent in Roto nodes' pen motion handlers) and box_lookups (how many
-     * shape overlay lookups its hit tests made, Bezier::getOverlayHitLookupCount()). A record has
+     * shape overlay lookups its hit tests made, Bezier::getOverlayHitLookupCount()), plus
+     * ctx_wait_count, ctx_wait_ms and ctx_wait_max_ms (see noteContextMutexWait). A record has
      * pen: 1 and no duration_ms, so it is not a pass.
      **/
     void notePen(double startMs, double endMs, double rotoHoverMs, unsigned long long boxLookups);
@@ -314,6 +349,10 @@ private:
     unsigned long long _ctxWaitCount;
     double _ctxWaitMs;
     double _ctxWaitMaxMs;
+    int _penDepth;
+    unsigned long long _penCtxWaitCount;
+    double _penCtxWaitMs;
+    double _penCtxWaitMaxMs;
     GlSwitch _glSwitch;
     bool _gpuActive;
     int _gpuListsDepth;

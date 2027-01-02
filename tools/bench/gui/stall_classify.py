@@ -127,6 +127,7 @@ def classify(stalls, windows, busy, gc, canary, pens=(), draws=()):
             hits = [r for r in pens if float(r["start_ms"]) < span[1] and float(r["end_ms"]) > span[0]]
             entry["pen_ms"] = [round(float(r["pen_ms"]), 3) for r in hits]
             entry["roto_hover_ms"] = [round(float(r.get("roto_hover_ms", 0.0)), 3) for r in hits]
+            entry["ctx_wait_ms"] = [round(float(r.get("ctx_wait_ms", 0.0)), 3) for r in hits]
             passes = [r for r in draws if "pen_ms" not in r and stall_span(r) is not None
                       and stall_span(r)[0] < span[1] and stall_span(r)[1] > span[0]]
             if passes:
@@ -233,7 +234,7 @@ def self_test():
         {"steal_ms": 0.0, "t_ms": 9000.0},
         {"steal_ms": 0.0, "t_ms": 10000.0},
     ]
-    pens = [{"start_ms": 8010.0, "end_ms": 8020.0, "pen_ms": 10.0, "roto_hover_ms": 4.0},
+    pens = [{"start_ms": 8010.0, "end_ms": 8020.0, "pen_ms": 10.0, "roto_hover_ms": 4.0, "ctx_wait_ms": 2.5},
             {"start_ms": 9000.0, "end_ms": 9010.0, "pen_ms": 10.0, "roto_hover_ms": 4.0}]
     draws = [{"start_ms": 7990.0, "duration_ms": 20.0}, {"start_ms": 8030.0, "duration_ms": 5.0},
              {"start_ms": 8100.0, "duration_ms": 5.0}, pens[0]]
@@ -244,7 +245,7 @@ def self_test():
                        (8000.0, "product")], classes
     last = got[-1]
     assert last["stacks"] == [[{"module": "libNatronGui.so", "offset": "0x12"}]], last
-    assert last["pen_ms"] == [10.0] and last["roto_hover_ms"] == [4.0], last
+    assert last["pen_ms"] == [10.0] and last["roto_hover_ms"] == [4.0] and last["ctx_wait_ms"] == [2.5], last
     assert last["overlay_pass"] == {"start_ms": 8030.0, "duration_ms": 5.0}, last
     assert "stacks" not in got[1] and "overlay_pass" not in got[1] and got[1]["pen_ms"] == [], got[1]
     assert counts(got) == {"stalls_bench": 3, "stalls_vm": 2, "stalls_product": 4, "stalls_unattributed": 0}, counts(got)
@@ -254,7 +255,8 @@ def self_test():
     # the machine stopping.
     assert classify([stall(0.0, 60.0)], windows, [], [], []) == [{"start_ms": 0.0, "stall_ms": 60.0,
                                                                   "class": "unattributed",
-                                                                  "pen_ms": [], "roto_hover_ms": []}]
+                                                                  "pen_ms": [], "roto_hover_ms": [],
+                                                                  "ctx_wait_ms": []}]
     assert [e["class"] for e in classify([stall(0.0, 60.0), stall(12000.0, 60.0)], [(0.0, 20000.0)], [], [],
                                          [{"steal_ms": 0.0, "t_ms": 1000.0}])] == ["product", "unattributed"]
     self_test_run_dir(stall)

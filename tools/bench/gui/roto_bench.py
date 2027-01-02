@@ -548,7 +548,8 @@ try:
             hits = [r for r in pens if float(r["start_ms"]) < start + duration and float(r["end_ms"]) > start]
             out.append({"stall_ms": round(duration, 3),
                         "pen_ms": [round(float(r["pen_ms"]), 3) for r in hits],
-                        "roto_hover_ms": [round(float(r["roto_hover_ms"]), 3) for r in hits]})
+                        "roto_hover_ms": [round(float(r["roto_hover_ms"]), 3) for r in hits],
+                        "ctx_wait_ms": [round(float(r.get("ctx_wait_ms", 0.0)), 3) for r in hits]})
         return out
 
     def p95(values):
@@ -1056,6 +1057,11 @@ try:
                 record["pen_box_lookups_p50"] = statistics.median(lookups)
                 record["pen_box_lookups_p95"] = p95(lookups)
                 record["pen_box_lookups_max"] = max(lookups)
+            waited = [r for r in pens if "ctx_wait_ms" in r]
+            if waited:
+                spread(record, "pen_ctx_wait", [float(r["ctx_wait_ms"]) for r in waited])
+                record["pen_ctx_wait_count"] = sum(int(r["ctx_wait_count"]) for r in waited)
+                record["pen_ctx_wait_max"] = round(max(float(r["ctx_wait_max_ms"]) for r in waited), 3)
             record["stall_pen"] = stalls_with_pen(windows, pens)
         classified = classify_stalls(windows, pens)
         record.update(stall_classify.counts(classified))

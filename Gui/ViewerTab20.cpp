@@ -1386,6 +1386,7 @@ private:
     OverlayDrawProbe* _probe;
     double _startMs;
     U64 _startLookups;
+    OverlayDrawProbe::PenScope _penScope;
 };
 }
 

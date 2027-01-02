@@ -1782,8 +1782,8 @@ struct RotoProxyKnobBaseline {
 
 /**
  * @brief The roto context's mutex, used through QMutexLocker like a QMutex. A lock on the main
- * thread that has to wait inside a viewer paint is reported to the overlay probe, so a paint that
- * stalls on render or mapper threads shows in the bench records.
+ * thread that has to wait inside a viewer paint or a pen motion is reported to the overlay probe,
+ * so a paint or drag that stalls on render or mapper threads shows in the bench records.
  **/
 class RotoContextMutex {
 public:
@@ -1840,11 +1840,15 @@ public:
     // Per base name, a number below which RotoCurveContext::generateUniqueName() finds every
     // name taken. Lowered when such a name is freed, so the name it gives stays the lowest free.
     std::unordered_map<std::string, int> uniqueNameHints;
-    bool autoKeying;
-    bool rippleEdit;
-    RippleEditModeEnum rippleEditMode;
+    // Tool settings read by paint and drags on the main thread while render threads may hold
+    // rotoContextMutex, so they never take it.
+    std::atomic<bool> autoKeying;
+    std::atomic<bool> rippleEdit;
+    std::atomic<RippleEditModeEnum> rippleEditMode;
+    // rippleRangeMutex is a leaf lock held only to read or write the two range ends together.
+    mutable std::mutex rippleRangeMutex;
     double rippleEditRangeFirst, rippleEditRangeLast;
-    bool featherLink;
+    std::atomic<bool> featherLink;
     bool isCurrentlyLoading;
     NodeWPtr node;
     U64 age;

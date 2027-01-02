@@ -465,9 +465,12 @@ RotoCurveContext::toSerialization(Serialization::RotoContextSerialization* seria
     serialization->autoKeying = _imp->autoKeying;
     serialization->featherLink = _imp->featherLink;
     serialization->rippleEdit = _imp->rippleEdit;
-    serialization->rippleEditMode = (int)_imp->rippleEditMode;
-    serialization->rippleEditRangeFirst = _imp->rippleEditRangeFirst;
-    serialization->rippleEditRangeLast = _imp->rippleEditRangeLast;
+    serialization->rippleEditMode = (int)_imp->rippleEditMode.load();
+    {
+        std::lock_guard<std::mutex> range(_imp->rippleRangeMutex);
+        serialization->rippleEditRangeFirst = _imp->rippleEditRangeFirst;
+        serialization->rippleEditRangeLast = _imp->rippleEditRangeLast;
+    }
 
     assert(!_imp->layers.empty());
     if (!_imp->layers.empty()) {
@@ -492,8 +495,11 @@ RotoCurveContext::fromSerialization(const Serialization::RotoContextSerializatio
     _imp->rippleEditMode = (serialization.rippleEditMode >= eRippleEditModeAll && serialization.rippleEditMode <= eRippleEditModeRange)
         ? (RippleEditModeEnum)serialization.rippleEditMode
         : eRippleEditModeAll;
-    _imp->rippleEditRangeFirst = serialization.rippleEditRangeFirst;
-    _imp->rippleEditRangeLast = serialization.rippleEditRangeLast;
+    {
+        std::lock_guard<std::mutex> range(_imp->rippleRangeMutex);
+        _imp->rippleEditRangeFirst = serialization.rippleEditRangeFirst;
+        _imp->rippleEditRangeLast = serialization.rippleEditRangeLast;
+    }
 
     // Which of these knobs are on follows from the selection restored below, not from what the
     // node's knobs loaded.

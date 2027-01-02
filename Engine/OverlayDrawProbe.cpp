@@ -131,6 +131,10 @@ OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
     , _ctxWaitCount(0)
     , _ctxWaitMs(0.)
     , _ctxWaitMaxMs(0.)
+    , _penDepth(0)
+    , _penCtxWaitCount(0)
+    , _penCtxWaitMs(0.)
+    , _penCtxWaitMaxMs(0.)
     , _glSwitch(eGlSwitchNone)
     , _gpuActive(false)
     , _gpuListsDepth(0)
@@ -211,6 +215,15 @@ OverlayDrawProbe::noteWalkPart(WalkPart part,
 void
 OverlayDrawProbe::noteContextMutexWait(double ms)
 {
+    if (!inPaint() && inPen()) {
+        ++_penCtxWaitCount;
+        _penCtxWaitMs += ms;
+        if (ms > _penCtxWaitMaxMs) {
+            _penCtxWaitMaxMs = ms;
+        }
+
+        return;
+    }
     ++_ctxWaitCount;
     _ctxWaitMs += ms;
     if (ms > _ctxWaitMaxMs) {
@@ -224,8 +237,11 @@ OverlayDrawProbe::notePen(double startMs,
                           double rotoHoverMs,
                           unsigned long long boxLookups)
 {
-    std::fprintf(_log, "{\"pen\": 1, \"start_ms\": %.3f, \"end_ms\": %.3f, \"pen_ms\": %.4f, \"roto_hover_ms\": %.4f, \"box_lookups\": %llu}\n", startMs, endMs, endMs - startMs, rotoHoverMs, boxLookups);
+    std::fprintf(_log, "{\"pen\": 1, \"start_ms\": %.3f, \"end_ms\": %.3f, \"pen_ms\": %.4f, \"roto_hover_ms\": %.4f, \"box_lookups\": %llu, \"ctx_wait_count\": %llu, \"ctx_wait_ms\": %.4f, \"ctx_wait_max_ms\": %.4f}\n", startMs, endMs, endMs - startMs, rotoHoverMs, boxLookups, _penCtxWaitCount, _penCtxWaitMs, _penCtxWaitMaxMs);
     std::fflush(_log);
+    _penCtxWaitCount = 0;
+    _penCtxWaitMs = 0.;
+    _penCtxWaitMaxMs = 0.;
 }
 
 unsigned int

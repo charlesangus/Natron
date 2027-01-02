@@ -308,9 +308,17 @@ private:
     // Re-renders, on the main thread, the viewers of the body's nodes, which show the frames kept.
     void refreshViewersOfTheBody() const;
 
-    void recordOutput(const GeoSimSeries& series,
+    /**
+     * @brief Inserts solved into the cache, when given, and records frame of series as the one
+     * output; false, doing neither, when an edit or a reset since resetGeneration was read left
+     * series stale.
+     **/
+    bool commitOutput(const GeoSimSeries& series,
+                      U64 resetGeneration,
                       int frame,
-                      bool kept);
+                      bool kept,
+                      const GeoDetailConstPtr& solved = GeoDetailConstPtr(),
+                      bool retainOnlySolved = false);
 
     // Solves solve.frame from solve.previous by cooking the body substep by substep, into *result.
     // contextOf gives a substep's render context from the result of the substep before it.
@@ -336,6 +344,16 @@ private:
 
     std::unique_ptr<GeoSimCache> _simCache;
     std::atomic<U64> _resetGeneration { 0 };
+
+    // Held across invalidating the cache and committing to it, so a solve that finishes during an
+    // edit or a reset either has its frame removed by it or sees its series stale and commits none.
+    std::mutex _commitMutex;
+    U64 _nodeHash = 0;
+    bool _nodeHashKnown = false;
+    // The node's hash before the last reset: no later hash equals it, but until the hash is next
+    // computed it is still the one reported.
+    U64 _resetFromHash = 0;
+    bool _resetFromHashKnown = false;
     std::atomic<std::uint64_t> _solvedFrames { 0 };
 
     mutable QMutex _outputMutex;

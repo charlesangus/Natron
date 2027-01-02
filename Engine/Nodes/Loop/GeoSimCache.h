@@ -74,9 +74,9 @@ struct GeoSimSeries {
  * least recently used go to files in the native geometry format under the spill directory, or
  * are dropped when there is none, and solve again when asked for. The frame inserted last is
  * never evicted by its own insertion, so a frame larger than the budget still lets a simulation
- * advance. Thread-safe. Files are written and read back outside the lock, and only by insert()
- * and find(); every other call returns without touching the disk, a background thread
- * unlinking the files it drops.
+ * advance. Thread-safe. Files are written and read back outside the lock, and only by insert(),
+ * find() and writeDeferredSpills(); every other call returns without touching the disk, a
+ * background thread unlinking the files it drops.
  **/
 class GeoSimCache {
 public:
@@ -105,6 +105,21 @@ public:
     void insert(const GeoSimSeries& series,
                 int frame,
                 const GeoDetailConstPtr& detail);
+
+    class DeferredSpills;
+
+    /**
+     * @brief As insert(), but the frames it evicts to disk are only added to @p deferred, for
+     * writeDeferredSpills() to write once the caller has released a lock of its own. Until then
+     * find() still returns them from RAM; one forgotten meanwhile has its file removed once written.
+     **/
+    void insertDeferringSpills(const GeoSimSeries& series,
+                               int frame,
+                               const GeoDetailConstPtr& detail,
+                               DeferredSpills* deferred);
+
+    /** @brief Writes, and empties, what insertDeferringSpills() deferred. Waits on the disk. */
+    void writeDeferredSpills(DeferredSpills* deferred);
 
     /**
      * @brief The frame of series, read back into RAM when it was spilled; null when it is not
@@ -183,6 +198,19 @@ private:
 
     typedef std::map<GeoSimSeries, Frames>::iterator SeriesIt;
 
+public:
+    class DeferredSpills {
+    public:
+        DeferredSpills() = default;
+        DeferredSpills(const DeferredSpills&) = delete;
+        DeferredSpills& operator=(const DeferredSpills&) = delete;
+
+    private:
+        friend class GeoSimCache;
+        std::vector<SpillWrite> writes;
+    };
+
+private:
     void insertLocked(const GeoSimSeries& series,
                       int frame,
                       const GeoDetailConstPtr& detail);

@@ -849,7 +849,7 @@ future core work has solid ground to build on.
 | M741 | GeoPin Camera Solve And Export | done | M740 | natron-executor-1 | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
 | M742 | GeoScatter Houdini Parity | done | M727, M430 | natron-executor-1 | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |
 | M743 | GeoScatter Volumes | done | M742, M634 | natron-executor-1 | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
-| M744 | AttribInterpolate And PointsFromVolume | todo | M742, M743 |  | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
+| M744 | AttribInterpolate And PointsFromVolume | doing | M742, M743 | natron-executor-1 | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
 | M745 | GeoScatterAlign | done | M742 | natron-executor-1 | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
 | M748 | USDRender Progressive Viewer | done | - | natron-executor-1 | E9 |  |  | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
 | M749 | USDRender Settings Freshness | done | - | natron-executor-6 | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
@@ -882,7 +882,7 @@ future core work has solid ground to build on.
 | M790 | Assign Prototypes | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M790-assign-prototypes.md](PLAN/MILESTONES/M790-assign-prototypes.md) |
 | M791 | Retime Instances | done | M576 | natron-executor-5 | E30 | F50 | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |
 | M792 | Instance Overlap Removal | done | M783 | natron-executor-5 | E30 | F50 | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
-| M793 | USD Scatter Instances | todo | M745, M783, M792, M1115 |  | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
+| M793 | USD Scatter Instances | doing | M745, M783, M792, M1115 | natron-executor-1 | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
 | M794 | Attribute From Map | done | - | natron-executor-1 | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
 | M1113 | Geometry Mask Nodes | done | - | natron-executor-1 | E9 | F48 |  | [M1113-geometry-mask-nodes.md](PLAN/MILESTONES/M1113-geometry-mask-nodes.md) |
 | M1114 | Point Prune Cluster And Transform | done | - | natron-executor-1 | E9 | F48 |  | [M1114-point-prune-cluster-and-transform.md](PLAN/MILESTONES/M1114-point-prune-cluster-and-transform.md) |

@@ -38,7 +38,7 @@ Code and tools (2026-12-05):
   - approach: Use pxr Python to write terrain, procedural tree prototypes (recursive branch cylinders and leaf cards to reach the triangle target), proxies and the instancer(s), with seed and scale flags (`--instances`, `--tris-per-tree`) so a small variant runs locally.
   - verify: `make_forest.py --instances 1000 --tris-per-tree 10000` writes a stage that `usdchecker` accepts. The full size stage's summary line reports instance and triangle counts.
   - size: M
-- [ ] M798.P1.T2 — Viewer bench script
+- [x] M798.P1.T2 — Viewer bench script
   - files: `tools/bench/forest/bench_viewer.py` (new, a Natron GUI script), `tools/bench/forest/run_forest_bench.sh` (new)
   - approach: Load the stage into USDRead, look through a bench camera, and step a fixed 360° orbit path, timing frames per draw mode. Record first-frame time, RSS and VRAM (`nvidia-smi` sampling). Output JSONL to the bench out dir, with a `.done` marker.
   - verify: A local small-variant run under Xvfb writes a JSONL with all three modes and a `.done` file.
@@ -54,3 +54,4 @@ Code and tools (2026-12-05):
 ## Decisions
 - 2026-12-05 — Synthetic 1M-instance forest plus Island, as a report with no fps pass bar (user, grill).
 - 2027-01-02 — P1.T1 in 99a16a80ee (milestone/m798-forest-scale-viewer-benchmark): make_forest.py writes a .usdc with each prototype stored once; small variant (1000 instances, 10k tris) 13.9 MB, full size (1M instances, 10 × ~1M-tri prototypes, 10^12 instanced tris) 222 MB in 38 s, byte-identical across runs with the same seed; usdchecker (natron-dev container) passes small, --nested 10 and full. P1.T2 deviation: the bench orbits the viewer's own camera framed on the stage with exact mouse deltas instead of a stage bench camera, since a stage camera can't be made the view from Python and animating one by knob edits re-syncs the stage (it would time the sync, not the draw). BBox mode = USDRead Levels draw, Budgeted = Geometry with the default viewer polygon budget, Full = budget off.
+- 2027-01-02 — P1.T2 in b89b3ad34d: local Xvfb run of the small stage on a release AppImage (llvmpipe) wrote open + bbox + budgeted + full records and a .done marker (exit 0): first frame 1.8 s, BBox 30.5 fps, Budgeted 0.11 fps, Full 0.14 fps, peak RSS 1.1 GB; software GL numbers only, the real ones come from the VM.

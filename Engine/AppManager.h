@@ -226,6 +226,7 @@ public:
     // Sticky for the process lifetime: see AppManagerPrivate::renderFailed.
     void setRenderFailed();
     bool hasRenderFailed() const WARN_UNUSED_RETURN;
+    void clearRenderFailedForTesting();
     const PluginsMap & getPluginsList() const WARN_UNUSED_RETURN;
     Plugin* getPluginBinary(const QString& pluginId,
                             int majorVersion,

@@ -11013,6 +11013,14 @@ Node::isNodeRendering() const
     return _imp->nodeIsRendering > 0;
 }
 
+int
+Node::getNRendersHoldingNode() const
+{
+    QMutexLocker k(&_imp->nodeIsRenderingMutex);
+
+    return _imp->nodeIsRendering;
+}
+
 bool
 Node::holdRenderStartsForEdit()
 {
@@ -11038,6 +11046,53 @@ Node::releaseRenderStartsForEdit()
     if (--_imp->renderStartsHeldByEdits == 0) {
         _imp->nodeIsDequeuingCond.wakeAll();
     }
+}
+
+void
+Node::holdRenderStartsWhileRendering()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+
+    ++_imp->renderStartsHeldByEdits;
+}
+
+bool
+Node::hasQueuedActions(bool* outputsOnly) const
+{
+    if (outputsOnly) {
+        *outputsOnly = false;
+    }
+    {
+        QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+        if (_imp->actionsQueued) {
+            return true;
+        }
+    }
+
+    // A queued output edit leaves actionsQueued alone, so that it aborts no viewer render.
+    bool queued;
+    {
+        QMutexLocker k(&_imp->outputsMutex);
+        queued = (_imp->outputs.size() != _imp->guiOutputs.size());
+        NodesWList::const_iterator gui = _imp->guiOutputs.begin();
+        for (NodesWList::const_iterator it = _imp->outputs.begin(); !queued && it != _imp->outputs.end(); ++it, ++gui) {
+            queued = (it->lock() != gui->lock());
+        }
+    }
+    if (outputsOnly) {
+        *outputsOnly = queued;
+    }
+
+    return queued;
+}
+
+bool
+Node::isDequeuingActions() const
+{
+    QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+
+    return _imp->nodeIsDequeuing;
 }
 
 void

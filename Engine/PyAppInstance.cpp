@@ -458,6 +458,13 @@ App::renderInternal(bool forceBlocking,
 
     PythonGILUnlocker pgl;
 
+    const QueuedEditsFlush flush(l);
+    if (!flush.succeeded()) {
+        std::cerr << flush.getError() << std::endl;
+
+        return;
+    }
+
     if (forceBlocking) {
         getInternalApp()->startWritersRendering(eRenderModeBlocking, l);
     } else {
@@ -513,6 +520,13 @@ App::renderInternal(bool forceBlocking,
     }
 
     PythonGILUnlocker pgl;
+
+    const QueuedEditsFlush flush(l);
+    if (!flush.succeeded()) {
+        std::cerr << flush.getError() << std::endl;
+
+        return;
+    }
 
     if (forceBlocking) {
         getInternalApp()->startWritersRendering(eRenderModeBlocking, l);

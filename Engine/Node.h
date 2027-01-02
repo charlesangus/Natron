@@ -2225,6 +2225,12 @@ public:
     bool isNodeRendering() const;
 
     /**
+     * @brief The number of renders that hold the node, each counted once however many times it
+     * reads the node.
+     **/
+    int getNRendersHoldingNode() const;
+
+    /**
      * @brief For a main-thread edit of the state renders read, made only while no render holds
      * the node. Returns false when one does. Otherwise renders starting on other threads wait
      * until releaseRenderStartsForEdit(), so none can start between the edit's check and its
@@ -2232,6 +2238,24 @@ public:
      **/
     bool holdRenderStartsForEdit();
     void releaseRenderStartsForEdit();
+
+    /**
+     * @brief holdRenderStartsForEdit() even while renders hold the node, for a caller that then
+     * waits for them to end before editing. Ended by releaseRenderStartsForEdit().
+     **/
+    void holdRenderStartsWhileRendering();
+
+    /**
+     * @brief True while an edit queued because the node was rendering, of its values, inputs or
+     * outputs, waits to be applied by dequeueActions(). outputsOnly, when given, is set to whether
+     * the outputs are all that is queued.
+     **/
+    bool hasQueuedActions(bool* outputsOnly = NULL) const;
+
+    /**
+     * @brief True while dequeueActions() applies the queued edits.
+     **/
+    bool isDequeuingActions() const;
 
     /**
      * @brief Records that an edit was queued because the node was rendering, so a dequeue

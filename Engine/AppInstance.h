@@ -994,6 +994,48 @@ public:
     }
 };
 
+/**
+ * @brief Applies, on construction, the edits queued on the nodes the writers render or whose
+ * parameters they read, because renders held those nodes when the edits were made, so that a render
+ * started while the object lives reads every value and connection set before it.
+ *
+ * For each node with a queue: render starts on other threads are held, the viewer renders
+ * downstream are aborted unless only the node's outputs are queued, and the renders still holding
+ * the node are waited for before the queue is applied. Other renders, such as a Write's, are not
+ * aborted: their current frame is waited for. The wait fails once the renders holding the node
+ * make no progress, none of them ending, for AbortWatchdog::getTimeoutMs() when they were all
+ * aborted and no Write render downstream remains, or 60 times as long otherwise. Since no render
+ * can start on the node meanwhile, the whole wait is bounded. On a failure, nothing is applied,
+ * the error is logged, the render is marked failed and succeeded() is false. A node whose queue is
+ * being applied further up the call stack is skipped, and the render starts that flush holds are
+ * let go until this object is destroyed, since the render would wait for them.
+ *
+ * Only on the main thread, with the Python lock released. Elsewhere it does nothing.
+ **/
+class QueuedEditsFlush {
+public:
+    explicit QueuedEditsFlush(const std::list<AppInstance::RenderWork>& writers);
+
+    ~QueuedEditsFlush();
+
+    QueuedEditsFlush(const QueuedEditsFlush&) = delete;
+    QueuedEditsFlush& operator=(const QueuedEditsFlush&) = delete;
+
+    bool succeeded() const
+    {
+        return _error.empty();
+    }
+
+    const std::string& getError() const
+    {
+        return _error;
+    }
+
+private:
+    std::vector<NodePtr> _suspendedHolds;
+    std::string _error;
+};
+
 class ApplyingGraphOpsFlag_RAII {
     AppInstanceWPtr _app;
 

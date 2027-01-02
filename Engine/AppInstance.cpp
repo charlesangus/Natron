@@ -40,11 +40,13 @@
 #include <sstream> // stringstream
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -53,6 +55,7 @@
 #include <QSettings>
 #include <QStringList>
 #include <QTextStream>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
@@ -72,6 +75,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Global/QtCompat.h" // removeFileExtension
 #include "Global/PythonUtils.h"
 
+#include "Engine/AbortWatchdog.h"
 #include "Engine/BlockingBackgroundRender.h"
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
@@ -87,6 +91,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/LiveSession/SessionPresence.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/IO/ReadTimeDomainKnobs.h"
@@ -99,6 +104,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/OutputEffectInstance.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Plugin.h"
@@ -2671,6 +2677,197 @@ void
 AppInstance::renderForeground(const std::list<RenderWork>& writers)
 {
     startWritersRendering(eRenderModeBlocking, writers);
+}
+
+namespace {
+// The nodes whose render starts a QueuedEditsFlush holds while it applies their queue, innermost
+// last. Only touched on the main thread.
+std::vector<NodePtr>&
+flushHeldNodes()
+{
+    static std::vector<NodePtr> nodes;
+
+    return nodes;
+}
+
+void
+collectRenderedNodes(const std::list<AppInstance::RenderWork>& writers,
+                     std::vector<NodePtr>* nodes)
+{
+    std::set<Node*> walked;
+    std::list<NodePtr> toWalk;
+    for (std::list<AppInstance::RenderWork>::const_iterator it = writers.begin(); it != writers.end(); ++it) {
+        if (it->writer) {
+            toWalk.push_back(it->writer->getNode());
+        }
+    }
+
+    // Only a node's parameters are read through an expression, so its inputs are not walked,
+    // except for a node whose metadata a parameter reads, since that follows from its inputs.
+    std::set<NodePtr> readByKnobs;
+    std::set<NodePtr> metadataSources;
+    while (!toWalk.empty()) {
+        NodePtr node = toWalk.front();
+        toWalk.pop_front();
+        if (!node || !walked.insert(node.get()).second) {
+            continue;
+        }
+        nodes->push_back(node);
+        EffectInstancePtr effect = node->getEffectInstance();
+        if (effect) {
+            metadataSources.clear();
+            effect->getAllExpressionDependenciesRecursive(readByKnobs, &metadataSources);
+            toWalk.insert(toWalk.end(), metadataSources.begin(), metadataSources.end());
+        }
+        NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+        if (group) {
+            toWalk.push_back(group->getNode());
+        }
+        const int nInputs = node->getNInputs();
+        for (int i = 0; i < nInputs; ++i) {
+            // The real input keeps a group in the walk, the redirected one steps into it or out of
+            // a GroupInput. The inputs a queued connection change will commit are walked too.
+            toWalk.push_back(node->getRealInput(i));
+            toWalk.push_back(node->getInput(i));
+            toWalk.push_back(node->getRealGuiInput(i));
+            toWalk.push_back(node->getGuiInput(i));
+        }
+    }
+
+    for (std::set<NodePtr>::const_iterator it = readByKnobs.begin(); it != readByKnobs.end(); ++it) {
+        if (*it && (walked.find(it->get()) == walked.end())) {
+            walked.insert(it->get());
+            nodes->push_back(*it);
+        }
+    }
+}
+
+bool
+isWriterRenderingDownstream(const NodePtr& node)
+{
+    std::list<OutputEffectInstance*> outputs;
+    node->hasOutputNodesConnected(&outputs);
+    for (std::list<OutputEffectInstance*>::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        if (!dynamic_cast<ViewerInstance*>(*it) && (*it)->isDoingSequentialRender()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// A render that is not asked to abort, such as a Write's frame, may rightly take far longer than
+// an aborted one is given to end, so the wait for it is this many times as long.
+const int kUnabortedRenderWaitFactor = 60;
+
+// Called with the node's render starts held, so the renders it waits for are the ones that
+// already hold the node, and their number only falls, apart from an aborted render that passes
+// the hold on its way out. The window restarts only when that number reaches a new low, so the
+// whole wait is at most one window per render holding the node when it began. On a timeout,
+// *windowMs is the window that ran out.
+bool
+waitForNodeRendersToEnd(const NodePtr& node,
+                        bool abortViewers,
+                        qint64* windowMs)
+{
+    int fewestHolders = node->getNRendersHoldingNode();
+    if (fewestHolders == 0) {
+        return true;
+    }
+    EffectInstancePtr effect = node->getEffectInstance();
+    if (abortViewers && effect) {
+        effect->abortViewerRendersForEdit();
+    }
+    const qint64 abortedWindowMs = AbortWatchdog::getTimeoutMs();
+    const qint64 unabortedWindowMs = abortedWindowMs * kUnabortedRenderWaitFactor;
+    QElapsedTimer sinceProgress;
+    sinceProgress.start();
+    for (;;) {
+        const int holders = node->getNRendersHoldingNode();
+        if (holders == 0) {
+            return true;
+        }
+        if (holders < fewestHolders) {
+            fewestHolders = holders;
+            sinceProgress.restart();
+        }
+        *windowMs = (abortViewers && !isWriterRenderingDownstream(node)) ? abortedWindowMs : unabortedWindowMs;
+        if (sinceProgress.elapsed() > *windowMs) {
+            return false;
+        }
+        QThread::msleep(1);
+    }
+}
+
+bool
+applyQueuedEdits(const NodePtr& node,
+                 std::string* error)
+{
+    bool outputsOnly = false;
+    if (!node->hasQueuedActions(&outputsOnly) || node->isDequeuingActions()) {
+        return true;
+    }
+    node->holdRenderStartsWhileRendering();
+    // As in dequeueActions(), an output edit alone aborts no viewer render: their current frames
+    // are waited for instead.
+    qint64 windowMs = 0;
+    const bool idle = waitForNodeRendersToEnd(node, !outputsOnly, &windowMs);
+    if (idle) {
+        flushHeldNodes().push_back(node);
+        node->dequeueActions();
+        flushHeldNodes().pop_back();
+    }
+    node->releaseRenderStartsForEdit();
+    if (!idle) {
+        *error = AppInstance::tr("Nothing was rendered: a render of %1 made no progress for %2 ms, so the edits made to it before the render could not be applied.")
+                     .arg(QString::fromUtf8(node->getFullyQualifiedName().c_str()))
+                     .arg(windowMs)
+                     .toStdString();
+    }
+
+    return idle;
+}
+} // namespace
+
+QueuedEditsFlush::QueuedEditsFlush(const std::list<AppInstance::RenderWork>& writers)
+    : _suspendedHolds()
+    , _error()
+{
+    if (!qApp || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+
+    // Called from a callback of an outer flush's dequeueActions(): the render about to start
+    // reads the nodes that flush holds on other threads, which would wait for it forever.
+    _suspendedHolds.swap(flushHeldNodes());
+    for (std::vector<NodePtr>::const_iterator it = _suspendedHolds.begin(); it != _suspendedHolds.end(); ++it) {
+        (*it)->releaseRenderStartsForEdit();
+    }
+
+    // Applying one node's edits can queue another's, through its callbacks, so the tree is walked
+    // twice.
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<NodePtr> nodes;
+        collectRenderedNodes(writers, &nodes);
+        for (std::vector<NodePtr>::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+            if (!applyQueuedEdits(*it, &_error)) {
+                appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Render"), QDateTime::currentDateTime(), QString::fromUtf8(_error.c_str()));
+                appPTR->setRenderFailed();
+
+                return;
+            }
+        }
+    }
+}
+
+QueuedEditsFlush::~QueuedEditsFlush()
+{
+    for (std::vector<NodePtr>::const_iterator it = _suspendedHolds.begin(); it != _suspendedHolds.end(); ++it) {
+        (*it)->holdRenderStartsWhileRendering();
+    }
+    if (!_suspendedHolds.empty()) {
+        flushHeldNodes().swap(_suspendedHolds);
+    }
 }
 
 void

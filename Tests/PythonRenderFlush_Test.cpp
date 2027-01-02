@@ -282,7 +282,7 @@ protected:
         std::string output;
         RenderWatchdog watchdog;
 
-        return interpretPythonScript(getApp()->getAppIDString() + ".render(" + arguments + ")\n", error, &output);
+        return Natron::Python::interpretPythonScript(getApp()->getAppIDString() + ".render(" + arguments + ")\n", error, &output);
     }
 
     bool renderWriter(std::string* error)
@@ -308,10 +308,10 @@ protected:
         ASSERT_TRUE(beforeFrameRender != NULL);
 
         std::string error, output;
-        ASSERT_TRUE(interpretPythonScript("import time\n"
-                                          "def pythonRenderFlushSlowFrame(frame, thisNode, app):\n"
-                                          "    time.sleep(0.05)\n",
-                                          &error, &output))
+        ASSERT_TRUE(Natron::Python::interpretPythonScript("import time\n"
+                                                          "def pythonRenderFlushSlowFrame(frame, thisNode, app):\n"
+                                                          "    time.sleep(0.05)\n",
+                                                          &error, &output))
             << error;
         beforeFrameRender->setValue(std::string("pythonRenderFlushSlowFrame"));
     }

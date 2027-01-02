@@ -484,7 +484,7 @@ public:
     std::string getFailure(const std::string& uri) const;
 
     /**
-     * @brief The tile numbers of the UDIM set uri that could not be rendered, in the order tried;
+     * @brief The tile numbers of the UDIM set uri that could not be rendered, in ascending tile order;
      * empty if none failed.
      **/
     std::vector<int> getFailedTiles(const std::string& uri) const;

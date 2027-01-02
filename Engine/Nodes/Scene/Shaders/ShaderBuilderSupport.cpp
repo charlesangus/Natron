@@ -107,16 +107,7 @@ void
 showWarnings(NetworkBuilder& builder,
              const std::vector<std::string>& warnings)
 {
-    if (warnings.empty()) {
-        builder.clearPersistentMessage(false);
-
-        return;
-    }
-    std::string message;
-    for (const std::string& warning : warnings) {
-        message += (message.empty() ? std::string() : std::string("\n")) + warning;
-    }
-    builder.setPersistentMessage(eMessageTypeWarning, message);
+    SceneNodeAuthoring::showLiveTextureWarnings(builder, [&]() { return warnings; });
 }
 
 void

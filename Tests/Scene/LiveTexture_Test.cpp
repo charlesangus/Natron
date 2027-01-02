@@ -1541,10 +1541,17 @@ TEST_F(LiveTextureUdimTest, AFailureWarnedByAnAbortedPrepareIsKeptForTheConsumer
     effect->setFailing(1011, true);
 
     int numFailed = -1;
+    bool abortedPrepare = false;
     std::thread worker([&]() {
-        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile]() { return !store.getFailure(failedTile).empty(); });
+        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile, &abortedPrepare]() {
+            const bool abort = !store.getFailure(failedTile).empty();
+            abortedPrepare = abortedPrepare || abort;
+
+            return abort;
+        });
     });
     worker.join();
+    EXPECT_TRUE(abortedPrepare);
     EXPECT_EQ(1, numFailed);
     ASSERT_TRUE(consumer->hasPersistentMessage());
     EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << messageOf(consumer);
@@ -1579,10 +1586,17 @@ TEST_F(LiveTextureUdimTest, ATileThatRendersInAnAbortedPrepareLeavesTheSetsFailu
 
     effect->setFailing(1011, false);
     int numFailed = -1;
+    bool abortedPrepare = false;
     std::thread worker([&]() {
-        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile]() { return store.getFailure(failedTile).empty(); });
+        numFailed = store.prepare(LiveTextureSourceList(1, source), 1., [&store, &failedTile, &abortedPrepare]() {
+            const bool abort = store.getFailure(failedTile).empty();
+            abortedPrepare = abortedPrepare || abort;
+
+            return abort;
+        });
     });
     worker.join();
+    EXPECT_TRUE(abortedPrepare);
     EXPECT_EQ(0, numFailed);
     EXPECT_TRUE(store.getFailure(set).empty()) << store.getFailure(set);
     EXPECT_TRUE(store.getFailedTiles(set).empty());

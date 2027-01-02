@@ -1543,14 +1543,15 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         std::map<const LiveTextureSource*, std::string> missingBySource;
         int numMissing = 0;
         for (const PrepareJob& job : makeJobs(sources, frame)) {
-            if (contains(job.uri)) {
-                continue;
-            }
-            ++numMissing;
-            // Kept as the texture's failure: the consumer's own next evaluation, which may come
-            // from any thread, would otherwise clear the warning below.
             {
+                // Checked under the lock that records the failure: a tile stored in between would
+                // otherwise keep a failure that nothing clears.
                 std::lock_guard<std::mutex> lock(_mutex);
+                if (_entries.find(job.uri) != _entries.end()) {
+                    continue;
+                }
+                // Kept as the texture's failure: the consumer's own next evaluation, which may come
+                // from any thread, would otherwise clear the warning below.
                 const std::string failure = "the image of " + nodeNameOfUri(job.uri) + " is not rendered on the main thread";
                 const std::map<std::string, std::string>::const_iterator known = _failures.find(job.uri);
                 const std::string tileFailure = (known == _failures.end()) ? failure : known->second;
@@ -1562,6 +1563,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                     setTileFailureLocked(job.setUri, job.tile, tileFailure);
                 }
             }
+            ++numMissing;
             std::string& uris = missingBySource[job.source];
             uris += (uris.empty() ? "" : ", ") + job.uri;
         }

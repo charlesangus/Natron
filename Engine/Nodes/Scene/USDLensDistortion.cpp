@@ -558,28 +558,30 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
     }
 
     // Checked on every evaluation: a file can appear or vanish, or an image fail to render, while the layer stays the same.
+    std::vector<std::string> fileWarnings;
+    for (const MapSource* map : { &undistort, &redistort }) {
+        if (!map->live && !map->file.empty() && PXR_NS::ArGetResolver().Resolve(map->file).IsEmpty()) {
+            fileWarnings.push_back(tr("The map file %1 does not resolve; it is authored anyway, and nodes applying the lens fail where it "
+                                      "does not resolve.")
+                                       .arg(QString::fromStdString(map->file))
+                                       .toStdString());
+        }
+    }
+    const bool hasMap = undistort.live || redistort.live || !undistort.file.empty() || !redistort.file.empty();
+    if (_lens.isNone() && !hasMap) {
+        fileWarnings.push_back(tr("Model is None and the lens has no map: it distorts nothing.").toStdString());
+    }
     SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
-        QStringList warnings;
+        std::vector<std::string> result;
         for (const MapSource* map : { &undistort, &redistort }) {
             if (map->live) {
                 const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(map->source, args.time);
                 if (!failure.empty()) {
-                    warnings.push_back(tr("The map %1 cannot be rendered: %2.").arg(QString::fromStdString(map->source.getUri(args.time))).arg(QString::fromStdString(failure)));
+                    result.push_back(tr("The map %1 cannot be rendered: %2.").arg(QString::fromStdString(map->source.getUri(args.time))).arg(QString::fromStdString(failure)).toStdString());
                 }
-            } else if (!map->file.empty() && PXR_NS::ArGetResolver().Resolve(map->file).IsEmpty()) {
-                warnings.push_back(tr("The map file %1 does not resolve; it is authored anyway, and nodes applying the lens fail where it "
-                                      "does not resolve.")
-                                       .arg(QString::fromStdString(map->file)));
             }
         }
-        const bool hasMap = undistort.live || redistort.live || !undistort.file.empty() || !redistort.file.empty();
-        if (_lens.isNone() && !hasMap) {
-            warnings.push_back(tr("Model is None and the lens has no map: it distorts nothing."));
-        }
-        std::vector<std::string> result;
-        for (const QString& warning : warnings) {
-            result.push_back(warning.toStdString());
-        }
+        result.insert(result.end(), fileWarnings.begin(), fileWarnings.end());
 
         return result;
     });

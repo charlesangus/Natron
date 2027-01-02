@@ -52,6 +52,7 @@
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "GeoRenderTestEffect.h"
 #include "NativePluginIdentity.h"
 
 #include "Engine/AbortPollHook.h"
@@ -537,6 +538,30 @@ protected:
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, solve.code) << solve.error;
         EXPECT_TRUE(solve.aborted);
         EXPECT_LT(solve.stoppedAfterMs, 500.) << "the solve went on for " << solve.stoppedAfterMs << " ms after the edit";
+    }
+
+    struct TriangleInputScope {
+        ~TriangleInputScope()
+        {
+            geoRenderTestTriangleHook() = std::function<void()>();
+            geoRenderTestTriangleError().clear();
+        }
+    };
+
+    // _cube -> *lift -> GeoSolverBegin -> a GeoKernel raising y by 1 a frame -> GeoSolverEnd, the
+    // kernel also reading the test triangle through an input begin, so the triangle's hook runs
+    // during each frame's solve.
+    NodePtr triangleSolver(NodePtr* lift)
+    {
+        *lift = transform(_cube);
+        NodePtr previous = begin(*lift);
+        NodePtr live = begin(add(kTestPluginIDGeoRenderTriangle), eGeoSolverBeginInput);
+        NodePtr body = kernel(previous, "@P.y += 1;");
+        if (body && live) {
+            connectNodes(live, body, 1, true);
+        }
+
+        return end(body);
     }
 
     NodePtr _cube;
@@ -1041,6 +1066,74 @@ TEST_F(GeoSolverTest, ResetSimulationSolvesAgainFromTheStart)
     EXPECT_EQ(0u, solver(sim)->getSimCache().ramFrameCount());
     EXPECT_NEAR(9., rise(sim, 10.), 1e-3);
     EXPECT_EQ(18u, solver(sim)->getSolvedFrameCount());
+}
+
+TEST_F(GeoSolverTest, AResetDuringAFrameKeepsNoFrameOfTheOldSeries)
+{
+    const TriangleInputScope restore;
+    NodePtr lift;
+    NodePtr sim = triangleSolver(&lift);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<GeoSolverEnd> effect = solver(sim);
+    ASSERT_TRUE(effect != nullptr);
+
+    // The triangle is read during each frame's solve, after the walk's last check for an edit and
+    // before the frame is kept. A render that cannot abort never runs that check at all.
+    bool resetDuringFrame = false;
+    geoRenderTestTriangleHook() = [&]() {
+        if (!resetDuringFrame && (effect->getSolvedFrameCount() >= 2)) {
+            resetDuringFrame = true;
+            effect->resetSimulation();
+        }
+    };
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 6., &detail, &error, true, AbortableRenderInfo::create(false, 0)));
+    geoRenderTestTriangleHook() = std::function<void()>();
+    ASSERT_TRUE(resetDuringFrame);
+
+    EXPECT_TRUE(effect->getKeptFrames().empty());
+    EXPECT_EQ(0u, effect->getSimCache().ramFrameCount() + effect->getSimCache().spilledFrameCount());
+
+    const std::uint64_t before = effect->getSolvedFrameCount();
+    EXPECT_NEAR(1., rise(sim, 2.), 1e-4);
+    EXPECT_EQ(before + 1, effect->getSolvedFrameCount());
+    EXPECT_EQ(2u, effect->getKeptFrames().size());
+}
+
+TEST_F(GeoSolverTest, AnEditDuringAFrameKeepsNoFrameOfTheOldSeries)
+{
+    const TriangleInputScope restore;
+    NodePtr lift;
+    NodePtr sim = triangleSolver(&lift);
+    ASSERT_TRUE(sim != NULL);
+    ASSERT_TRUE(lift != NULL);
+    const std::shared_ptr<GeoSolverEnd> effect = solver(sim);
+    ASSERT_TRUE(effect != nullptr);
+
+    // Rehashed at once, as a viewer's next render would, so the solver hears of the edit while
+    // the frame is still being solved.
+    bool editedDuringFrame = false;
+    geoRenderTestTriangleHook() = [&]() {
+        if (!editedDuringFrame && (effect->getSolvedFrameCount() >= 2)) {
+            editedDuringFrame = true;
+            setDouble(lift, kGeoTransformParamTranslate, 10., 1);
+            (void)sim->getHashValue();
+        }
+    };
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 6., &detail, &error, true, AbortableRenderInfo::create(false, 0)));
+    geoRenderTestTriangleHook() = std::function<void()>();
+    ASSERT_TRUE(editedDuringFrame);
+
+    EXPECT_TRUE(effect->getKeptFrames().empty());
+    EXPECT_EQ(0u, effect->getSimCache().ramFrameCount() + effect->getSimCache().spilledFrameCount());
+
+    const std::uint64_t before = effect->getSolvedFrameCount();
+    EXPECT_NEAR(11., rise(sim, 2.), 1e-4);
+    EXPECT_EQ(before + 1, effect->getSolvedFrameCount());
+    EXPECT_EQ(2u, effect->getKeptFrames().size());
 }
 
 TEST_F(GeoSolverTest, WithoutCacheSimulationOnlyTheLastFrameIsKept)

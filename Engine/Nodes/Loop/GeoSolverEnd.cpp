@@ -420,17 +420,38 @@ GeoSolverEnd::outputKeptFrame(int frame) const
     return kept.count(frame) > 0;
 }
 
-void
-GeoSolverEnd::recordOutput(const GeoSimSeries& series,
+bool
+GeoSolverEnd::commitOutput(const GeoSimSeries& series,
+                           U64 resetGeneration,
                            int frame,
-                           bool kept)
+                           bool kept,
+                           const GeoDetailConstPtr& solved,
+                           bool retainOnlySolved)
 {
+    std::lock_guard<std::mutex> commit(_commitMutex);
+    if (_resetGeneration.load() != resetGeneration) {
+        return false;
+    }
+    // An edit not yet hashed is left to onNodeHashChanged, which drops what this commits.
+    const bool edited = _nodeHashKnown && (_nodeHash != series.hash);
+    const bool reset = _resetFromHashKnown && (_resetFromHash == series.hash);
+    if (edited || reset) {
+        return false;
+    }
+    if (solved) {
+        _simCache->insert(series, frame, solved);
+        if (retainOnlySolved) {
+            _simCache->retainOnly(series, frame);
+        }
+    }
     QMutexLocker locker(&_outputMutex);
 
     _outputSeries = series;
     _outputFrame = frame;
     _outputKept = kept;
     _hasOutput = true;
+
+    return true;
 }
 
 void
@@ -459,11 +480,16 @@ GeoSolverEnd::refreshViewersOfTheBody() const
 void
 GeoSolverEnd::resetSimulation()
 {
-    _simCache->clear();
+    {
+        std::lock_guard<std::mutex> commit(_commitMutex);
+        _resetFromHash = _nodeHash;
+        _resetFromHashKnown = _nodeHashKnown;
+        // The output at every frame changes, though no knob that is hashed did.
+        ++_resetGeneration;
+        _simCache->clear();
+    }
     onSimulationReset();
     GeoSolverWalks::notifyKeptFramesChanged(0);
-    // The output at every frame changes, though no knob that is hashed did.
-    ++_resetGeneration;
     const NodePtr node = getNode();
     if (!node || !node->isActivated()) {
         return;
@@ -653,6 +679,9 @@ GeoSolverEnd::onNodeHashChanged(U64 hash)
     NativeEffectBase::onNodeHashChanged(hash);
 
     _cooks.onHashChanged(hash);
+    std::lock_guard<std::mutex> commit(_commitMutex);
+    _nodeHash = hash;
+    _nodeHashKnown = true;
     // The frames of the series this node has left are of no further use.
     _simCache->retainHash(hash);
 }
@@ -712,6 +741,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
                              std::string* errorMessage)
 {
     const LoopEndCooks::Scope running(&_cooks);
+    const U64 resetGeneration = _resetGeneration.load();
     const Settings s = readSettings();
     const std::string loopName = getLoopName();
     const RenderContextPtr base = getCurrentRenderContext();
@@ -793,7 +823,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = _simCache->find(series, frame);
     if (*outputDetail) {
         postSolveNote();
-        recordOutput(series, frame, true);
+        (void)commitOutput(series, resetGeneration, frame, true);
 
         return eStatusOK;
     }
@@ -806,7 +836,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         *outputDetail = _simCache->find(series, frame);
         if (*outputDetail) {
             postSolveNote();
-            recordOutput(series, frame, true);
+            (void)commitOutput(series, resetGeneration, frame, true);
 
             return eStatusOK;
         }
@@ -815,7 +845,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = _simCache->find(series, frame);
     if (*outputDetail) {
         postSolveNote();
-        recordOutput(series, frame, true);
+        (void)commitOutput(series, resetGeneration, frame, true);
 
         return eStatusOK;
     }
@@ -837,7 +867,10 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         if (evaluateSource((double)s.startFrame, &previous) != eStatusOK) {
             return eStatusFailed;
         }
-        _simCache->insert(series, from, previous);
+        // Recorded as the output, kept, until a frame after it is solved: it is in the cache.
+        if (!commitOutput(series, resetGeneration, from, true, previous)) {
+            return eStatusFailed;
+        }
     }
 
     // Once any frame is solved, after the progress has told the timelines of the frames kept.
@@ -889,11 +922,9 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
             }
         }
         ++_solvedFrames;
-        _simCache->insert(series, h, result);
-        if (!s.cacheSimulation) {
-            _simCache->retainOnly(series, h);
+        if (!commitOutput(series, resetGeneration, h, false, result, !s.cacheSimulation)) {
+            return eStatusFailed;
         }
-        recordOutput(series, h, false);
         previous = result;
         refreshBody.solvedAny = true;
         if (!progress.solved(h, (double)(h - from) / (double)total)) {

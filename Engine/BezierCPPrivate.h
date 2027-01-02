@@ -110,6 +110,14 @@ struct BezierCPPrivate
     BezierCPTrackLinkConstPtr trackLink, guiTrackLink;
     BezierCPTrackOffsets trackOffsets, guiTrackOffsets;
 
+    // The live x and y overrides of the point, null when it is not driven. Protected by
+    // staticPositionMutex. They are never saved and never part of the keys, so clearing one
+    // gives the keyed position back.
+    KnobValueOverridePtr positionOverride[2], guiPositionOverride[2];
+
+    // For a feather point, the control point it pairs with. Protected by staticPositionMutex.
+    std::weak_ptr<BezierCP> overrideLeader;
+
     BezierCPPrivate(const BezierPtr& curve)
         : holder(curve)
         , curveX()
@@ -143,6 +151,9 @@ struct BezierCPPrivate
         , guiTrackLink()
         , trackOffsets()
         , guiTrackOffsets()
+        , positionOverride()
+        , guiPositionOverride()
+        , overrideLeader()
     {
         curveX= std::make_shared<Curve>();
         curveY= std::make_shared<Curve>();

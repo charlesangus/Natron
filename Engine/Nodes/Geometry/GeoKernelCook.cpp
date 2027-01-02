@@ -186,6 +186,10 @@ GeoKernelCook::run(const Compiled& compiled,
         runtimeHold = gpuContext->holdRuntime();
         runtime = runtimeHold ? gpuContext->runtime() : nullptr;
     }
+    // A program the GPU cannot run is never placed, so without this the node would not say why.
+    if (rejection.empty() && gpuContext && gpuContext->isAvailable() && !compiled.gpuPlan.runsOnGpu()) {
+        rejection = compiled.gpuPlan.cpuOnlyReason;
+    }
 #endif
     GeoKernelGpuRunResult ran = geoKernelRunGpu(*compiled.program, compiled.gpuPlan, cls, inputs, options, runtime);
     runtimeHold.reset();

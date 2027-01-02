@@ -1861,7 +1861,7 @@ TEST_F(RenderSchedulerTest, CachedOutputsOfTwoFramesAtOnce)
             EXPECT_EQ((int)runs[i].numTasks, runs[i].stats->getTasksRun());
             EXPECT_EQ(0u, runs[i].context->getStore().bytesInFlight());
 
-            const std::map<ImageLayerDesc, ImagePtr> planes = runs[i].future->getRootPlanes();
+            const std::map<ImageLayerDesc, ImagePtr> planes = runs[i].future->takeRootPlanes();
             ASSERT_FALSE(planes.empty());
             const ImagePtr& image = planes.begin()->second;
             ASSERT_TRUE(bool(image));

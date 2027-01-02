@@ -1063,19 +1063,21 @@ USDPreviewSurface::renderScene(const SceneRenderActionArgs& args,
         }
     }
     // Repeated here because a consumer's prepare() warns once, and this clears messages.
-    for (const LiveTextureSource& source : liveTextures) {
-        if (source.nodeName.empty()) {
-            continue;
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        std::vector<std::string> lines;
+        for (const QString& warning : warnings) {
+            lines.push_back(warning.toStdString());
         }
-        for (const std::string& warning : SceneNodeAuthoring::getLiveTextureWarnings(source, args.time)) {
-            warnings.push_back(QString::fromStdString(warning));
+        for (const LiveTextureSource& source : liveTextures) {
+            if (source.nodeName.empty()) {
+                continue;
+            }
+            const std::vector<std::string> liveWarnings = SceneNodeAuthoring::getLiveTextureWarnings(source, args.time);
+            lines.insert(lines.end(), liveWarnings.begin(), liveWarnings.end());
         }
-    }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QString::fromUtf8("\n")).toStdString());
-    }
+
+        return lines;
+    });
 
     return eStatusOK;
 } // USDPreviewSurface::renderScene

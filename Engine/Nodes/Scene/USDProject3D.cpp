@@ -1895,30 +1895,33 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     }
 
     // Checked on every evaluation: the layer can stay the same while the texture fails.
-    QStringList warnings;
-    for (const std::string& lensWarning : samples->lensWarnings) {
-        warnings.push_back(lensMessage(lensWarning));
-    }
-    if (!samples->lensMaps.empty()) {
-        const std::string lensFailure = LiveTextureStore::instance().getFailure(lensMapSource.getUri(args.time));
-        if (!lensFailure.empty()) {
-            warnings.push_back(lensMessage(lensFailure));
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        QStringList warnings;
+        for (const std::string& lensWarning : samples->lensWarnings) {
+            warnings.push_back(lensMessage(lensWarning));
         }
-    }
-    if (!hasPlate) {
-        warnings.push_back(tr("Nothing is connected to the Image input: the projection is black."));
-    } else {
-        const std::string uri = plate.getUri(args.time);
-        const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(plate, args.time);
-        if (!failure.empty()) {
-            warnings.push_back(tr("The live texture %1 shows magenta, the missing-texture colour: %2.").arg(QString::fromStdString(uri)).arg(QString::fromStdString(failure)));
+        if (!samples->lensMaps.empty()) {
+            const std::string lensFailure = LiveTextureStore::instance().getFailure(lensMapSource.getUri(args.time));
+            if (!lensFailure.empty()) {
+                warnings.push_back(lensMessage(lensFailure));
+            }
         }
-    }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
-    }
+        if (!hasPlate) {
+            warnings.push_back(tr("Nothing is connected to the Image input: the projection is black."));
+        } else {
+            const std::string uri = plate.getUri(args.time);
+            const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(plate, args.time);
+            if (!failure.empty()) {
+                warnings.push_back(tr("The live texture %1 shows magenta, the missing-texture colour: %2.").arg(QString::fromStdString(uri)).arg(QString::fromStdString(failure)));
+            }
+        }
+        std::vector<std::string> result;
+        for (const QString& warning : warnings) {
+            result.push_back(warning.toStdString());
+        }
+
+        return result;
+    });
 
     return eStatusOK;
 } // USDProject3D::renderScene

@@ -185,13 +185,16 @@ private:
 };
 
 /**
- * @brief Reusable working state for tidySamples(), with the same lifetime rules as
- * DeepPixelScratch: one per render thread, reused across pixels, growing only.
+ * @brief Reusable working state for tidySamples() and DeepCompaction, with the same lifetime
+ * rules as DeepPixelScratch: one per render thread, reused across pixels, growing only.
+ * idShares holds, per sample being compacted, how much of the pixel the contributor whose id the
+ * sample keeps shows.
  **/
 struct DeepTidyWorkspace {
     std::vector<int> order;
     std::vector<float> boundaries;
     DeepPixelScratch fragments;
+    std::vector<float> idShares;
 };
 
 /**

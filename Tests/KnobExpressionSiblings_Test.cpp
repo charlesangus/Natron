@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <list>
 #include <set>
 #include <string>
@@ -129,6 +130,38 @@ TEST_F(KnobExpressionSiblingsTest, RenamedSiblingOldNameFailsAsBeforeAndNewNameW
     ASSERT_NO_THROW(offset->setExpression(0, "Moved.mix.get() + 1", false, true));
     EXPECT_TRUE(offset->isExpressionValid(0, 0));
     EXPECT_DOUBLE_EQ(1.25, readAt(offset, 3.));
+}
+
+// The renamed node lists the reader once per knob it reads: first as a link from multiply, then
+// as an expression from gamma. The expression must be renamed whichever record came first.
+TEST_F(KnobExpressionSiblingsTest, RenameReachesAnExpressionReaderListedBehindALink)
+{
+    NodePtr target = createNamedNode(getApp(), kGradePluginID, "Target");
+    NodePtr reader = createNamedNode(getApp(), kGradePluginID, "Reader");
+    ASSERT_TRUE(target != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    const KnobIPtr multiply = target->getKnobByName("multiply");
+    const KnobIPtr gamma = target->getKnobByName("gamma");
+    KnobDoubleBasePtr offset = doubleKnob(reader, "offset");
+    ASSERT_TRUE(multiply != nullptr);
+    ASSERT_TRUE(gamma != nullptr);
+    ASSERT_TRUE(offset != nullptr);
+
+    const KnobsVec& knobs = target->getKnobs();
+    const std::size_t multiplyIndex = std::find(knobs.begin(), knobs.end(), multiply) - knobs.begin();
+    const std::size_t gammaIndex = std::find(knobs.begin(), knobs.end(), gamma) - knobs.begin();
+    ASSERT_LT(multiplyIndex, gammaIndex);
+    ASSERT_LT(gammaIndex, knobs.size());
+
+    ASSERT_TRUE(offset->slaveTo(0, multiply, 0));
+    ASSERT_NO_THROW(offset->setExpression(1, "Target.gamma.getValue(0) * 2", false, true));
+    EXPECT_TRUE(offset->isExpressionValid(1, 0));
+
+    ASSERT_NO_THROW(target->setScriptName("Moved"));
+    ASSERT_EQ(std::string("Moved"), target->getScriptName_mt_safe());
+    EXPECT_EQ(std::string("Moved.gamma.getValue(0) * 2"), offset->getExpression(1));
+    std::string error;
+    EXPECT_TRUE(offset->isExpressionValid(1, &error)) << error;
 }
 
 TEST_F(KnobExpressionSiblingsTest, UnreferencedSiblingDeletedOrRenamedLeavesTheExpressionValid)

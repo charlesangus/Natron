@@ -66,6 +66,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class FrameRequestMap;
 class GpuPlacementPlanner;
 class GeoViewerLayer;
 
@@ -144,9 +145,6 @@ public:
         , viewerParamsAlphaLayer( ImageLayerDesc::getRGBAComponents() )
         , viewerParamsAlphaChannelName("a")
         , knobWritesFromSetter(0)
-        , lockColourApplied(false)
-        , colourBeforeLock(false)
-        , savedColour{0., 0., 0.}
         , knobRenderRequests(0)
         , knobEditDepth(0)
         , knobEditRenderPending(false)
@@ -666,9 +664,7 @@ public:
     // Main thread only. Non-zero while a ViewerInstance setter writes knobs: the setter applies the
     // change itself, so knobChanged() must not apply it a second time.
     int knobWritesFromSetter;
-    bool lockColourApplied; // the grey lock colour was set by refreshLockDecoration
-    bool colourBeforeLock; // the node had a user colour before the first lock
-    double savedColour[3];
+    ViewerLockColour lockColour;
     unsigned int knobRenderRequests; // main thread only
     // Main thread only. Non-zero inside beginKnobEdits()/endKnobEdits(), which hold the knobs'
     // render requests back to one at the outermost end.
@@ -838,6 +834,44 @@ public:
     std::optional<StagedDeviceFrame> stagedFrames[2];
     bool stagedFlushScheduled = false;
 #endif
+};
+
+struct ViewerInstance::PendingViewerRender {
+    // The frame args are thread-local, so a driven render drops them on the preparing thread right after
+    // preparation. Declared first so that, otherwise, they outlive everything rendered under them.
+    ViewerParallelRenderArgsSetterPtr frameArgs;
+
+    // Set by the caller when the scheduler thread prepares the render and another thread completes it: nothing may
+    // then pull synchronously or bind the render to the preparing thread.
+    bool driven = false;
+    // Why a driven render must run synchronously instead.
+    const char* fallbackReason = nullptr;
+    bool needsCompletion = false;
+
+    ViewIdx view;
+    bool singleThreaded = false;
+    bool isSequentialRender = false;
+    U64 viewerHash = 0;
+    NodePtr rotoPaintNode;
+    ViewerCurrentFrameRequestSchedulerStartArgsPtr request;
+    RenderStatsPtr stats;
+    GpuPlacementSnapshotBuilder* placementBuilder = nullptr;
+    ViewerArgs* inArgs = nullptr;
+
+    std::shared_ptr<FrameRequestMap> requestPassData;
+    std::unique_ptr<EffectInstance::NotifyRenderingStarted_RAII> renderingNotifier;
+
+    bool useTextureCache = false;
+    double par = 1.;
+    ImageBitDepthEnum imageDepth = eImageBitDepthFloat;
+    std::list<ImageLayerDesc> requestedComponents;
+    int alphaChannelIndex = -1;
+    std::vector<RectI> splitRoi;
+
+    // The first rect is submitted when preparing; a null future then means it renders through renderRoI.
+    bool firstRectSubmitted = false;
+    FrameFuturePtr future;
+    FrameRenderContextPtr frameContext;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -479,6 +479,11 @@ namespace {
                 }
             }
         }
+        // Before the slot is released: a waiter that then lets go of the last caller copy must
+        // see the result freed, not still held by this thread until it returns.
+        loaded.reset();
+        image.reset();
+        dropped.clear();
         if (!aborted) {
             const EffectInstancePtr owner = job->owner.lock();
             const NodePtr node = owner ? owner->getNode() : NodePtr();

@@ -40,7 +40,12 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/RotoLayer.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 #include "Engine/ViewerProcess.h"
 
 #include "Serialization/NodeSerialization.h"
@@ -193,6 +198,9 @@ Node::swapIdentity(const NodePtr& a,
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     if (project) {
         project->onNodeIdsSwapped(a, b);
+    }
+    if (CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr) {
+        exports->onIdentitySwapped(a, b);
     }
     b->setOrigin(aOriginTemplate, aOriginNode);
     a->setOrigin(bOriginTemplate, bOriginNode);
@@ -358,12 +366,12 @@ insertDependenciesRecursive(Node* node,
         knobs[i]->getListeners(dimDeps);
         for (KnobI::ListenerDimsMap::iterator it = dimDeps.begin(); it != dimDeps.end(); ++it) {
             KnobI::ListenerDimsMap::iterator found = dependencies->find(it->first);
-            if ( found != dependencies->end() ) {
-                assert( found->second.size() == it->second.size() );
-                for (std::size_t j = 0; j < found->second.size(); ++j) {
-                    if (it->second[j].isExpr) {
-                        found->second[j].isListening |= it->second[j].isListening;
-                    }
+            if (found != dependencies->end()) {
+                // One knob may list a dimension as a link and another as an expression read.
+                const std::size_t nDims = std::min(found->second.size(), it->second.size());
+                for (std::size_t j = 0; j < nDims; ++j) {
+                    found->second[j].isExpr |= it->second[j].isExpr;
+                    found->second[j].isListening |= it->second[j].isListening;
                 }
             } else {
                 dependencies->insert(*it);
@@ -394,6 +402,50 @@ insertDependenciesRecursive(Node* node,
         NodesList nodes = isGroup->getNodes();
         for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
             insertDependenciesRecursive(it->get(), dependencies, metadataDependencies);
+        }
+    }
+}
+
+// The readers of the knobs of the shapes, layers and tracks of node and of the nodes inside it,
+// which are not knobs of the node.
+static void
+insertItemReadersRecursive(Node* node,
+                           std::set<KnobIPtr>* readers)
+{
+    std::vector<KnobIPtr> knobs;
+    if (const RotoCurveContextPtr context = node->getCurveContext()) {
+        for (const RotoLayerPtr& layer : context->getLayers()) {
+            const std::vector<KnobIPtr> own = layer->getItemKnobs();
+            knobs.insert(knobs.end(), own.begin(), own.end());
+            for (const RotoItemPtr& item : layer->getItems()) {
+                const std::vector<KnobIPtr> itemKnobs = item->getItemKnobs();
+                knobs.insert(knobs.end(), itemKnobs.begin(), itemKnobs.end());
+            }
+        }
+    }
+    if (const TrackerContextPtr context = node->getTrackerContext()) {
+        std::vector<TrackMarkerPtr> markers;
+        context->getAllMarkers(&markers);
+        for (const TrackMarkerPtr& marker : markers) {
+            const std::vector<KnobIPtr> markerKnobs = marker->getItemKnobs();
+            knobs.insert(knobs.end(), markerKnobs.begin(), markerKnobs.end());
+        }
+    }
+    for (const KnobIPtr& knob : knobs) {
+        KnobI::ListenerDimsMap listeners;
+        knob->getListeners(listeners);
+        for (KnobI::ListenerDimsMap::const_iterator it = listeners.begin(); it != listeners.end(); ++it) {
+            if (const KnobIPtr listener = it->first.lock()) {
+                readers->insert(listener);
+            }
+        }
+    }
+
+    NodeGroup* isGroup = node->isEffectGroup();
+    if (isGroup) {
+        NodesList nodes = isGroup->getNodes();
+        for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
+            insertItemReadersRecursive(it->get(), readers);
         }
     }
 }
@@ -557,6 +609,22 @@ Node::setNameInternal(const std::string& name,
                 names.insert(oldName);
                 names.insert(newName);
                 app->recheckInvalidExpressionsReferencing(names);
+            }
+            if (!oldName.empty()) {
+                // Every listener, whatever its record says: the records merged above lose which
+                // dimensions read, and each knob knows its own targets.
+                std::set<KnobIPtr> readers;
+                for (KnobI::ListenerDimsMap::const_iterator it = dependencies.begin(); it != dependencies.end(); ++it) {
+                    if (const KnobIPtr listener = it->first.lock()) {
+                        readers.insert(listener);
+                    }
+                }
+                insertItemReadersRecursive(this, &readers);
+                for (const KnobIPtr& listener : readers) {
+                    if (KnobHelper* const reader = dynamic_cast<KnobHelper*>(listener.get())) {
+                        reader->notifyReadTargetsRenamed(*this, fullOldName, fullySpecifiedName);
+                    }
+                }
             }
         }
     }

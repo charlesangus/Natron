@@ -484,6 +484,7 @@ geoDetailInputAttributes(const GeoDetail& detail)
                 base = KernelBaseType::eString;
                 break;
             case eGeoStorageDict:
+                base = attribute.isArray() ? KernelBaseType::eVoid : KernelBaseType::eDict;
                 break;
             case eGeoStorageInt32:
             case eGeoStorageInt64:

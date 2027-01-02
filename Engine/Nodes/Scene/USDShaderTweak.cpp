@@ -1760,20 +1760,24 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     // Checked on every evaluation: a live texture can fail to render while the layer stays the same.
-    for (int i = 0; i < kUSDShaderTweakImageInputCount; ++i) {
-        const std::string failure = imageUsed[i] ? SceneNodeAuthoring::getLiveTextureFailure(images[i], args.time) : std::string();
-        if (!failure.empty()) {
-            warnings += tr("Image %1: the live texture %2 shows magenta, the missing-texture colour: %3.")
-                            .arg(i + 1)
-                            .arg(QString::fromStdString(images[i].getUri(args.time)))
-                            .arg(QString::fromStdString(failure));
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        QStringList lines = warnings;
+        for (int i = 0; i < kUSDShaderTweakImageInputCount; ++i) {
+            const std::string failure = imageUsed[i] ? SceneNodeAuthoring::getLiveTextureFailure(images[i], args.time) : std::string();
+            if (!failure.empty()) {
+                lines += tr("Image %1: the live texture %2 shows magenta, the missing-texture colour: %3.")
+                             .arg(i + 1)
+                             .arg(QString::fromStdString(images[i].getUri(args.time)))
+                             .arg(QString::fromStdString(failure));
+            }
         }
-    }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
-    }
+        std::vector<std::string> result;
+        for (const QString& line : lines) {
+            result.push_back(line.toStdString());
+        }
+
+        return result;
+    });
 
     return eStatusOK;
 } // USDShaderTweak::renderScene

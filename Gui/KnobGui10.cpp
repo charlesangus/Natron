@@ -777,6 +777,23 @@ KnobGui::toolTip() const
         tt += isMarkdown ? QString::fromUtf8("<p>%1</p>").arg(linkTt) : QString::fromUtf8("<br /><br />%1").arg(linkTt);
     }
 
+    QStringList drivenLines;
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        if (!isDimensionDriven(knob, i)) {
+            continue;
+        }
+        const QString path = getDriverPath(getDimensionDriver(knob, i));
+        QString line = path.isEmpty() ? tr("Driven by a curve network") : tr("Driven by %1").arg(path);
+        if (knob->getDimension() > 1) {
+            line = QString::fromUtf8("%1: %2").arg(QString::fromUtf8(knob->getDimensionName(i).c_str())).arg(line);
+        }
+        drivenLines.push_back(line.toHtmlEscaped());
+    }
+    if (!drivenLines.isEmpty()) {
+        const QString drivenTt = drivenLines.join(QString::fromUtf8("<br />"));
+        tt += isMarkdown ? QString::fromUtf8("<p>%1</p>").arg(drivenTt) : QString::fromUtf8("<br /><br />%1").arg(drivenTt);
+    }
+
     return tt;
 } // KnobGui::toolTip
 

@@ -107,16 +107,21 @@ void
 showWarnings(NetworkBuilder& builder,
              const std::vector<std::string>& warnings)
 {
-    if (warnings.empty()) {
-        builder.clearPersistentMessage(false);
+    SceneNodeAuthoring::showLiveTextureWarnings(builder, [&]() { return warnings; });
+}
 
-        return;
-    }
-    std::string message;
-    for (const std::string& warning : warnings) {
-        message += (message.empty() ? std::string() : std::string("\n")) + warning;
-    }
-    builder.setPersistentMessage(eMessageTypeWarning, message);
+void
+showWarningsWithLiveTextures(NetworkBuilder& builder,
+                             const std::vector<std::string>& warnings,
+                             const ShaderAuthoring::InputTextures& textures,
+                             double time)
+{
+    SceneNodeAuthoring::showLiveTextureWarnings(builder, [&]() {
+        std::vector<std::string> lines = warnings;
+        appendLiveTextureWarnings(textures, time, &lines);
+
+        return lines;
+    });
 }
 } // namespace ShaderBuilderSupport
 

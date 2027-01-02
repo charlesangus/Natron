@@ -924,6 +924,7 @@ LiveTextureStore::setFailureLocked(const std::string& uri,
     if ((_failures.size() >= kMaxFailures) && (_failures.find(uri) == _failures.end())) {
         _failures.clear();
         _failedTiles.clear();
+        _setTileFailures.clear();
     }
     _failures[uri] = failure;
     if (tiles.empty()) {
@@ -931,6 +932,45 @@ LiveTextureStore::setFailureLocked(const std::string& uri,
     } else {
         _failedTiles[uri] = tiles;
     }
+}
+
+void
+LiveTextureStore::setTileFailureLocked(const std::string& setUri,
+                                       int tile,
+                                       const std::string& failure)
+{
+    if (setUri.empty() || !tile) {
+        return;
+    }
+    std::map<int, std::string> record;
+    std::map<std::string, std::map<int, std::string>>::iterator found = _setTileFailures.find(setUri);
+    if (found != _setTileFailures.end()) {
+        record.swap(found->second);
+        _setTileFailures.erase(found);
+    }
+    if (failure.empty()) {
+        record.erase(tile);
+    } else {
+        record[tile] = failure;
+    }
+    if (record.empty()) {
+        setFailureLocked(setUri, std::string());
+
+        return;
+    }
+    std::string joined;
+    std::vector<std::string> entries;
+    std::vector<int> tiles;
+    for (const std::pair<const int, std::string>& each : record) {
+        tiles.push_back(each.first);
+        if (std::find(entries.begin(), entries.end(), each.second) == entries.end()) {
+            entries.push_back(each.second);
+            joined += (joined.empty() ? "" : "; ") + each.second;
+        }
+    }
+    // After setFailureLocked(), whose bound may clear every record.
+    setFailureLocked(setUri, joined, tiles);
+    _setTileFailures[setUri].swap(record);
 }
 
 LiveTextureBufferConstPtr
@@ -963,6 +1003,7 @@ LiveTextureStore::clear()
     _failures.clear();
     _noRoom.clear();
     _failedTiles.clear();
+    _setTileFailures.clear();
     _lastPrepared.clear();
     _bufferUses.clear();
     _tiles.clear();
@@ -1349,6 +1390,7 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
     std::string failure;
     bool noRoom = false;
     std::vector<NodeWPtr> consumers;
+    const std::unique_lock<std::recursive_mutex> warning = lockWarnings();
     {
         std::lock_guard<std::mutex> lock(_mutex);
         exporting.endLocked();
@@ -1362,6 +1404,9 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
             // A tile's magenta stand-in reaches the renderer, but its texture still failed.
             if ((found == _entries.end()) || !found->second.fallback) {
                 _failures.erase(uri);
+                if (found != _entries.end()) {
+                    setTileFailureLocked(found->second.origin.setUri, found->second.origin.tile, std::string());
+                }
             }
             _noRoom.erase(uri);
             if (found != _entries.end()) {
@@ -1378,6 +1423,10 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
                 failure = "the image of " + nodeNameOfUri(uri) + " does not fit in shared memory (" + what + ": " + std::strerror(errorNumber) + ")";
             }
             setFailureLocked(uri, failure);
+            // A UDIM set's consumers read the set's failure, not the tile's.
+            if (found != _entries.end()) {
+                setTileFailureLocked(found->second.origin.setUri, found->second.origin.tile, failure);
+            }
             if ((found != _entries.end()) && !warned) {
                 consumers = found->second.consumers;
             }
@@ -1451,6 +1500,12 @@ LiveTextureStore::getFailedTiles(const std::string& uri) const
     return (found == _failedTiles.end()) ? std::vector<int>() : found->second;
 }
 
+std::unique_lock<std::recursive_mutex>
+LiveTextureStore::lockWarnings() const
+{
+    return std::unique_lock<std::recursive_mutex>(_warningMutex);
+}
+
 int
 LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                           double frame,
@@ -1483,22 +1538,32 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     // A render on the main thread would block the UI and could deadlock against it.
     QCoreApplication* app = QCoreApplication::instance();
     if (app && (QThread::currentThread() == app->thread())) {
+        const std::unique_lock<std::recursive_mutex> warning = lockWarnings();
         // Warn rather than leave the consumer silently showing the fallback.
         std::map<const LiveTextureSource*, std::string> missingBySource;
         int numMissing = 0;
         for (const PrepareJob& job : makeJobs(sources, frame)) {
-            if (contains(job.uri)) {
-                continue;
-            }
-            ++numMissing;
-            // Kept as the texture's failure: the consumer's own next evaluation, which may come
-            // from any thread, would otherwise clear the warning below.
             {
+                // Checked under the lock that records the failure: a tile stored in between would
+                // otherwise keep a failure that nothing clears.
                 std::lock_guard<std::mutex> lock(_mutex);
-                if (_failures.find(job.uri) == _failures.end()) {
-                    setFailureLocked(job.uri, "the image of " + nodeNameOfUri(job.uri) + " is not rendered on the main thread");
+                if (_entries.find(job.uri) != _entries.end()) {
+                    continue;
+                }
+                // Kept as the texture's failure: the consumer's own next evaluation, which may come
+                // from any thread, would otherwise clear the warning below.
+                const std::string failure = "the image of " + nodeNameOfUri(job.uri) + " is not rendered on the main thread";
+                const std::map<std::string, std::string>::const_iterator known = _failures.find(job.uri);
+                const std::string tileFailure = (known == _failures.end()) ? failure : known->second;
+                if (known == _failures.end()) {
+                    setFailureLocked(job.uri, failure);
+                }
+                // A UDIM set's consumers read the set's failure, not the tile's.
+                if (job.tile) {
+                    setTileFailureLocked(job.setUri, job.tile, tileFailure);
                 }
             }
+            ++numMissing;
             std::string& uris = missingBySource[job.source];
             uris += (uris.empty() ? "" : ", ") + job.uri;
         }
@@ -1568,9 +1633,6 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     const auto isAborted = [&aborted]() { return aborted && aborted(); };
     int numFailed = 0;
     bool gaveUp = false;
-    // The failures of each UDIM set's tiles, which getFailure() gives for the set's URI.
-    std::map<std::string, std::string> setFailures;
-    std::map<std::string, std::vector<int>> setFailedTiles;
     // The warnings of the textures that failed in this call, which are neither rendered nor
     // counted again for another source naming them.
     std::map<std::string, std::string> failedHere;
@@ -1601,11 +1663,6 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     std::vector<UnsizedTile> unsizedTiles;
     // The URIs rendered again because a rewrite overlapped their render, once each.
     std::set<std::string> retried;
-    for (const PrepareJob& job : jobs) {
-        if (job.tile) {
-            setFailures.insert(std::make_pair(job.setUri, std::string()));
-        }
-    }
     // Computed only for a tile the store lacks, as it walks the whole graph upstream.
     std::map<const PrepareJob*, U64> tileKeys;
     std::vector<const PrepareJob*> pending;
@@ -1706,6 +1763,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                         }
                         insertLocked(job->uri, buffer, false, window.isNull() ? LiveTextureOrigin() : makeOrigin(*job, frame, window));
                         _failures.erase(job->uri);
+                        setTileFailureLocked(job->setUri, job->tile, std::string());
                         addConsumerLocked(job->uri, source.consumer);
                         noteSetFormat(*job, buffer);
                         continue;
@@ -1901,6 +1959,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                     }
                     if (!stopped && !again) {
                         setFailureLocked(job.uri, buffer ? std::string() : failure);
+                        setTileFailureLocked(job.setUri, job.tile, buffer ? std::string() : failure);
                     }
                     evictLocked();
                 }
@@ -1915,9 +1974,6 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                     ++numFailed;
                     std::string message;
                     if (job.tile) {
-                        std::string& tileFailures = setFailures[job.setUri];
-                        tileFailures += (tileFailures.empty() ? "" : "; ") + failure;
-                        setFailedTiles[job.setUri].push_back(job.tile);
                         message = "The UDIM tile " + std::to_string(job.tile) + " of the live texture " + job.setUri + " shows magenta: " + failure + ".";
                         if (unsized) {
                             UnsizedTile pendingTile;
@@ -2006,14 +2062,9 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             warn(source, source.missingTilesWarning);
         }
     }
+    std::unique_lock<std::recursive_mutex> warning = lockWarnings();
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        // A set left part way by an abort keeps what its tiles recorded before.
-        if (!gaveUp) {
-            for (const std::pair<const std::string, std::string>& set : setFailures) {
-                setFailureLocked(set.first, set.second, setFailedTiles[set.first]);
-            }
-        }
         for (const std::string& uri : uris) {
             std::map<std::string, int>::iterator pin = _pinned.find(uri);
             if (--pin->second == 0) {
@@ -2033,8 +2084,9 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             }
         }
     }
-    (void)PaintMemory::balance();
     flushWarnings();
+    warning.unlock();
+    (void)PaintMemory::balance();
 
     return numFailed;
 } // LiveTextureStore::prepare
@@ -2084,6 +2136,7 @@ LiveTextureStore::insert(const std::string& uri,
         std::lock_guard<std::mutex> lock(_mutex);
         insertLocked(uri, buffer, false, origin);
         _failures.erase(uri);
+        setTileFailureLocked(origin.setUri, origin.tile, std::string());
         evictLocked();
     }
     (void)PaintMemory::balance();

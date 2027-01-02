@@ -1109,21 +1109,25 @@ USDOpenPBR::renderScene(const SceneRenderActionArgs& args,
         }
     }
     // Repeated here because a consumer's prepare() warns once, and this clears messages.
-    for (const LiveTextureSource& source : liveTextures) {
-        if (source.nodeName.empty()) {
-            continue;
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        QStringList lines = warnings;
+        for (const LiveTextureSource& source : liveTextures) {
+            if (source.nodeName.empty()) {
+                continue;
+            }
+            const std::string uri = source.getUri(args.time);
+            const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(source, args.time);
+            if (!failure.empty()) {
+                lines.push_back(tr("The live texture %1 shows magenta, the missing-texture colour: %2.").arg(QString::fromStdString(uri)).arg(QString::fromStdString(failure)));
+            }
         }
-        const std::string uri = source.getUri(args.time);
-        const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(source, args.time);
-        if (!failure.empty()) {
-            warnings.push_back(tr("The live texture %1 shows magenta, the missing-texture colour: %2.").arg(QString::fromStdString(uri)).arg(QString::fromStdString(failure)));
+        std::vector<std::string> result;
+        for (const QString& line : lines) {
+            result.push_back(line.toStdString());
         }
-    }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QString::fromUtf8("\n")).toStdString());
-    }
+
+        return result;
+    });
 
     return eStatusOK;
 } // USDOpenPBR::renderScene

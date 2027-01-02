@@ -3448,6 +3448,25 @@ getLiveTextureWarnings(const LiveTextureSource& source,
     return warnings;
 }
 
+void
+showLiveTextureWarnings(EffectInstance& effect,
+                        const std::function<std::vector<std::string>()>& readWarnings)
+{
+    const std::unique_lock<std::recursive_mutex> lock = LiveTextureStore::instance().lockWarnings();
+    const std::vector<std::string> warnings = readWarnings();
+
+    if (warnings.empty()) {
+        effect.clearPersistentMessage(false);
+
+        return;
+    }
+    std::string message;
+    for (const std::string& warning : warnings) {
+        message += (message.empty() ? std::string() : std::string("\n")) + warning;
+    }
+    effect.setPersistentMessage(eMessageTypeWarning, message);
+}
+
 bool
 isPremultipliedPaintSource(const LiveTextureSource& source)
 {

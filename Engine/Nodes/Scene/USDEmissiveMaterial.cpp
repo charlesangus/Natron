@@ -269,11 +269,7 @@ USDEmissiveMaterial::renderScene(const SceneRenderActionArgs& args,
         warnings.push_back(tr("The UDIM tiles declared by the image on the Emissive input are ignored, and it is read as a single texture: %1.")
                                .arg(QString::fromStdString(udimError)));
     }
-    if (connected) {
-        for (const std::string& warning : SceneNodeAuthoring::getLiveTextureWarnings(live, args.time)) {
-            warnings.push_back(QString::fromStdString(warning));
-        }
-    } else {
+    if (!connected) {
         const std::string texturePath = SceneNodeAuthoring::getAnchoredFilePath(_emissiveTexture.lock());
         const bool resolves = texturePath.empty()
             || (PXR_NS::UsdShadeUdimUtils::IsUdimIdentifier(texturePath)
@@ -285,11 +281,18 @@ USDEmissiveMaterial::renderScene(const SceneRenderActionArgs& args,
                                    .arg(QString::fromStdString(texturePath)));
         }
     }
-    if (warnings.isEmpty()) {
-        clearPersistentMessage(false);
-    } else {
-        setPersistentMessage(eMessageTypeWarning, warnings.join(QString::fromUtf8("\n")).toStdString());
-    }
+    SceneNodeAuthoring::showLiveTextureWarnings(*this, [&]() {
+        std::vector<std::string> lines;
+        for (const QString& warning : warnings) {
+            lines.push_back(warning.toStdString());
+        }
+        if (connected) {
+            const std::vector<std::string> liveWarnings = SceneNodeAuthoring::getLiveTextureWarnings(live, args.time);
+            lines.insert(lines.end(), liveWarnings.begin(), liveWarnings.end());
+        }
+
+        return lines;
+    });
 
     return eStatusOK;
 } // USDEmissiveMaterial::renderScene

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <list>
 #include <set>
 #include <string>
 #include <vector>
@@ -75,6 +76,16 @@ public:
     IsolatedJob& operator=(const IsolatedJob&) = delete;
 
     bool reads(const KnobHolder* holder) const;
+
+    /**
+     * @brief Appends to nodes, once each, the nodes a render of roots reads: the roots, their
+     * inputs upstream, the groups containing them, and the nodes their parameters read through
+     * expressions and links. With queuedInputs, the inputs a queued connection change will commit
+     * are followed too.
+     **/
+    static void collectReadNodes(const std::list<NodePtr>& roots,
+                                 bool queuedInputs,
+                                 std::vector<NodePtr>* nodes);
 
     /**
      * @brief Puts the calling thread in job's context while it lives, restoring the context it

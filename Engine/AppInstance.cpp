@@ -84,6 +84,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/FileDownloader.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupOutput.h"
+#include "Engine/IsolatedJob.h"
 #include "Engine/KnobFile.h"
 #include "Engine/LiveSession/SessionClient.h"
 #include "Engine/LiveSession/SessionHost.h"
@@ -91,7 +92,6 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/LiveSession/SessionPresence.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
-#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/IO/ReadTimeDomainKnobs.h"
@@ -104,7 +104,6 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/OutputEffectInstance.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Plugin.h"
@@ -2690,81 +2689,22 @@ flushHeldNodes()
     return nodes;
 }
 
-void
-collectRenderedNodes(const std::list<AppInstance::RenderWork>& writers,
-                     std::vector<NodePtr>* nodes)
-{
-    std::set<Node*> walked;
-    std::list<NodePtr> toWalk;
-    for (std::list<AppInstance::RenderWork>::const_iterator it = writers.begin(); it != writers.end(); ++it) {
-        if (it->writer) {
-            toWalk.push_back(it->writer->getNode());
-        }
-    }
-
-    // Only a node's parameters are read through an expression, so its inputs are not walked,
-    // except for a node whose metadata a parameter reads, since that follows from its inputs.
-    std::set<NodePtr> readByKnobs;
-    std::set<NodePtr> metadataSources;
-    while (!toWalk.empty()) {
-        NodePtr node = toWalk.front();
-        toWalk.pop_front();
-        if (!node || !walked.insert(node.get()).second) {
-            continue;
-        }
-        nodes->push_back(node);
-        EffectInstancePtr effect = node->getEffectInstance();
-        if (effect) {
-            metadataSources.clear();
-            effect->getAllExpressionDependenciesRecursive(readByKnobs, &metadataSources);
-            toWalk.insert(toWalk.end(), metadataSources.begin(), metadataSources.end());
-        }
-        NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
-        if (group) {
-            toWalk.push_back(group->getNode());
-        }
-        const int nInputs = node->getNInputs();
-        for (int i = 0; i < nInputs; ++i) {
-            // The real input keeps a group in the walk, the redirected one steps into it or out of
-            // a GroupInput. The inputs a queued connection change will commit are walked too.
-            toWalk.push_back(node->getRealInput(i));
-            toWalk.push_back(node->getInput(i));
-            toWalk.push_back(node->getRealGuiInput(i));
-            toWalk.push_back(node->getGuiInput(i));
-        }
-    }
-
-    for (std::set<NodePtr>::const_iterator it = readByKnobs.begin(); it != readByKnobs.end(); ++it) {
-        if (*it && (walked.find(it->get()) == walked.end())) {
-            walked.insert(it->get());
-            nodes->push_back(*it);
-        }
-    }
-}
-
-bool
-isWriterRenderingDownstream(const NodePtr& node)
-{
-    std::list<OutputEffectInstance*> outputs;
-    node->hasOutputNodesConnected(&outputs);
-    for (std::list<OutputEffectInstance*>::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-        if (!dynamic_cast<ViewerInstance*>(*it) && (*it)->isDoingSequentialRender()) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-// A render that is not asked to abort, such as a Write's frame, may rightly take far longer than
-// an aborted one is given to end, so the wait for it is this many times as long.
+// A render that was not aborted, such as a Write's frame, may rightly take far longer than an
+// aborted one is given to end, so the wait for it is this many times as long.
 const int kUnabortedRenderWaitFactor = 60;
+
+// A render can still get the node between the wait and the dequeue, as one started on the main
+// thread does not wait for the hold, leaving the queue in place: the wait is then tried again.
+const int kDequeueAttempts = 3;
 
 // Called with the node's render starts held, so the renders it waits for are the ones that
 // already hold the node, and their number only falls, apart from an aborted render that passes
 // the hold on its way out. The window restarts only when that number reaches a new low, so the
 // whole wait is at most one window per render holding the node when it began. On a timeout,
 // *windowMs is the window that ran out.
+// The main thread runs no event loop meanwhile, so a holder that needs it to end, such as a Write
+// frame waiting for the curves that drive its parameters to be published, only ends once the
+// window runs out and the render fails.
 bool
 waitForNodeRendersToEnd(const NodePtr& node,
                         bool abortViewers,
@@ -2791,7 +2731,9 @@ waitForNodeRendersToEnd(const NodePtr& node,
             fewestHolders = holders;
             sinceProgress.restart();
         }
-        *windowMs = (abortViewers && !isWriterRenderingDownstream(node)) ? abortedWindowMs : unabortedWindowMs;
+        // Only a viewer render is aborted for an edit: a preview's or a Write's frame is not, and
+        // is given the long window whatever renders downstream.
+        *windowMs = node->areAllRendersHoldingNodeAborted() ? abortedWindowMs : unabortedWindowMs;
         if (sinceProgress.elapsed() > *windowMs) {
             return false;
         }
@@ -2803,34 +2745,49 @@ bool
 applyQueuedEdits(const NodePtr& node,
                  std::string* error)
 {
-    bool outputsOnly = false;
-    if (!node->hasQueuedActions(&outputsOnly) || node->isDequeuingActions()) {
+    if (!node->hasQueuedActions() || node->isDequeuingActions()) {
         return true;
     }
     node->holdRenderStartsWhileRendering();
-    // As in dequeueActions(), an output edit alone aborts no viewer render: their current frames
-    // are waited for instead.
+    bool applied = false;
+    bool timedOut = false;
     qint64 windowMs = 0;
-    const bool idle = waitForNodeRendersToEnd(node, !outputsOnly, &windowMs);
-    if (idle) {
+    for (int attempt = 0; attempt < kDequeueAttempts; ++attempt) {
+        // As in dequeueActions(), an output edit alone aborts no viewer render: their current
+        // frames are waited for instead.
+        bool outputsOnly = false;
+        node->hasQueuedActions(&outputsOnly);
+        if (!waitForNodeRendersToEnd(node, !outputsOnly, &windowMs)) {
+            timedOut = true;
+            break;
+        }
         flushHeldNodes().push_back(node);
         node->dequeueActions();
         flushHeldNodes().pop_back();
+        if (!node->hasQueuedActions()) {
+            applied = true;
+            break;
+        }
     }
     node->releaseRenderStartsForEdit();
-    if (!idle) {
+    if (timedOut) {
         *error = AppInstance::tr("Nothing was rendered: a render of %1 made no progress for %2 ms, so the edits made to it before the render could not be applied.")
                      .arg(QString::fromUtf8(node->getFullyQualifiedName().c_str()))
                      .arg(windowMs)
                      .toStdString();
+    } else if (!applied) {
+        *error = AppInstance::tr("Nothing was rendered: renders of %1 kept starting while the edits made to it before the render were being applied.")
+                     .arg(QString::fromUtf8(node->getFullyQualifiedName().c_str()))
+                     .toStdString();
     }
 
-    return idle;
+    return applied;
 }
 } // namespace
 
 QueuedEditsFlush::QueuedEditsFlush(const std::list<AppInstance::RenderWork>& writers)
     : _suspendedHolds()
+    , _dequeuesLetThrough()
     , _error()
 {
     if (!qApp || (QThread::currentThread() != qApp->thread())) {
@@ -2844,12 +2801,28 @@ QueuedEditsFlush::QueuedEditsFlush(const std::list<AppInstance::RenderWork>& wri
         (*it)->releaseRenderStartsForEdit();
     }
 
+    std::list<NodePtr> roots;
+    for (std::list<AppInstance::RenderWork>::const_iterator it = writers.begin(); it != writers.end(); ++it) {
+        if (it->writer) {
+            roots.push_back(it->writer->getNode());
+        }
+    }
+
     // Applying one node's edits can queue another's, through its callbacks, so the tree is walked
     // twice.
     for (int pass = 0; pass < 2; ++pass) {
         std::vector<NodePtr> nodes;
-        collectRenderedNodes(writers, &nodes);
+        IsolatedJob::collectReadNodes(roots, true, &nodes);
         for (std::vector<NodePtr>::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+            // Only the main thread dequeues, so a node dequeuing now does so further up this call
+            // stack, and cannot end before the render does.
+            if ((*it)->isDequeuingActions()) {
+                if (std::find(_dequeuesLetThrough.begin(), _dequeuesLetThrough.end(), *it) == _dequeuesLetThrough.end()) {
+                    (*it)->letRendersThroughDequeue();
+                    _dequeuesLetThrough.push_back(*it);
+                }
+                continue;
+            }
             if (!applyQueuedEdits(*it, &_error)) {
                 appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Render"), QDateTime::currentDateTime(), QString::fromUtf8(_error.c_str()));
                 appPTR->setRenderFailed();
@@ -2862,6 +2835,9 @@ QueuedEditsFlush::QueuedEditsFlush(const std::list<AppInstance::RenderWork>& wri
 
 QueuedEditsFlush::~QueuedEditsFlush()
 {
+    for (std::vector<NodePtr>::const_iterator it = _dequeuesLetThrough.begin(); it != _dequeuesLetThrough.end(); ++it) {
+        (*it)->stopLettingRendersThroughDequeue();
+    }
     for (std::vector<NodePtr>::const_iterator it = _suspendedHolds.begin(); it != _suspendedHolds.end(); ++it) {
         (*it)->holdRenderStartsWhileRendering();
     }

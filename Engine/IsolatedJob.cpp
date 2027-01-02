@@ -85,20 +85,13 @@ holderName(const KnobHolder& holder)
 
 } // anon namespace
 
-IsolatedJob::IsolatedJob(const NodePtr& root,
-                         const std::string& kind)
-    : _kind(kind)
-    , _holders()
-    , _counted()
+void
+IsolatedJob::collectReadNodes(const std::list<NodePtr>& roots,
+                              bool queuedInputs,
+                              std::vector<NodePtr>* nodes)
 {
-    // The format, frame rate, views and colour settings every render reads.
-    if (root && root->getApp()) {
-        addHolder(root->getApp()->getProject());
-    }
-
     std::set<Node*> walked;
-    std::list<NodePtr> toWalk;
-    toWalk.push_back(root);
+    std::list<NodePtr> toWalk(roots);
 
     // Nodes reached only through expressions and links feed knob values, not images: they are
     // read, but their inputs are not. A node whose metadata a parameter reads is walked like an
@@ -112,7 +105,7 @@ IsolatedJob::IsolatedJob(const NodePtr& root,
         if (!node || !walked.insert(node.get()).second) {
             continue;
         }
-        addNode(node);
+        nodes->push_back(node);
         EffectInstancePtr effect = node->getEffectInstance();
         if (effect) {
             metadataSources.clear();
@@ -129,13 +122,35 @@ IsolatedJob::IsolatedJob(const NodePtr& root,
             // a GroupInput.
             toWalk.push_back(node->getRealInput(i));
             toWalk.push_back(node->getInput(i));
+            if (queuedInputs) {
+                toWalk.push_back(node->getRealGuiInput(i));
+                toWalk.push_back(node->getGuiInput(i));
+            }
         }
     }
 
     for (std::set<NodePtr>::const_iterator it = readByKnobs.begin(); it != readByKnobs.end(); ++it) {
-        if (*it && (walked.find(it->get()) == walked.end())) {
-            addNode(*it);
+        if (*it && walked.insert(it->get()).second) {
+            nodes->push_back(*it);
         }
+    }
+}
+
+IsolatedJob::IsolatedJob(const NodePtr& root,
+                         const std::string& kind)
+    : _kind(kind)
+    , _holders()
+    , _counted()
+{
+    // The format, frame rate, views and colour settings every render reads.
+    if (root && root->getApp()) {
+        addHolder(root->getApp()->getProject());
+    }
+
+    std::vector<NodePtr> nodes;
+    collectReadNodes(std::list<NodePtr>(1, root), false, &nodes);
+    for (std::vector<NodePtr>::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        addNode(*it);
     }
 
     // Registered before the holders count it, so a holder that reports a reader always has a

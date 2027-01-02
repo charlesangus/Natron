@@ -39,6 +39,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
@@ -49,6 +50,7 @@
 #include "ImageFileTestUtils.h"
 
 #include "Engine/AbortWatchdog.h"
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/BlockingBackgroundRender.h"
@@ -67,7 +69,8 @@ NATRON_NAMESPACE_USING
 
 namespace {
 const int kGuardSeconds = 30;
-// Long enough that a render started at once begins while the holder still holds the node.
+// How long a holder keeps the node once its edit is queued. Either order of its release and the
+// flush's wait renders the new value; this only makes the wait the usual one.
 const int kHoldMs = 30;
 const int kRepeats = 20;
 const int kBackgroundFrames = 8;
@@ -122,27 +125,31 @@ private:
 };
 
 // Stands in for a render on another thread, such as a viewer's that ignores its abort: it holds
-// the node from construction until release(), or until releaseAfterMs when that is positive.
-// Its end, on that thread, queues the node's dequeue to the main thread's event loop, as a real
-// render's does.
+// the node from construction until release(), or until the delay given to releaseAfter() has
+// passed. Its end, on that thread, queues the node's dequeue to the main thread's event loop, as a
+// real render's does. info, when given, is the render it holds the node as.
 class RenderHolder {
 public:
-    RenderHolder(const NodePtr& node,
-                 int releaseAfterMs)
+    explicit RenderHolder(const NodePtr& node,
+                          const AbortableRenderInfoPtr& info = AbortableRenderInfoPtr())
         : _mutex()
         , _cond()
         , _holding(false)
         , _released(false)
+        , _releaseScheduled(false)
+        , _releaseAt()
         , _thread()
     {
-        _thread = std::thread([this, node, releaseAfterMs]() {
+        _thread = std::thread([this, node, info]() {
             {
-                RenderingFlagSetter flag(node);
+                RenderingFlagSetter flag(node, info);
                 std::unique_lock<std::mutex> lock(_mutex);
                 _holding = true;
                 _cond.notify_all();
-                const std::chrono::milliseconds holdFor = (releaseAfterMs > 0) ? std::chrono::milliseconds(releaseAfterMs) : std::chrono::milliseconds(kGuardSeconds * 1000);
-                _cond.wait_for(lock, holdFor, [this]() { return _released; });
+                _cond.wait_for(lock, std::chrono::seconds(kGuardSeconds), [this]() { return _released || _releaseScheduled; });
+                if (!_released && _releaseScheduled) {
+                    _cond.wait_until(lock, _releaseAt, [this]() { return _released; });
+                }
             }
             appPTR->getAppTLS()->cleanupTLSForThread();
         });
@@ -158,6 +165,17 @@ public:
         std::unique_lock<std::mutex> lock(_mutex);
 
         return _cond.wait_for(lock, std::chrono::seconds(kGuardSeconds), [this]() { return _holding; });
+    }
+
+    // Returns at once: the holder lets the node go once ms have passed from now.
+    void releaseAfter(int ms)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _releaseAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            _releaseScheduled = true;
+        }
+        _cond.notify_all();
     }
 
     void release()
@@ -177,6 +195,8 @@ private:
     std::condition_variable _cond;
     bool _holding;
     bool _released;
+    bool _releaseScheduled;
+    std::chrono::steady_clock::time_point _releaseAt;
     std::thread _thread;
 };
 
@@ -359,10 +379,11 @@ TEST_F(PythonRenderFlushTest, AValueSetWhileARenderHoldsTheNodeIsRendered)
     for (int i = 0; i < kRepeats; ++i) {
         const double red = i + 1.;
         QFile::remove(_outputPath);
-        RenderHolder holder(_constant, kHoldMs);
+        RenderHolder holder(_constant);
         ASSERT_TRUE(holder.waitHolding());
         color->setValue(red, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
         ASSERT_TRUE(_constant->hasQueuedActions()) << "iteration " << i;
+        holder.releaseAfter(kHoldMs);
 
         std::string error;
         ASSERT_TRUE(renderWriter(&error)) << error;
@@ -386,10 +407,11 @@ TEST_F(PythonRenderFlushTest, AnInputChangedWhileARenderHoldsTheWriteIsRendered)
     for (int i = 0; i < kRepeats; ++i) {
         const int source = i % 2;
         QFile::remove(_outputPath);
-        RenderHolder holder(_writer, kHoldMs);
+        RenderHolder holder(_writer);
         ASSERT_TRUE(holder.waitHolding());
         ASSERT_TRUE(_writer->replaceInput(sources[source], 0)) << "iteration " << i;
         ASSERT_TRUE(_writer->hasQueuedActions()) << "iteration " << i;
+        holder.releaseAfter(kHoldMs);
 
         std::string error;
         ASSERT_TRUE(renderWriterAsTask(&error)) << error;
@@ -413,7 +435,7 @@ TEST_F(PythonRenderFlushTest, AWriteRenderingTheNodeInTheBackgroundFinishesAllIt
     std::string error;
     bool rendered = false;
     {
-        RenderHolder holder(_constant, kHoldMs);
+        RenderHolder holder(_constant);
         ASSERT_TRUE(holder.waitHolding());
         color->setValue(2., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
         ASSERT_TRUE(_constant->hasQueuedActions());
@@ -423,6 +445,7 @@ TEST_F(PythonRenderFlushTest, AWriteRenderingTheNodeInTheBackgroundFinishesAllIt
             appPTR->getAppTLS()->cleanupTLSForThread();
         });
         const bool started = waitUntil([backgroundEffect]() { return backgroundEffect->isDoingSequentialRender(); });
+        holder.releaseAfter(kHoldMs);
         rendered = renderWriter(&error);
         backgroundThread.join();
         EXPECT_TRUE(started);
@@ -439,17 +462,20 @@ TEST_F(PythonRenderFlushTest, AWriteRenderingTheNodeInTheBackgroundFinishesAllIt
 }
 
 // The holder keeps the node until the render has returned: a render that waited for it with
-// nothing to apply would time out and write nothing.
+// nothing to apply would time out and write nothing. It holds the node as an abortable render,
+// which a call that aborted for nothing would abort.
 TEST_F(PythonRenderFlushTest, ARenderWithNothingQueuedDoesNotWaitForTheRendersHoldingTheNode)
 {
     AbortWatchdog::setTimeoutForTesting(200);
     QFile::remove(_outputPath);
-    RenderHolder holder(_constant, 0);
+    const AbortableRenderInfoPtr holderRender = AbortableRenderInfo::create(true, 0);
+    RenderHolder holder(_constant, holderRender);
     ASSERT_TRUE(holder.waitHolding());
     ASSERT_FALSE(_constant->hasQueuedActions());
 
     std::string error;
     EXPECT_TRUE(renderWriter(&error)) << error;
+    EXPECT_FALSE(holderRender->isAborted());
     holder.release();
 
     float written = -1.f;
@@ -457,46 +483,61 @@ TEST_F(PythonRenderFlushTest, ARenderWithNothingQueuedDoesNotWaitForTheRendersHo
     EXPECT_EQ(0.f, written);
 }
 
+// The holder stands in for a viewer render that was aborted and ignores it. No viewer is there to
+// abort it, so the test marks it aborted as the viewer's engine would. Such a render is given the
+// abort timeout, far less than one that was not aborted.
 TEST_F(PythonRenderFlushTest, ARenderHoldingTheNodePastTheAbortTimeoutFailsTheRenderWithAnError)
 {
     KnobColor* color = colorKnob(_constant);
     ASSERT_TRUE(color != NULL);
-    AbortWatchdog::setTimeoutForTesting(100);
+    const int timeoutMs = 100;
+    AbortWatchdog::setTimeoutForTesting(timeoutMs);
     appPTR->clearErrorLog_mt_safe();
     QFile::remove(_outputPath);
-    RenderHolder holder(_constant, 0);
+    const AbortableRenderInfoPtr holderRender = AbortableRenderInfo::create(true, 0);
+    RenderHolder holder(_constant, holderRender);
     ASSERT_TRUE(holder.waitHolding());
     color->setValue(3., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
     ASSERT_TRUE(_constant->hasQueuedActions());
+    holderRender->setAborted();
 
     std::string error;
+    QElapsedTimer elapsed;
+    elapsed.start();
     EXPECT_TRUE(renderWriter(&error)) << error;
+    const qint64 elapsedMs = elapsed.elapsed();
     holder.release();
 
     EXPECT_FALSE(QFileInfo::exists(_outputPath));
     EXPECT_TRUE(errorLogMentions(_constant));
     EXPECT_TRUE(appPTR->hasRenderFailed());
+    EXPECT_GE(elapsedMs, timeoutMs);
+    EXPECT_LT(elapsedMs, timeoutMs * 30);
 }
 
 // The holder stands in for a frame that never ends while a Write renders downstream, whose own
 // frames then wait on the node: a wait that restarted while that Write renders would never end.
-// The edit is queued before the Write starts, since the Write's render refuses it afterwards.
+// The edit is queued before the Write starts, since the Write's render refuses it afterwards. The
+// holder was not aborted, so the wait runs for the long window before failing.
 TEST_F(PythonRenderFlushTest, AStuckRenderHoldingTheNodeWhileAWriteRendersDownstreamFailsTheRender)
 {
     OutputEffectInstance* backgroundEffect = NULL;
     ASSERT_NO_FATAL_FAILURE(createSlowBackgroundWriter(&backgroundEffect));
     KnobColor* color = colorKnob(_constant);
     ASSERT_TRUE(color != NULL);
-    // The wait for a Write lasts 60 times as long, 3 s here.
-    AbortWatchdog::setTimeoutForTesting(50);
+    // The wait for a render that was not aborted lasts 60 times as long, 3 s here.
+    const int timeoutMs = 50;
+    const qint64 unabortedWindowMs = timeoutMs * 60;
+    AbortWatchdog::setTimeoutForTesting(timeoutMs);
     appPTR->clearErrorLog_mt_safe();
     QFile::remove(_outputPath);
 
     std::string error;
     bool rendered = false;
     bool started = false;
+    qint64 elapsedMs = 0;
     {
-        RenderHolder holder(_constant, 0);
+        RenderHolder holder(_constant);
         ASSERT_TRUE(holder.waitHolding());
         color->setValue(4., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
         ASSERT_TRUE(_constant->hasQueuedActions());
@@ -506,7 +547,10 @@ TEST_F(PythonRenderFlushTest, AStuckRenderHoldingTheNodeWhileAWriteRendersDownst
             appPTR->getAppTLS()->cleanupTLSForThread();
         });
         started = waitUntil([backgroundEffect]() { return backgroundEffect->isDoingSequentialRender(); });
+        QElapsedTimer elapsed;
+        elapsed.start();
         rendered = renderWriter(&error);
+        elapsedMs = elapsed.elapsed();
         holder.release();
         backgroundThread.join();
     }
@@ -515,4 +559,80 @@ TEST_F(PythonRenderFlushTest, AStuckRenderHoldingTheNodeWhileAWriteRendersDownst
     EXPECT_FALSE(QFileInfo::exists(_outputPath));
     EXPECT_TRUE(errorLogMentions(_constant));
     EXPECT_TRUE(appPTR->hasRenderFailed());
+    EXPECT_GE(elapsedMs, unabortedWindowMs);
+    EXPECT_LT(elapsedMs, (qint64)kGuardSeconds * 1000 / 2);
+}
+
+// The holder stands in for a frame that was not aborted, such as a Write's or a preview's, and
+// takes longer than an aborted render is given: the render waits for it and then renders the edit.
+TEST_F(PythonRenderFlushTest, AnUnabortedRenderOutlastingTheAbortTimeoutIsWaitedFor)
+{
+    KnobColor* color = colorKnob(_constant);
+    ASSERT_TRUE(color != NULL);
+    // The holder's 500 ms are ten times the abort timeout and a sixth of the long window.
+    const int timeoutMs = 50;
+    const int holdMs = 500;
+    AbortWatchdog::setTimeoutForTesting(timeoutMs);
+    QFile::remove(_outputPath);
+    RenderHolder holder(_constant);
+    ASSERT_TRUE(holder.waitHolding());
+    color->setValue(6., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    ASSERT_TRUE(_constant->hasQueuedActions());
+    holder.releaseAfter(holdMs);
+
+    std::string error;
+    EXPECT_TRUE(renderWriter(&error)) << error;
+    holder.release();
+
+    EXPECT_FALSE(appPTR->hasRenderFailed());
+    float written = -1.f;
+    ASSERT_TRUE(readRed(_outputPath, &written));
+    EXPECT_EQ(6.f, written);
+}
+
+// The node's parameter callback renders another Write that reads the node while the flush applies
+// the node's edit. That render's threads would wait for the dequeue, which cannot end before the
+// render does; a hang aborts the run through the render watchdog.
+TEST_F(PythonRenderFlushTest, ARenderStartedFromACallbackOfTheFlushDoesNotDeadlock)
+{
+    KnobColor* color = colorKnob(_constant);
+    ASSERT_TRUE(color != NULL);
+    const QString nestedPath = _dir.path() + QString::fromUtf8("/nested.exr");
+    NodePtr nested = createFloatWriter(nestedPath);
+    ASSERT_TRUE(bool(nested));
+    connectNodes(_constant, nested, 0, true);
+    QFile::remove(_outputPath);
+    QFile::remove(nestedPath);
+
+    std::string error, output;
+    ASSERT_TRUE(Natron::Python::interpretPythonScript("pythonRenderFlushNestedArmed = []\n"
+                                                      "def pythonRenderFlushRenderFromCallback(thisParam, thisNode, thisGroup, app, userEdited):\n"
+                                                      "    if pythonRenderFlushNestedArmed and thisParam.getScriptName() == '" kConstantParamColor "':\n"
+                                                      "        del pythonRenderFlushNestedArmed[:]\n"
+                                                      "        app.render("
+                                                          + pyNode(nested) + ", 1, 1, 1)\n"
+                                                          + pyNode(_constant) + ".getParam('onParamChanged').setValue('pythonRenderFlushRenderFromCallback')\n",
+                                                      &error, &output))
+        << error;
+
+    RenderHolder holder(_constant);
+    ASSERT_TRUE(holder.waitHolding());
+    color->setValue(7., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    ASSERT_TRUE(_constant->hasQueuedActions());
+    ASSERT_TRUE(Natron::Python::interpretPythonScript("pythonRenderFlushNestedArmed.append(True)\n", &error, &output)) << error;
+    holder.releaseAfter(kHoldMs);
+
+    EXPECT_TRUE(renderWriter(&error)) << error;
+    holder.release();
+
+    EXPECT_TRUE(Natron::Python::interpretPythonScript("if pythonRenderFlushNestedArmed:\n"
+                                                      "    raise RuntimeError('the parameter callback did not run during the flush')\n",
+                                                      &error, &output))
+        << error;
+    ASSERT_TRUE(Natron::Python::interpretPythonScript(pyNode(_constant) + ".getParam('onParamChanged').setValue('')\n", &error, &output)) << error;
+    EXPECT_FALSE(appPTR->hasRenderFailed());
+    EXPECT_TRUE(QFileInfo::exists(nestedPath));
+    float written = -1.f;
+    ASSERT_TRUE(readRed(_outputPath, &written));
+    EXPECT_EQ(7.f, written);
 }

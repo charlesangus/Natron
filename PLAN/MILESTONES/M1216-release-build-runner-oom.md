@@ -19,7 +19,7 @@ The hosted runner is never killed for memory during the release build's compile,
 
 ## Phase 1216.1 — Memory visibility
 
-- [ ] M1216.P1.T1 — Log memory during CI builds and record per-TU peak RSS
+- [x] M1216.P1.T1 — Log memory during CI builds and record per-TU peak RSS
   - files: tools/ci/local/build.sh, tools/ci/tu-memory-launcher.sh (new), tools/ci/summary.sh
   - approach: when `CI` is set, build.sh starts a background sampler before ninja that prints every 30 s `== mem: avail <MiB> swap-used <MiB> top: <3 largest cc1plus RSS + source>` (so the last lines survive a lost runner), and at exit `== build.sh: peak memory used <MiB>, peak swap <MiB> ==`; stop it with a trap, never pgrep. Under CI, put a launcher in front of ccache (`-DCMAKE_CXX_COMPILER_LAUNCHER=<launcher>;ccache`) that runs `/usr/bin/time -f '%M %e'` and appends `<KB>\t<s>\t<source>` to `build/<preset>/tu-memory.tsv`, falling back to plain ccache if `/usr/bin/time` is missing. summary.sh prints the top 25 rows. Reconfigure when the launcher setting changes, as `NATRON_LINK_JOBS` does (build.sh:448-455). Lives in build.sh only, so every workflow gets it.
   - verify: `bash -n`; a local `build.sh fast --target <one VDB .o>` in natron-dev (no full build) writes one TSV row and the peak line; the P2.T2 gate prints the table.
@@ -27,7 +27,7 @@ The hosted runner is never killed for memory during the release build's compile,
 
 ## Phase 1216.2 — Heavy compile pool
 
-- [ ] M1216.P2.T1 — Cap OpenVDB/openMVG compiles with a `natron_heavy` ninja pool
+- [x] M1216.P2.T1 — Cap OpenVDB/openMVG compiles with a `natron_heavy` ninja pool
   - files: CMakeLists.txt, Engine/CMakeLists.txt, Tests/CMakeLists.txt, tools/ci/local/build.sh, .github/workflows/{ci,remote-build,nightly,release}.yml
   - approach: a `NATRON_HEAVY_COMPILE_JOBS` cache variable next to `NATRON_LINK_JOBS`; when set, `JOB_POOLS natron_heavy=<n>` and `set_property(SOURCE <list> PROPERTY JOB_POOL_COMPILE natron_heavy)` in the directory creating each target (NatronEngine, and Tests targets including GeoSceneIndexFixtures.h). The list comes from explicit globs (`Nodes/Geometry/VDB*.cpp`, `Geo/GeoVDB*.cpp`, `Geo/Pyro/*.cpp`, `Nodes/Pyro/*.cpp`, `Geo/Sparse/SparseTileVDB.cpp`, `Geo/VolumeGuides.cpp`, `Geo/NanoVdbUpload.cpp`, `Geo/GeoSdfCollide.cpp`, `Geo/GeoFileFormat.cpp`, `Nodes/Scene/VolumeFields.cpp`, `Tracker*.cpp`, `Geo/GeoPinSolve.cpp`) so new VDB nodes join on their own. Below CMake 4.2, a STATUS message and nothing else. build.sh defaults the value to memory limit / 6 GiB clamped to [1, jobs] (2 on the runner), with an env override, reconfiguring on change. Set `NATRON_HEAVY_COMPILE_JOBS: 2` beside every `NATRON_LINK_JOBS: 1` (ci.yml debug and release, remote-build.yml, nightly.yml, release.yml).
   - verify: on a configured tree, `grep 'pool = natron_heavy' build.ninja` shows the VDB objects in the pool and a light TU outside it; the build.sh banner prints the heavy job count.
@@ -39,3 +39,6 @@ The hosted runner is never killed for memory during the release build's compile,
   - size: M
 
 **Verification gate:** a `release --no-remote-ccache` remote gate builds to completion at `-j4`; its log shows `peak memory used` at or below 12 GiB with peak swap near 0; every TU in `tu-memory.tsv` above 2 GB is in the `natron_heavy` pool; the compile takes no more than about 10% longer than the last cold release build; the final PR CI's release and debug jobs are green, and the change is mirrored in nightly.yml, remote-build.yml and release.yml.
+
+## Decisions
+- 2027-01-02 — P1.T1 and P2.T1 landed together in 1a30131f80 (milestone/m1216-release-build-runner-oom): sampler + per-TU TSV under CI; natron_heavy pool (85 pooled objects in a natron-dev configure, incl. 12 test objects listed by hand in Tests/CMakeLists.txt). Gate run 53253314913 (release, cold local ccache).

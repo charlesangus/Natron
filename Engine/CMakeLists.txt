@@ -393,6 +393,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDFrustumCull.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDScatterInstances.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md

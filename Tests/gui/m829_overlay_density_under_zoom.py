@@ -267,6 +267,8 @@ try:
         yield from measure("transform-scale2")
 
         gt.section("plain-zoom100")
+        # connectInput refuses an occupied input, so the Transform has to come out first.
+        viewer.disconnectInput(0)
         gt.require(viewer.connectInput(0, roto), "the Roto feeds the viewer directly")
         yield ("sleep", RENDER_MS)
         fit_viewer()

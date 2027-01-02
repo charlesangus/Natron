@@ -46,6 +46,7 @@ set(Tests_SOURCES
     AssetGallerySettings_Test.cpp
     AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
+    PythonRenderFlush_Test.cpp
     CardProject25D_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp

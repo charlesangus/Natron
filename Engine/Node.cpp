@@ -10927,7 +10927,7 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
     {
         QMutexLocker k(&_imp->nodeIsDequeuingMutex);
         if (QThread::currentThread() != qApp->thread()) {
-            while ((_imp->nodeIsDequeuing || (_imp->renderStartsHeldByEdits > 0)) && !aborted()) {
+            while (((_imp->nodeIsDequeuing && (_imp->rendersLetThroughDequeue == 0)) || (_imp->renderStartsHeldByEdits > 0)) && !aborted()) {
                 // Nothing wakes this condition on an abort, so the wait must time out to notice one.
                 _imp->nodeIsDequeuingCond.wait(k.mutex(), 10);
             }
@@ -10939,6 +10939,7 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
         }
         QMutexLocker nrLocker(&_imp->nodeIsRenderingMutex);
         ++_imp->nodeIsRendering;
+        _imp->renderHolders.push_back(std::make_pair(started.get(), AbortableRenderInfoWPtr(started)));
     }
 
     ///mark this
@@ -10959,6 +10960,7 @@ RenderingFlagSetter::RenderingFlagSetter(const NodePtr& n,
                                          const AbortableRenderInfoPtr& started)
     : node(n)
     , nodes()
+    , startedBy(started.get())
 {
     n->setNodeIsRendering(nodes, started);
 }
@@ -10970,7 +10972,7 @@ RenderingFlagSetter::~RenderingFlagSetter()
         if (!n) {
             continue;
         }
-        n->unsetNodeIsRendering();
+        n->unsetNodeIsRendering(startedBy);
     }
 }
 
@@ -10982,7 +10984,7 @@ Node::setNodeIsRendering(std::list<NodeWPtr>& nodes,
 }
 
 void
-Node::unsetNodeIsRendering()
+Node::unsetNodeIsRendering(const AbortableRenderInfo* startedBy)
 {
     bool mustDequeue;
     {
@@ -10993,6 +10995,18 @@ Node::unsetNodeIsRendering()
             --_imp->nodeIsRendering;
         } else {
             _imp->nodeIsRendering = 0;
+        }
+        std::list<std::pair<const AbortableRenderInfo*, AbortableRenderInfoWPtr>>::iterator holder = _imp->renderHolders.begin();
+        while ((holder != _imp->renderHolders.end()) && (holder->first != startedBy)) {
+            ++holder;
+        }
+        if (holder != _imp->renderHolders.end()) {
+            _imp->renderHolders.erase(holder);
+        } else if (!_imp->renderHolders.empty()) {
+            _imp->renderHolders.pop_front();
+        }
+        if (_imp->nodeIsRendering == 0) {
+            _imp->renderHolders.clear();
         }
         nodeIsRendering = _imp->nodeIsRendering;
 
@@ -11011,6 +11025,14 @@ Node::isNodeRendering() const
     QMutexLocker k(&_imp->nodeIsRenderingMutex);
 
     return _imp->nodeIsRendering > 0;
+}
+
+int
+Node::getNRendersHoldingNode() const
+{
+    QMutexLocker k(&_imp->nodeIsRenderingMutex);
+
+    return _imp->nodeIsRendering;
 }
 
 bool
@@ -11038,6 +11060,93 @@ Node::releaseRenderStartsForEdit()
     if (--_imp->renderStartsHeldByEdits == 0) {
         _imp->nodeIsDequeuingCond.wakeAll();
     }
+}
+
+bool
+Node::areAllRendersHoldingNodeAborted() const
+{
+    QMutexLocker k(&_imp->nodeIsRenderingMutex);
+
+    if (_imp->renderHolders.empty()) {
+        return false;
+    }
+    for (std::list<std::pair<const AbortableRenderInfo*, AbortableRenderInfoWPtr>>::const_iterator it = _imp->renderHolders.begin(); it != _imp->renderHolders.end(); ++it) {
+        const AbortableRenderInfoPtr info = it->second.lock();
+        if (!info || !info->isAborted()) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+Node::letRendersThroughDequeue()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+
+    if (++_imp->rendersLetThroughDequeue == 1) {
+        _imp->nodeIsDequeuingCond.wakeAll();
+    }
+}
+
+void
+Node::stopLettingRendersThroughDequeue()
+{
+    QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+
+    assert(_imp->rendersLetThroughDequeue > 0);
+    if (_imp->rendersLetThroughDequeue > 0) {
+        --_imp->rendersLetThroughDequeue;
+    }
+}
+
+void
+Node::holdRenderStartsWhileRendering()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+
+    ++_imp->renderStartsHeldByEdits;
+}
+
+bool
+Node::hasQueuedActions(bool* outputsOnly) const
+{
+    if (outputsOnly) {
+        *outputsOnly = false;
+    }
+    {
+        QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+        if (_imp->actionsQueued) {
+            return true;
+        }
+    }
+
+    // A queued output edit leaves actionsQueued alone, so that it aborts no viewer render.
+    bool queued;
+    {
+        QMutexLocker k(&_imp->outputsMutex);
+        queued = (_imp->outputs.size() != _imp->guiOutputs.size());
+        NodesWList::const_iterator gui = _imp->guiOutputs.begin();
+        for (NodesWList::const_iterator it = _imp->outputs.begin(); !queued && it != _imp->outputs.end(); ++it, ++gui) {
+            queued = (it->lock() != gui->lock());
+        }
+    }
+    if (outputsOnly) {
+        *outputsOnly = queued;
+    }
+
+    return queued;
+}
+
+bool
+Node::isDequeuingActions() const
+{
+    QMutexLocker k(&_imp->nodeIsDequeuingMutex);
+
+    return _imp->nodeIsDequeuing;
 }
 
 void

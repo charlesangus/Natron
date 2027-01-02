@@ -259,9 +259,11 @@ public:
         , nodeIsDequeuing(false)
         , actionsQueued(false)
         , renderStartsHeldByEdits(0)
+        , rendersLetThroughDequeue(0)
         , nodeIsDequeuingMutex()
         , nodeIsDequeuingCond()
         , nodeIsRendering(0)
+        , renderHolders()
         , nodeIsRenderingMutex()
         , persistentMessage()
         , persistentMessageType(0)
@@ -634,11 +636,19 @@ public:
     bool actionsQueued;
     // Main-thread edits holding back render starts on other threads; protected by nodeIsDequeuingMutex
     int renderStartsHeldByEdits;
+    // Above zero while a render started from a callback of the dequeue in progress runs: the dequeue
+    // cannot end before that render does, so its threads do not wait for it. Protected by
+    // nodeIsDequeuingMutex
+    int rendersLetThroughDequeue;
     QMutex nodeIsDequeuingMutex;
     QWaitCondition nodeIsDequeuingCond;
 
     ///Counter counting how many parallel renders are active on the node
     int nodeIsRendering;
+    // One entry per render counted in nodeIsRendering: the render passed to setNodeIsRendering(), by
+    // address to find it again and weakly to ask whether it was aborted. Protected by
+    // nodeIsRenderingMutex
+    std::list<std::pair<const AbortableRenderInfo*, AbortableRenderInfoWPtr>> renderHolders;
     mutable QMutex nodeIsRenderingMutex;
     QString persistentMessage;
     int persistentMessageType;

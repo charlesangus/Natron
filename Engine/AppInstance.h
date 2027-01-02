@@ -994,6 +994,40 @@ public:
     }
 };
 
+/**
+ * @brief Applies, on construction, the values and connections queued on the nodes the writers
+ * read because renders held those nodes, so that a render started while the object lives reads
+ * every edit made before it. The wait for the renders holding a node is bounded: when it runs out,
+ * nothing more is applied, the error is logged, the render is marked failed and succeeded() is
+ * false. Safe to construct from a callback of a dequeue in progress, which it does not wait for.
+ *
+ * Only on the main thread, with the Python lock released. Elsewhere it does nothing.
+ **/
+class QueuedEditsFlush {
+public:
+    explicit QueuedEditsFlush(const std::list<AppInstance::RenderWork>& writers);
+
+    ~QueuedEditsFlush();
+
+    QueuedEditsFlush(const QueuedEditsFlush&) = delete;
+    QueuedEditsFlush& operator=(const QueuedEditsFlush&) = delete;
+
+    bool succeeded() const
+    {
+        return _error.empty();
+    }
+
+    const std::string& getError() const
+    {
+        return _error;
+    }
+
+private:
+    std::vector<NodePtr> _suspendedHolds;
+    std::vector<NodePtr> _dequeuesLetThrough;
+    std::string _error;
+};
+
 class ApplyingGraphOpsFlag_RAII {
     AppInstanceWPtr _app;
 

@@ -40,11 +40,13 @@
 #include <sstream> // stringstream
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -53,6 +55,7 @@
 #include <QSettings>
 #include <QStringList>
 #include <QTextStream>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
@@ -72,6 +75,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Global/QtCompat.h" // removeFileExtension
 #include "Global/PythonUtils.h"
 
+#include "Engine/AbortWatchdog.h"
 #include "Engine/BlockingBackgroundRender.h"
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
@@ -80,6 +84,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/FileDownloader.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupOutput.h"
+#include "Engine/IsolatedJob.h"
 #include "Engine/KnobFile.h"
 #include "Engine/LiveSession/SessionClient.h"
 #include "Engine/LiveSession/SessionHost.h"
@@ -2671,6 +2676,174 @@ void
 AppInstance::renderForeground(const std::list<RenderWork>& writers)
 {
     startWritersRendering(eRenderModeBlocking, writers);
+}
+
+namespace {
+// The nodes whose render starts a QueuedEditsFlush holds while it applies their queue, innermost
+// last. Only touched on the main thread.
+std::vector<NodePtr>&
+flushHeldNodes()
+{
+    static std::vector<NodePtr> nodes;
+
+    return nodes;
+}
+
+// A render that was not aborted, such as a Write's frame, may rightly take far longer than an
+// aborted one is given to end, so the wait for it is this many times as long.
+const int kUnabortedRenderWaitFactor = 60;
+
+// A render can still get the node between the wait and the dequeue, as one started on the main
+// thread does not wait for the hold, leaving the queue in place: the wait is then tried again.
+const int kDequeueAttempts = 3;
+
+// Called with the node's render starts held, so the renders it waits for are the ones that
+// already hold the node, and their number only falls, apart from an aborted render that passes
+// the hold on its way out. The window restarts only when that number reaches a new low, so the
+// whole wait is at most one window per render holding the node when it began. On a timeout,
+// *windowMs is the window that ran out.
+// The main thread runs no event loop meanwhile, so a holder that needs it to end, such as a Write
+// frame waiting for the curves that drive its parameters to be published, only ends once the
+// window runs out and the render fails.
+bool
+waitForNodeRendersToEnd(const NodePtr& node,
+                        bool abortViewers,
+                        qint64* windowMs)
+{
+    int fewestHolders = node->getNRendersHoldingNode();
+    if (fewestHolders == 0) {
+        return true;
+    }
+    EffectInstancePtr effect = node->getEffectInstance();
+    if (abortViewers && effect) {
+        effect->abortViewerRendersForEdit();
+    }
+    const qint64 abortedWindowMs = AbortWatchdog::getTimeoutMs();
+    const qint64 unabortedWindowMs = abortedWindowMs * kUnabortedRenderWaitFactor;
+    QElapsedTimer sinceProgress;
+    sinceProgress.start();
+    for (;;) {
+        const int holders = node->getNRendersHoldingNode();
+        if (holders == 0) {
+            return true;
+        }
+        if (holders < fewestHolders) {
+            fewestHolders = holders;
+            sinceProgress.restart();
+        }
+        // Only a viewer render is aborted for an edit: a preview's or a Write's frame is not, and
+        // is given the long window whatever renders downstream.
+        *windowMs = node->areAllRendersHoldingNodeAborted() ? abortedWindowMs : unabortedWindowMs;
+        if (sinceProgress.elapsed() > *windowMs) {
+            return false;
+        }
+        QThread::msleep(1);
+    }
+}
+
+bool
+applyQueuedEdits(const NodePtr& node,
+                 std::string* error)
+{
+    if (!node->hasQueuedActions() || node->isDequeuingActions()) {
+        return true;
+    }
+    node->holdRenderStartsWhileRendering();
+    bool applied = false;
+    bool timedOut = false;
+    qint64 windowMs = 0;
+    for (int attempt = 0; attempt < kDequeueAttempts; ++attempt) {
+        // As in dequeueActions(), an output edit alone aborts no viewer render: their current
+        // frames are waited for instead.
+        bool outputsOnly = false;
+        node->hasQueuedActions(&outputsOnly);
+        if (!waitForNodeRendersToEnd(node, !outputsOnly, &windowMs)) {
+            timedOut = true;
+            break;
+        }
+        flushHeldNodes().push_back(node);
+        node->dequeueActions();
+        flushHeldNodes().pop_back();
+        if (!node->hasQueuedActions()) {
+            applied = true;
+            break;
+        }
+    }
+    node->releaseRenderStartsForEdit();
+    if (timedOut) {
+        *error = AppInstance::tr("Nothing was rendered: a render of %1 made no progress for %2 ms, so the edits made to it before the render could not be applied.")
+                     .arg(QString::fromUtf8(node->getFullyQualifiedName().c_str()))
+                     .arg(windowMs)
+                     .toStdString();
+    } else if (!applied) {
+        *error = AppInstance::tr("Nothing was rendered: renders of %1 kept starting while the edits made to it before the render were being applied.")
+                     .arg(QString::fromUtf8(node->getFullyQualifiedName().c_str()))
+                     .toStdString();
+    }
+
+    return applied;
+}
+} // namespace
+
+QueuedEditsFlush::QueuedEditsFlush(const std::list<AppInstance::RenderWork>& writers)
+    : _suspendedHolds()
+    , _dequeuesLetThrough()
+    , _error()
+{
+    if (!qApp || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+
+    // Called from a callback of an outer flush's dequeueActions(): the render about to start
+    // reads the nodes that flush holds on other threads, which would wait for it forever.
+    _suspendedHolds.swap(flushHeldNodes());
+    for (std::vector<NodePtr>::const_iterator it = _suspendedHolds.begin(); it != _suspendedHolds.end(); ++it) {
+        (*it)->releaseRenderStartsForEdit();
+    }
+
+    std::list<NodePtr> roots;
+    for (std::list<AppInstance::RenderWork>::const_iterator it = writers.begin(); it != writers.end(); ++it) {
+        if (it->writer) {
+            roots.push_back(it->writer->getNode());
+        }
+    }
+
+    // Applying one node's edits can queue another's, through its callbacks, so the tree is walked
+    // twice.
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<NodePtr> nodes;
+        IsolatedJob::collectReadNodes(roots, true, &nodes);
+        for (std::vector<NodePtr>::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+            // Only the main thread dequeues, so a node dequeuing now does so further up this call
+            // stack, and cannot end before the render does.
+            if ((*it)->isDequeuingActions()) {
+                if (std::find(_dequeuesLetThrough.begin(), _dequeuesLetThrough.end(), *it) == _dequeuesLetThrough.end()) {
+                    (*it)->letRendersThroughDequeue();
+                    _dequeuesLetThrough.push_back(*it);
+                }
+                continue;
+            }
+            if (!applyQueuedEdits(*it, &_error)) {
+                appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Render"), QDateTime::currentDateTime(), QString::fromUtf8(_error.c_str()));
+                appPTR->setRenderFailed();
+
+                return;
+            }
+        }
+    }
+}
+
+QueuedEditsFlush::~QueuedEditsFlush()
+{
+    for (std::vector<NodePtr>::const_iterator it = _dequeuesLetThrough.begin(); it != _dequeuesLetThrough.end(); ++it) {
+        (*it)->stopLettingRendersThroughDequeue();
+    }
+    for (std::vector<NodePtr>::const_iterator it = _suspendedHolds.begin(); it != _suspendedHolds.end(); ++it) {
+        (*it)->holdRenderStartsWhileRendering();
+    }
+    if (!_suspendedHolds.empty()) {
+        flushHeldNodes().swap(_suspendedHolds);
+    }
 }
 
 void

@@ -2217,12 +2217,33 @@ public:
      **/
     void setNodeIsRendering(std::list<NodeWPtr>& nodes,
                             const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
-    void unsetNodeIsRendering();
+    /** @brief startedBy: the render given to setNodeIsRendering(), NULL if none was. */
+    void unsetNodeIsRendering(const AbortableRenderInfo* startedBy = NULL);
 
     /**
      * @brief Returns true if the parallel render args thread-storage is set
      **/
     bool isNodeRendering() const;
+
+    /**
+     * @brief The number of renders that hold the node, each counted once however many times it
+     * reads the node.
+     **/
+    int getNRendersHoldingNode() const;
+
+    /**
+     * @brief True while renders hold the node and each was given to setNodeIsRendering() with an
+     * AbortableRenderInfo that is now aborted. False when none holds it.
+     **/
+    bool areAllRendersHoldingNodeAborted() const;
+
+    /**
+     * @brief For a render started on the main thread from a callback of this node's
+     * dequeueActions(), which cannot return before the render ends: its threads stop waiting for
+     * the dequeue until stopLettingRendersThroughDequeue(). Calls nest.
+     **/
+    void letRendersThroughDequeue();
+    void stopLettingRendersThroughDequeue();
 
     /**
      * @brief For a main-thread edit of the state renders read, made only while no render holds
@@ -2232,6 +2253,24 @@ public:
      **/
     bool holdRenderStartsForEdit();
     void releaseRenderStartsForEdit();
+
+    /**
+     * @brief holdRenderStartsForEdit() even while renders hold the node, for a caller that then
+     * waits for them to end before editing. Ended by releaseRenderStartsForEdit().
+     **/
+    void holdRenderStartsWhileRendering();
+
+    /**
+     * @brief True while an edit queued because the node was rendering, of its values, inputs or
+     * outputs, waits to be applied by dequeueActions(). outputsOnly, when given, is set to whether
+     * the outputs are all that is queued.
+     **/
+    bool hasQueuedActions(bool* outputsOnly = NULL) const;
+
+    /**
+     * @brief True while dequeueActions() applies the queued edits.
+     **/
+    bool isDequeuingActions() const;
 
     /**
      * @brief Records that an edit was queued because the node was rendering, so a dequeue
@@ -3485,6 +3524,7 @@ class RenderingFlagSetter
 {
     NodeWPtr node;
     std::list<NodeWPtr> nodes;
+    const AbortableRenderInfo* startedBy;
 
 public:
     /** @brief started: the render setting the flag, marked as started once it holds each node. */

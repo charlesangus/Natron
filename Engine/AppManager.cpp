@@ -2150,6 +2150,14 @@ AppManager::hasRenderFailed() const
     return _imp->renderFailed;
 }
 
+void
+AppManager::clearRenderFailedForTesting()
+{
+    QMutexLocker k(&_imp->renderFailedMutex);
+
+    _imp->renderFailed = false;
+}
+
 bool
 AppManager::isLoaded() const
 {

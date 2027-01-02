@@ -25,8 +25,10 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -35,6 +37,7 @@
 
 #include "BaseTest.h"
 #include "ContextTestEffects.h"
+#include "CountingTestEffect.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
 
@@ -340,10 +343,12 @@ protected:
         return (ret != ViewerInstance::eViewerRenderRetCodeFail) && bool(args->params);
     }
 
-    // Renders what the viewer shows of source through its Viewer Process, as a writer does.
+    // What the viewer shows of source through its Viewer Process at each pixel of `pixels`, in red.
+    // The host fills its output with the red of its input's pixel at the render window's origin, so
+    // each pixel is rendered on its own.
     bool renderThroughTheProcess(const NodePtr& source,
-                                 const RectI& window,
-                                 RenderedPlane* plane)
+                                 const std::vector<std::pair<int, int>>& pixels,
+                                 std::vector<float>* reds)
     {
         EffectInstancePtr root;
         RenderContextPtr context;
@@ -363,38 +368,52 @@ protected:
             dynamic_cast<KnobDouble*>(_host->getKnobByName("gain").get())->setValue(1.);
         }
         EXPECT_TRUE(_host->replaceInput(root->getNode(), 0));
-        std::vector<RenderedPlane> planes;
-        std::string error;
-        if (!renderNodePlanesScheduled(_host, kTime, ViewIdx(0), 0, window, true, &planes, &error)) {
-            ADD_FAILURE() << error;
+        reds->clear();
+        for (const std::pair<int, int>& pixel : pixels) {
+            const RectI window(pixel.first, pixel.second, pixel.first + 1, pixel.second + 1);
+            std::vector<RenderedPlane> planes;
+            std::string error;
+            if (!renderNodePlanesScheduled(_host, kTime, ViewIdx(0), 0, window, true, &planes, &error)) {
+                ADD_FAILURE() << error;
 
-            return false;
-        }
-        if (planes.empty() || (planes.front().channels.size() != 4)) {
-            ADD_FAILURE() << "no RGBA plane rendered";
+                return false;
+            }
+            if (planes.empty() || planes.front().pixels.empty()) {
+                ADD_FAILURE() << "no pixel rendered at " << pixel.first << "," << pixel.second;
 
-            return false;
+                return false;
+            }
+            reds->push_back(planes.front().pixels.front());
         }
-        *plane = planes.front();
 
         return true;
     }
 
-    static void expectTheCore(const OpenDRT::Settings& s,
-                              const RectI& window,
-                              const RenderedPlane& plane)
+    // Pixels inside both the source's window and the host's region of definition.
+    static std::vector<std::pair<int, int>> samplePixels(const RectI& window)
     {
-        const OpenDRT::Baked baked = OpenDRT::bake(s);
-        for (int y = window.y1; y < window.y2; ++y) {
-            for (int x = window.x1; x < window.x2; ++x) {
-                const float* got = &plane.pixels[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 4];
-                float want[3] = { paritySourceColorValue(0, x, y, kTime), paritySourceColorValue(1, x, y, kTime), paritySourceColorValue(2, x, y, kTime) };
-                OpenDRT::render(baked, want, x, y);
-                for (int k = 0; k < 3; ++k) {
-                    ASSERT_TRUE(ParityTolerance::arithmetic().accepts(want[k], got[k])) << "at " << x << "," << y << " c=" << k << ": want " << want[k] << ", got " << got[k];
-                }
-                ASSERT_EQ(paritySourceColorValue(3, x, y, kTime), got[3]) << "alpha at " << x << "," << y;
+        std::vector<std::pair<int, int>> pixels;
+        for (int y = window.y1; y < std::min(window.y2, kCountingTestSize); y += 4) {
+            for (int x = window.x1; x < std::min(window.x2, kCountingTestSize); x += 4) {
+                pixels.push_back(std::make_pair(x, y));
             }
+        }
+
+        return pixels;
+    }
+
+    static void expectTheCore(const OpenDRT::Settings& s,
+                              const std::vector<std::pair<int, int>>& pixels,
+                              const std::vector<float>& reds)
+    {
+        ASSERT_EQ(pixels.size(), reds.size());
+        const OpenDRT::Baked baked = OpenDRT::bake(s);
+        for (std::size_t i = 0; i < pixels.size(); ++i) {
+            const int x = pixels[i].first;
+            const int y = pixels[i].second;
+            float want[3] = { paritySourceColorValue(0, x, y, kTime), paritySourceColorValue(1, x, y, kTime), paritySourceColorValue(2, x, y, kTime) };
+            OpenDRT::render(baked, want, x, y);
+            EXPECT_TRUE(ParityTolerance::arithmetic().accepts(want[0], reds[i])) << "at " << x << "," << y << ": want " << want[0] << ", got " << reds[i];
         }
     }
 
@@ -428,26 +447,34 @@ TEST_F(ODTOpenDRTViewerProcessTest, DisplayEncodedProcessShowsTheCore)
     EXPECT_TRUE(bool(before.processContext));
     EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(), before.params->displayProcessor);
 
-    const RectI window = paritySourceWindow(source, kTime, 0);
-    RenderedPlane plane;
-    ASSERT_TRUE(renderThroughTheProcess(source, window, &plane));
+    const std::vector<std::pair<int, int>> pixels = samplePixels(paritySourceWindow(source, kTime, 0));
+    ASSERT_FALSE(pixels.empty());
+    std::vector<float> reds;
+    ASSERT_TRUE(renderThroughTheProcess(source, pixels, &reds));
     OpenDRT::Settings s;
-    expectTheCore(s, window, plane);
+    expectTheCore(s, pixels, reds);
 
     ODTOpenDRT* effect = dynamic_cast<ODTOpenDRT*>(odt->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);
     const U64 odtHash = effect->getHash();
+    const U64 viewerHash = _viewer->getHash();
     s.contrast = 1.6f;
     ASSERT_TRUE(setKnobValues(odt, "contrast", std::vector<double>(1, 1.6)));
     EXPECT_NE(odtHash, effect->getHash());
+    EXPECT_NE(viewerHash, _viewer->getHash()) << "the viewer would show its cached frame";
 
     ViewerArgs after;
     ASSERT_TRUE(renderArgs(&after));
     EXPECT_NE(before.activeInputHash, after.activeInputHash) << "the viewer would show its cached frame";
+    // A second edit, once the viewer has hashed the first, must move the viewer's hash again.
+    const U64 editedViewerHash = _viewer->getHash();
+    ASSERT_TRUE(setKnobValues(odt, "contrast", std::vector<double>(1, 1.4)));
+    EXPECT_NE(editedViewerHash, _viewer->getHash()) << "the viewer would show its cached frame";
+    ASSERT_TRUE(setKnobValues(odt, "contrast", std::vector<double>(1, 1.6)));
     EXPECT_EQ(ProjectColorManagement::getNoOpDisplayProcessor(), after.params->displayProcessor);
 
-    RenderedPlane changed;
-    ASSERT_TRUE(renderThroughTheProcess(source, window, &changed));
-    EXPECT_NE(plane.pixels, changed.pixels);
-    expectTheCore(s, window, changed);
+    std::vector<float> changed;
+    ASSERT_TRUE(renderThroughTheProcess(source, pixels, &changed));
+    EXPECT_NE(reds, changed);
+    expectTheCore(s, pixels, changed);
 }

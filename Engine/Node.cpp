@@ -1873,6 +1873,9 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         if (redirects && (std::find(passedThrough.begin(), passedThrough.end(), output.get()) == passedThrough.end())) {
             passedThrough.push_back(output.get());
             output->appendOutputsThroughOneRedirection(dependents);
+            // A viewer showing a Viewer Process folds in what feeds the group's Output, not the
+            // Output, so it is a dependent past the Output too.
+            output->appendOffGraphViewers(dependents);
             if (const EffectInstancePtr outputEffect = output->_imp->effectForWorker()) {
                 outputEffect->appendHashLeafDependents(leaves);
             }

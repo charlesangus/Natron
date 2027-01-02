@@ -10,10 +10,11 @@ the viewer shows the Constant through it. Sections:
   - display encoded: with Process Output set to Display Encoded, the mean of a 129x65 block at the
     viewer centre equals the reference node's code values, read by a Ctrl point pick, within
     MEAN_CODE_TOLERANCE of an 8-bit code;
-  - overlay: Tonescale Overlay on brightens a run of rows in one viewer column; the brightest
-    pixel there equals the reference node's overlay value within OVERLAY_CODE_TOLERANCE;
-  - drag: dragging the Contrast slider in the process node's panel changes the knob, and the
-    viewer repaints within POLL_TIMEOUT_S.
+  - overlay: Tonescale Overlay on brightens a run of rows in one viewer column; around the
+    brightest row the column matches the reference node's, drawn through the same viewer with the
+    process node disabled, within OVERLAY_CODE_TOLERANCE;
+  - drag: on a brighter Constant, dragging the Contrast slider in the process node's panel changes
+    the knob, and the viewer repaints within POLL_TIMEOUT_S.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m1019_odt_opendrt.py [natron-binary]
 Screenshots (m1019-*.png) and results.txt go to $NATRON_GUI_TEST_OUT.
@@ -36,8 +37,9 @@ BLOCK_HALF_WIDTH = 64
 BLOCK_HALF_HEIGHT = 32
 MEAN_TOLERANCE = 0.05
 MEAN_CODE_TOLERANCE = 1.5
-# A single pixel on the curve: it dithers by a code, and the line's edge moves with the GPU's ulps.
+# The curve's pixels dither by a code, and the line's edge moves with the GPU's ulps.
 OVERLAY_CODE_TOLERANCE = 8.0
+OVERLAY_ROW_SLACK = 3
 OVERLAY_MIN_LIFT = 30.0
 OVERLAY_COLUMN = 0.3
 REPAINT_MIN_CHANGE = 2.0
@@ -54,6 +56,8 @@ LABEL = "ODT OpenDRT"
 UMBRA = "look6"
 UMBRA_VALUES = {"contrast": 1.8, "toe": 0.001, "offset": 0.015}
 SOURCE = (0.30, 0.18, 0.08)
+# SOURCE sits near the tonescale's middle-grey pivot, where Contrast barely moves the picture.
+DRAG_SOURCE = (1.5, 0.9, 0.4)
 
 try:
     import NatronEngine
@@ -196,6 +200,17 @@ try:
             c = image.pixelColor(origin.x() + x, origin.y() + y)
             out.append((c.red(), c.green(), c.blue()))
         return out
+
+    def settled_column(gl, x):
+        """Waits until two grabs of column x in a row agree within a dithered code and returns the last."""
+        last = None
+        for _ in range(int(POLL_TIMEOUT_S * 1000 / RENDER_MS)):
+            yield ("sleep", RENDER_MS)
+            now = column(gl, x)
+            if last is not None and max(difference(a, b) for a, b in zip(now, last)) <= 1:
+                return now
+            last = now
+        return last
 
     def difference(a, b):
         if a is None or b is None:
@@ -412,26 +427,41 @@ try:
             return max(sum(now[y]) - sum(plain[y]) for y in range(len(plain))) / 3.0 > OVERLAY_MIN_LIFT
 
         drawn = yield ("until", lifted, POLL_TIMEOUT_S)
-        yield ("sleep", RENDER_MS)
-        curve = column(gl, x)
+        curve = yield from settled_column(gl, x)
         gt.shot("m1019-overlay.png")
         lift = [(sum(curve[y]) - sum(plain[y])) / 3.0 for y in range(len(plain))]
         row = max(range(len(lift)), key=lambda y: lift[y])
         check(drawn and lift[row] > OVERLAY_MIN_LIFT,
               "Tonescale Overlay draws the curve across column %d (largest lift %.1f codes at row %d)" % (x, lift[row], row))
+        # A point pick reads one texel, but the zoomed-out viewer filters the thin curve across
+        # neighbouring texels. The reference is drawn through the same viewer instead: with the
+        # process node disabled, the group passes the reference's codes through unchanged.
+        # The node is disabled before the switch, as the input switch is what makes the viewer
+        # render again.
+        bypass = param(process, "disableNode")
+        bypass.setValue(True)
         show_on_viewer(viewer, reference)
-        on_curve = yield from stable_pick(gl, QPointF(x, row), "reference ODT OpenDRT overlay at (%d, %d)" % (x, row))
-        require(on_curve is not None, "a Ctrl point pick reads the reference overlay")
-        want = tuple(c * 255.0 for c in on_curve)
-        check(0.0 <= difference(curve[row], want) <= OVERLAY_CODE_TOLERANCE,
-              "the on-curve viewer pixel shows the node's overlay within %g codes (pixel %r, want %r)"
-              % (OVERLAY_CODE_TOLERANCE, curve[row], tuple(round(v, 2) for v in want)))
+        expected = yield from settled_column(gl, x)
+        gt.shot("m1019-overlay-reference.png")
+        bypass.setValue(False)
+        bypass = None
+        ref_lift = [(sum(expected[y]) - sum(plain[y])) / 3.0 for y in range(len(plain))]
+        ref_row = max(range(len(ref_lift)), key=lambda y: ref_lift[y])
+        check(abs(ref_row - row) <= OVERLAY_ROW_SLACK,
+              "the process draws the curve on the reference's row in column %d (row %d, reference %d)" % (x, row, ref_row))
+        rows = range(max(0, row - OVERLAY_ROW_SLACK), min(len(curve), row + OVERLAY_ROW_SLACK + 1))
+        worst = max(difference(curve[y], expected[y]) for y in rows)
+        check(worst <= OVERLAY_CODE_TOLERANCE,
+              "the on-curve viewer pixels match the reference's overlay within %g codes (worst %g; at row %d %r, want %r)"
+              % (OVERLAY_CODE_TOLERANCE, worst, row, curve[row], expected[row]))
         plain = None
         curve = None
+        expected = None
 
         gt.section("drag")
         param(process, "tonescaleOverlay").set(False)
         param(reference, "tonescaleOverlay").set(False)
+        param(constant, "color").set(DRAG_SOURCE[0], DRAG_SOURCE[1], DRAG_SOURCE[2], 1.0)
         show_on_viewer(viewer, constant)
         before = yield from settled_mean(gl)
         panel = opendrt_panel()
@@ -441,15 +471,18 @@ try:
         tabs = None
         yield ("sleep", SETTLE_MS)
         slider = slider_of(panel, "Contrast")
-        panel = None
         require(slider is not None, "the Tonescale tab shows the Contrast slider")
         contrast = param(process, "contrast")
         start_value = contrast.get()
-        yield from drag(slider, slider.width() * 0.15, slider.width() * 0.9)
+        # The slider's wrapper dies with the panel's, so the panel is held until the drag ends.
+        # The press jumps to the value under it and the moves add to it, so dragging down from the
+        # Umbra value's end of the track lowers Contrast by most of its range.
+        yield from drag(slider, slider.width() * 0.9, slider.width() * 0.05)
         slider = None
+        panel = None
         dragged_value = contrast.get()
         contrast = None
-        check(abs(dragged_value - start_value) > 0.05,
+        check(abs(dragged_value - start_value) > 0.3,
               "dragging the Contrast slider changes Contrast (%.4f to %.4f)" % (start_value, dragged_value))
         repainted = yield ("until", lambda: difference(centre_block_mean(gl), before) > REPAINT_MIN_CHANGE, POLL_TIMEOUT_S)
         after = centre_block_mean(gl)

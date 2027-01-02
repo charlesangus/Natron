@@ -328,9 +328,9 @@ TEST_F(NativeODTOpenDRTGpuTest, TonescalePresetsMatchCpuAndDctl)
     EXPECT_EQ(0, dctlStats.failures);
 }
 
-// The overlay over a format whose origin is not at zero, rendered tile by tile at full and half
-// render scale: each tile's pixels are placed in format coordinates as the CPU row places them,
-// and at full scale as the DCTL draws them. Under PQ the GPU's rounding in the curve's value moves
+// The overlay rendered tile by tile at full and half render scale: each tile's pixels are placed
+// in format coordinates as the CPU row places them, and at full scale as the DCTL draws them. A
+// project format holds only a size, so its origin is always zero. Under PQ the GPU's rounding in the curve's value moves
 // the line's edge pixels by an amount that grows with the frame height, so the format is kept
 // small enough for the GPU overlay tolerance.
 TEST_F(NativeODTOpenDRTGpuTest, OverlayMatchesCpuAndDctlAtTiledRoi)
@@ -339,17 +339,16 @@ TEST_F(NativeODTOpenDRTGpuTest, OverlayMatchesCpuAndDctlAtTiledRoi)
     if (!createRuntime(runtime)) {
         return;
     }
-    const int formatX1 = 10;
-    const int formatY1 = 20;
     const int formatWidth = 200;
     const int formatHeight = 100;
     ProjectPtr project = getApp()->getProject();
-    project->setAutoSetProjectFormatEnabled(false);
-    project->setOrAddProjectFormat(Format(formatX1, formatY1, formatX1 + formatWidth, formatY1 + formatHeight, "odtOpenDrtGpuOverlay", 1.));
+    project->reset(false, true);
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, formatWidth, formatHeight, "odtOpenDrtGpuOverlay", 1.));
     Format format;
     project->getProjectDefaultFormat(&format);
-    ASSERT_EQ(formatX1, format.x1);
-    ASSERT_EQ(formatY1, format.y1);
+    ASSERT_EQ(0, format.x1);
+    ASSERT_EQ(0, format.y1);
     ASSERT_EQ(formatWidth, format.width());
     ASSERT_EQ(formatHeight, format.height());
 
@@ -428,7 +427,7 @@ TEST_F(NativeODTOpenDRTGpuTest, OverlayMatchesCpuAndDctlAtTiledRoi)
                                     expectPixelMatches(s, dctl::make_float3(cpu[i], cpu[i + 1], cpu[i + 2]), gpu, cpuStats, at + " against the CPU");
                                     if (level == 0) {
                                         // Resolve counts rows from the top of the frame.
-                                        const dctl::float3 want = preset.evaluateAt(formatWidth, formatHeight, x - formatX1, formatHeight - 1 - (y - formatY1), in);
+                                        const dctl::float3 want = preset.evaluateAt(formatWidth, formatHeight, x, formatHeight - 1 - y, in);
                                         expectPixelMatches(s, want, gpu, dctlStats, at + " against the DCTL");
                                         if (std::fabs(want.y - background.y) > 0.25f) {
                                             ++onCurve;

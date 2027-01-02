@@ -40,6 +40,10 @@ NATRON_NAMESPACE_ENTER
 // measured: 2.5e-6 for the power and HLG encodings and 1.2e-5 for PQ, where 1.0 is 10000 nits.
 inline const ParityTolerance kOpenDRTCpuTolerance = ParityTolerance::make(0., 3e-6);
 inline const ParityTolerance kOpenDRTCpuPqTolerance = ParityTolerance::make(0., 2e-5);
+// Log-encoded inputs near the top of their code range decode to hundreds or more, where that matrix
+// rounding is larger in absolute terms and the look's modules carry it to a channel the tonescale
+// holds near the display maximum. Worst measured, with the Standard look: 5.3e-6.
+inline const ParityTolerance kOpenDRTCpuLogInputTolerance = ParityTolerance::make(0., 1e-5);
 
 // Without the clamp, negative achromatic inputs keep their RGB ratios of -1 through the purity
 // lerp. Their hue is undefined, so the input rounding moves the hue windows that weight the purity
@@ -58,6 +62,9 @@ openDrtCpuTolerance(const OpenDRT::Settings& s)
     }
     if (s.displayEotf == OpenDRT::DisplayEotf::PQ) {
         return s.tonescaleOverlay ? kOpenDRTOverlayPqTolerance : kOpenDRTCpuPqTolerance;
+    }
+    if (s.inputTransferFunction != OpenDRT::InputTransfer::Linear) {
+        return kOpenDRTCpuLogInputTolerance;
     }
     return kOpenDRTCpuTolerance;
 }

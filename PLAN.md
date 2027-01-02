@@ -1301,6 +1301,7 @@ future core work has solid ground to build on.
 | M1229 | Main Thread Never Waits On Storm GL | todo | - |  | E30 | F60 |  | [M1229-main-thread-never-waits-on-storm-gl.md](PLAN/MILESTONES/M1229-main-thread-never-waits-on-storm-gl.md) |
 | M1230 | Trustworthy Viewer Profile Counters | todo | - |  | E30 | F60 |  | [M1230-trustworthy-viewer-profile-counters.md](PLAN/MILESTONES/M1230-trustworthy-viewer-profile-counters.md) |
 | M1231 | PyroSolver Spill Writes Outside Commit Lock | todo | M920 |  |  |  |  | [M1231-pyrosolver-spill-writes-outside-commit-lock.md](PLAN/MILESTONES/M1231-pyrosolver-spill-writes-outside-commit-lock.md) |
+| M1232 | Render Output Edge Mode Black | todo | - |  |  |  |  | [M1232-render-output-edge-mode-black.md](PLAN/MILESTONES/M1232-render-output-edge-mode-black.md) |
 
 # Epics
 

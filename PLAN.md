@@ -891,7 +891,7 @@ future core work has solid ground to build on.
 | M795 | Instance Primvars In Delegates | todo | - |  | E30 |  | | [M795-instance-primvars-in-delegates.md](PLAN/MILESTONES/M795-instance-primvars-in-delegates.md) |
 | M796 | USDConstraint Point On Surface | doing | M577, M783 | natron-executor-5 | E30 | F50 | | [M796-usdconstraint-point-on-surface.md](PLAN/MILESTONES/M796-usdconstraint-point-on-surface.md) |
 | M797 | Cycles Preview Surface Displacement | todo | - |  | E30 |  | | [M797-cycles-preview-surface-displacement.md](PLAN/MILESTONES/M797-cycles-preview-surface-displacement.md) |
-| M798 | Forest Scale Viewer Benchmark | doing | M679 | natron-executor-3 | E30 | F60 | | [M798-forest-scale-viewer-benchmark.md](PLAN/MILESTONES/M798-forest-scale-viewer-benchmark.md) |
+| M798 | Forest Scale Viewer Benchmark | blocked | M679 | natron-executor-3 | E30 | F60 | | [M798-forest-scale-viewer-benchmark.md](PLAN/MILESTONES/M798-forest-scale-viewer-benchmark.md) |
 | M799 | 3D Viewer Camera Gates | todo | - |  | E30 |  | | [M799-3d-viewer-camera-gates.md](PLAN/MILESTONES/M799-3d-viewer-camera-gates.md) |
 | M800 | Shader Network File Knobs | todo | M352 |  | E9 |  |  | [M800-shader-network-file-knobs.md](PLAN/MILESTONES/M800-shader-network-file-knobs.md) |
 | M801 | Shader Network OCIO Colour Knobs | todo | M352 |  | E9 |  |  | [M801-shader-network-ocio-colour-knobs.md](PLAN/MILESTONES/M801-shader-network-ocio-colour-knobs.md) |
@@ -1294,6 +1294,12 @@ future core work has solid ground to build on.
 | M1222 | USDScatterInstances Remove Overlaps | todo | M792, M793 |  |  |  |  | [M1222-usdscatterinstances-remove-overlaps.md](PLAN/MILESTONES/M1222-usdscatterinstances-remove-overlaps.md) |
 | M1223 | Lint On Pushes To Main | doing | - | natron-executor-1 | E2 |  |  | [M1223-lint-on-pushes-to-main.md](PLAN/MILESTONES/M1223-lint-on-pushes-to-main.md) |
 | M1224 | Viewer Process Edits Repaint | doing | - | natron-executor-1 |  |  |  | [M1224-viewer-process-edits-repaint.md](PLAN/MILESTONES/M1224-viewer-process-edits-repaint.md) |
+| M1225 | Viewer Survives Oversized Storm Draws | todo | - |  |  |  |  | [M1225-viewer-survives-oversized-storm-draws.md](PLAN/MILESTONES/M1225-viewer-survives-oversized-storm-draws.md) |
+| M1226 | Budget Counts Shown Purposes | todo | - |  |  |  |  | [M1226-budget-counts-shown-purposes.md](PLAN/MILESTONES/M1226-budget-counts-shown-purposes.md) |
+| M1227 | BBox Mode Sheds Loaded Geometry | todo | - |  |  |  |  | [M1227-bbox-mode-sheds-loaded-geometry.md](PLAN/MILESTONES/M1227-bbox-mode-sheds-loaded-geometry.md) |
+| M1228 | Fast Draw Mode Switch On Heavy Stages | todo | - |  |  |  |  | [M1228-fast-draw-mode-switch-on-heavy-stages.md](PLAN/MILESTONES/M1228-fast-draw-mode-switch-on-heavy-stages.md) |
+| M1229 | Main Thread Never Waits On Storm GL | todo | - |  |  |  |  | [M1229-main-thread-never-waits-on-storm-gl.md](PLAN/MILESTONES/M1229-main-thread-never-waits-on-storm-gl.md) |
+| M1230 | Trustworthy Viewer Profile Counters | todo | - |  |  |  |  | [M1230-trustworthy-viewer-profile-counters.md](PLAN/MILESTONES/M1230-trustworthy-viewer-profile-counters.md) |
 
 # Epics
 
@@ -1413,6 +1419,7 @@ future core work has solid ground to build on.
 # Open questions
 
 
+- **M798 - Forest Scale Viewer Benchmark (natron-executor-3, 2027-01-02):** blocked, not a question: held until M1225 - Viewer Survives Oversized Storm Draws and M1226 - Budget Counts Shown Purposes land (user), then the forest leg is re-run and the report completed. Bench and draft report are on milestone/m798-forest-scale-viewer-benchmark (b09e59ebcf).
 - **M388 - Docs Site Scaffold (natron-executor-3, 2026-12-30):** does the widened UI Tour (sent as rendered sections) meet the second-round feedback, and should the node-graph shots be cropped to the graph pane? On approval the PM merges main, marks PR #684 ready and merges.
 
 

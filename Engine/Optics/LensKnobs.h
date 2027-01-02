@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -61,6 +62,14 @@ struct LensKnobOptions {
     std::string defaultLens = "Classic Designs/dgauss50";
 };
 
+/**
+ * @brief Settings of one kind of node that only its own previews read, such as a defocus node's
+ * f-stop and iris; a provider downcasts to the type it knows and ignores any other.
+ **/
+struct LensPreviewSettings {
+    virtual ~LensPreviewSettings() = default;
+};
+
 // The owning node's trace settings, which the lens browser's previews render with.
 struct LensPreviewContext {
     // A GlassCatalogue vendor name.
@@ -69,6 +78,8 @@ struct LensPreviewContext {
     bool useAspheric = true;
     // Unset when the node has no aperture controls.
     std::optional<ApertureParams> aperture;
+    // Null when the node supplies none (see LensKnobs::setPreviewSettings()).
+    std::shared_ptr<const LensPreviewSettings> settings;
 };
 
 /**
@@ -85,6 +96,8 @@ public:
     // Called on the main thread with the node's lens knob and its settings at the current time; writes
     // the chosen id into the lens knob.
     using BrowseHandler = std::function<void(const KnobStringPtr& lens, const LensPreviewContext& context)>;
+    // Called on the main thread with the node's settings at the reader's time.
+    using PreviewSettingsSource = std::function<std::shared_ptr<const LensPreviewSettings>(const KnobReader& reader)>;
 
     static LensKnobs create(KnobHolder* holder,
                             const KnobPagePtr& page,
@@ -112,6 +125,8 @@ public:
 
     // Lets previewContext() include the node's aperture.
     void setApertureKnobs(const ApertureKnobs& aperture) { _aperture = aperture; }
+    // Lets previewContext() include the node's own settings.
+    void setPreviewSettings(const PreviewSettingsSource& source) { _previewSettings = source; }
     LensPreviewContext previewContext(const KnobReader& reader) const WARN_UNUSED_RETURN;
 
     // Refreshes visibility for lensModel and runs the browse handler for lensBrowse; true when k is one of these knobs.
@@ -133,6 +148,7 @@ private:
     KnobDoubleWPtr _abbeOffset;
     KnobBoolWPtr _useAspheric;
     std::optional<ApertureKnobs> _aperture;
+    PreviewSettingsSource _previewSettings;
 };
 
 } // namespace Optics

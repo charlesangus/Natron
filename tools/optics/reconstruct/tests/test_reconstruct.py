@@ -240,7 +240,7 @@ def _coverage(path):
     return lens, C.measure_coverage(lens, *C.stated_coverage(lens))
 
 
-def test_coverage_fails_a_lens_whose_image_has_no_light_at_the_image_circle():
+def test_coverage_fails_a_lens_whose_table_has_no_light_at_the_image_circle():
     lens, reach = _coverage(DATA / "short-coverage-c40-40mm.zmx")
     assert 0.5 < reach["shortfall"] < 2.0
     assert reach["at"] == pytest.approx((14.4, 0.0), abs=0.05)
@@ -251,7 +251,7 @@ def test_coverage_fails_a_lens_whose_image_has_no_light_at_the_image_circle():
 
 
 @pytest.mark.parametrize("name", ["Technovision/technovision-50mm-f2", "Zeiss/digiprime-7mm-t1.6", "Leitz/prime-50mm-t1.8"])
-def test_coverage_passes_lenses_that_cover_in_full(name):
+def test_coverage_passes_lenses_whose_tables_bake_in_full(name):
     """The last two need a pupil that grows off axis and a stop plane printed inside an element."""
     _, reach = _coverage(HERE.parent.parent / "patent-lenses" / (name + ".zmx"))
     assert reach["shortfall"] == 0
@@ -272,7 +272,7 @@ def _furthest_landing(lens):
     """The furthest image position (mm) along x that any chief ray reaches, by scanning the field
     tangent finely without coverage()'s search."""
     probe = C.Probe(lens, C.stated_coverage(lens)[0])
-    image_z = T.focus_to(lens, C.COVERAGE_FOCUS, "y")
+    image_z = T.focus_to(lens, C.BAKE_FOCUS, "y")
     far, x, step = 0.0, 0.0, 0.0
     with np.errstate(all="ignore"):
         for tangent in np.arange(0.01, 4.0, 0.01):
@@ -334,7 +334,7 @@ def test_coverage_counts_only_rays_that_land_on_the_target(path, covers):
     lens = T.load(path)
     frame, circle = C.stated_coverage(lens)
     probe = C.Probe(lens, frame)
-    image_z = T.focus_to(lens, C.COVERAGE_FOCUS, "y")
+    image_z = T.focus_to(lens, C.BAKE_FOCUS, "y")
     targets = C.coverage_targets(frame, circle, False)
     with np.errstate(all="ignore"):
         gap, rays = C.coverage(probe.tracer, targets, image_z, probe.py, probe.px)

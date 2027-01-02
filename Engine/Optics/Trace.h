@@ -28,6 +28,7 @@
  * Coordinates are the prescription's: mm, first vertex at z = 0, light along +z.
  */
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/PupilTerms.h"
 
 namespace Natron {
 namespace Optics {
@@ -66,11 +68,18 @@ namespace Optics {
         // The largest |xy| / semi-diameter over the lens surfaces the ray crossed (the stop and the
         // image plane excluded): above 1 the ray was vignetted by some element.
         double rrel = 0.;
+        // Bit i is set when the ray crossed lens surface i outside its semi-diameter; surfaces from
+        // 64 on are not recorded. The bokeh tables fit a clip disc to each surface's own rim.
+        std::uint64_t vignettedBy = 0;
         // Where the ray crossed the stop, divided by the stop's semi-diameter. The parsers reject a
         // stop without one; a Prescription built in code with none reports the position in mm.
         // sampleApertureAtStop() (Aperture.h) reads an aperture mask here.
         double stopX = 0.;
         double stopY = 0.;
+        // Where the ray crossed the first surface, divided by that surface's semi-diameter (in mm
+        // when it has none): the position on the front element a front filter is read at.
+        double frontX = 0.;
+        double frontY = 0.;
         // The product of the reflectances at the two bounces; 1 for a sequential trace.
         double reflectance = 1.;
     };
@@ -128,7 +137,15 @@ namespace Optics {
 
         bool intersect(int surface, const Ray& ray, SurfaceHit* hit) const;
 
-        TraceResult traceSequential(const Ray& ray, int wavelengthIndex) const;
+        // With terms, the ray lands on the image plane shifted by the terms' deltaZ for its stop
+        // crossing, from field position (fieldX, fieldY) in frame corners; channel picks the colour
+        // offset (0 red, 1 green, 2 blue). Null or neutral terms trace the unperturbed system.
+        TraceResult traceSequential(const Ray& ray,
+                                    int wavelengthIndex,
+                                    const PupilTerms* terms = nullptr,
+                                    double fieldX = 0.,
+                                    double fieldY = 0.,
+                                    int channel = 1) const;
         TraceResult traceGhost(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
 
     private:
@@ -142,7 +159,7 @@ namespace Optics {
         double _imagePlaneZ = 0.;
         bool _useAspheric = true;
 
-        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
+        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, const PupilTerms* terms, double fieldX, double fieldY, int channel) const;
     };
 
 } // namespace Optics

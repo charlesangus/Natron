@@ -846,7 +846,7 @@ def aim(tracer, bundles, iterations=3, guess=None):
 
 
 def trace_lens_sources():
-    names = ["ZemaxParser", "DatParser", "Prescription", "BuiltinLenses", "Paraxial", "Glass", "Trace", "Coating"]
+    names = ["ZemaxParser", "DatParser", "Prescription", "BuiltinLenses", "Paraxial", "Glass", "Trace", "Coating", "PupilTerms"]
     return [REPO / "tools" / "optics" / "trace_lens.cpp"] + [REPO / "Engine" / "Optics" / (n + ".cpp") for n in names]
 
 

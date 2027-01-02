@@ -124,6 +124,10 @@ TEST(OpticsPrescription, PbrtDoubleGaussRoundTrips)
 
     Prescription builtin;
     ASSERT_TRUE(builtinLens("dgauss50", &builtin));
+    // The pbrt file has no Abbe numbers; the built-in adds approximate ones.
+    for (Surface& s : builtin.surfaces) {
+        s.vd = 0.;
+    }
     expectSameSurfaces(parsed, builtin);
 
     Prescription again;

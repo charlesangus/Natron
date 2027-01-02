@@ -350,7 +350,8 @@ enum class PassKind : unsigned char {
  * the channel of each plane, in the bit space of pixelKernelChannelBit() for an nComps-channel
  * image, for a pass that combines channels. mask is set for a list with opMask whose mask is
  * applied: one plane of width x height floats over rect, the mask's channel there and 0 outside
- * the mask's image; null when no mask is applied, which reads as 1 everywhere.
+ * the mask's image; null when no mask is applied, which reads as 1 everywhere. cancel is the
+ * render's cancellation while a Gather or Point pass runs, null otherwise: see passCancelled().
  **/
 struct PassScratch {
     RectI rect;
@@ -362,6 +363,7 @@ struct PassScratch {
     int nComps = 0;
     std::vector<int> channelBits;
     const float* mask = nullptr;
+    RenderCancellation* cancel = nullptr;
 
     float* plane(int slot,
                  int p) const
@@ -369,6 +371,12 @@ struct PassScratch {
         return buffers[slot] + (std::size_t)p * planeSize;
     }
 };
+
+/**
+ * @brief For a row worker that waits on work outside its pass, such as a kernel another thread is
+ * building: whether the render was aborted, from any thread, or empty with no cancellation.
+ **/
+std::function<bool()> passCancelled(const PassScratch& scratch) WARN_UNUSED_RETURN;
 
 /**
  * @brief Filters count adjacent lines of length samples, consecutive samples stride floats
@@ -468,6 +476,11 @@ struct PassGpuIO {
     GpuImageView mask;
     int maskComponent = -1;
     EdgeMode maskEdgeMode = EdgeMode::Black;
+    // GpuRenderArgs::continuationState, for an effect whose GPU path renders after its render continuation.
+    std::shared_ptr<const void> continuationState;
+    // True once the render is aborted, for a recorder doing long host work before its dispatches; only asked on the
+    // recording thread. Empty where nothing aborts the recording.
+    std::function<bool()> aborted;
 
     explicit PassGpuIO(gpu::GpuRecordContext& ctx)
         : context(ctx)
@@ -522,6 +535,10 @@ struct PassList {
     // When set, gpu records the list only for the queries it accepts, as a frame within the
     // device's scratch.
     std::function<bool(const GpuQuery&)> gpuAccepts;
+    // The device bytes gpu allocates for itself to produce output over domain, the source window the list reads for
+    // it, on a device whose scratch buffers hold at most maxScratchBytes: see
+    // NativeEffectBase::getGpuScratchEstimate(). None when unset.
+    std::function<std::uint64_t(const RectI& output, const RectI& domain, std::uint64_t maxScratchBytes)> gpuScratchBytes;
 
     bool empty() const WARN_UNUSED_RETURN
     {

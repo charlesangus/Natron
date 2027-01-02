@@ -309,6 +309,15 @@ AbortedFrameResult renderAbortedFrame(const std::vector<NodePtr>& graph,
                                       std::uint64_t batchWork,
                                       int abortAfterBatches);
 
+// Renders `root` over `window` on the GPU once under a forced GPU context, and aborts it once `trigger`, polled from
+// another thread while the frame runs, first answers true: for an abort in host work the frame does before it
+// submits anything, which renderAbortedFrame() cannot reach. Fills neither the batch counts nor the pool bytes.
+AbortedFrameResult renderFrameAbortedWhen(const std::vector<NodePtr>& graph,
+                                          const NodePtr& root,
+                                          const RectI& window,
+                                          double time,
+                                          const std::function<bool()>& trigger);
+
 // The command buffers a frame split at every charge ran beyond each context's last. Negative when there is no device or
 // the frame failed; *error is empty only when there is no device.
 int countBatchesOfFrame(const std::vector<NodePtr>& graph,

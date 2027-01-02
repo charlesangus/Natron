@@ -930,9 +930,11 @@ runRowPass(const Pass& pass,
     const int length = pass.columns ? scratch.height : scratch.width;
     const int nLines = pass.perPlane ? scratch.nPlanes * lines : lines;
     const std::size_t pixelsPerLine = (std::size_t)length * (pass.perPlane ? 1 : scratch.nPlanes);
+    PassScratch cancellable = scratch;
+    cancellable.cancel = &cancel;
     const int checkEvery = abortCheckLines(pixelsPerLine * std::max((std::size_t)1, pass.tapsPerSample));
     const std::function<void(int, int)> rows = [&](int first, int end) {
-        const PassRowFn fn = pass.rowWorker(scratch);
+        const PassRowFn fn = pass.rowWorker(cancellable);
         for (int line = first; line < end; ++line) {
             if ((((line - first) % checkEvery) == 0) && cancel.check()) {
                 return;
@@ -1133,6 +1135,17 @@ isRunnablePassList(const PassList& list)
     }
 
     return true;
+}
+
+std::function<bool()>
+passCancelled(const PassScratch& scratch)
+{
+    RenderCancellation* const cancel = scratch.cancel;
+    if (!cancel) {
+        return std::function<bool()>();
+    }
+
+    return [cancel]() { return cancel->check(); };
 }
 
 void
@@ -1553,6 +1566,8 @@ recordPassesGpu(EffectInstance& effect,
     io.haloY = rect.y1 - sourceRoI.y1;
     io.nComps = nComps;
     io.channels = plan.processChannels;
+    io.continuationState = args.continuationState;
+    io.aborted = [&effect]() { return effect.aborted(); };
     // The other inputs as the CPU passes read them through getImage(): over their own region of
     // definition only.
     io.inputs.resize(args.inputs.size());

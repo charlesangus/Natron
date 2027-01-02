@@ -1,0 +1,1 @@
+slang_add_kernel(lensstages_main Kernels/lensstages.slang ENTRY lensstages_main REGISTRY NatronGpu)

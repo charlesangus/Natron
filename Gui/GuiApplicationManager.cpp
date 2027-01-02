@@ -1280,6 +1280,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     NodeCreationTrace::startFromEnvironment();
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
+    LensBrowser::addPreviewProvider(tr("Bokeh"), lensBokehPreview);
     USDShaderTweak::setPickHandler([](const NodePtr& node) { ShaderTweakPicker::open(node); });
     USDEditMaterial::setLoadHandler([](const NodePtr& node, bool reset) { MaterialLoader::start(node, reset); });
 

@@ -1,0 +1,56 @@
+{
+  "vendor": "Meyer",
+  "name": "kino-plasmat-100mm-f2",
+  "mode": "optimise",
+  "targets": {
+    "efl": 100,
+    "fnum": 2.0,
+    "bfdMin": 35.0,
+    "gate": [
+      24,
+      18
+    ]
+  },
+  "seed": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx",
+  "seedCharacter": "Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen because the Kino-Plasmat of DRP 401,630 also has six lenses on ten surfaces, as a 6/4 Gauss does.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://en.wikipedia.org/wiki/Plasmat_lens",
+    "https://www.meyer-optik-goerlitz.com/en/history/",
+    "https://patents.google.com/patent/US1786916A/en"
+  ],
+  "meta": {
+    "product": "Kino-Plasmat-style 100mm f/2",
+    "basis": "Kino-Plasmat focal length and f-number (DRP 401,630, 1:2) on a Biotar design (US 1,786,916 Example 2)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 30.0,
+    "frame": "24x18",
+    "notes": "Fitted to f 100 and 1:2 only: the DRP 401,630 prescription could not be read, so no lengths, diameters or glasses of the real lens are used. Frame: 35 mm silent full aperture, as the Kino-Plasmat predates the Academy gate. The starting design's glasses are kept."
+  }
+}

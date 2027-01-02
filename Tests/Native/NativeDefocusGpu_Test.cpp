@@ -26,6 +26,8 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,9 +47,12 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
+#include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -142,6 +147,40 @@ protected:
         return defocus;
     }
 
+    // Traces defocus through the database's Double-Gauss 50 mm at High quality or Draft.
+    bool setTracedLens(const NodePtr& defocus,
+                       bool high)
+    {
+        return setKnobValue(defocus, "lensModel", std::string("database")) && setKnobValue(defocus, "lens", std::string("Classic Designs/dgauss50")) && setKnobValue(defocus, kDefocusParamLensQuality, std::string(high ? kTracedLensParamQualityHigh : kDefocusParamLensQualityDraft));
+    }
+
+    // Traces defocus through the lens file at path at Draft quality, with the lens's colour on.
+    bool setTracedLensFile(const NodePtr& defocus,
+                           const char* path)
+    {
+        return setKnobValue(defocus, "lensModel", std::string("fromFile")) && setKnobValue(defocus, "lensFile", std::string(path)) && setKnobValue(defocus, kDefocusParamLensQuality, std::string(kDefocusParamLensQualityDraft)) && setKnobValues(defocus, kTracedLensParamColour, { 1. });
+    }
+
+    // `box` of `color` over `under`.
+    NodePtr makeBoxOver(const NodePtr& under,
+                        const RectI& box,
+                        const std::vector<double>& color)
+    {
+        NodePtr inside = makeConstant(box, color);
+        setBlackOutside(inside, true);
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+
+        EXPECT_TRUE(bool(under) && bool(inside) && bool(merge));
+        if (!under || !inside || !merge) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(setKnobValue(merge, kNativeMergeParamOperation, std::string("over")));
+        connectNodes(under, merge, 0, true);
+        connectNodes(inside, merge, 1, true);
+
+        return merge;
+    }
+
     static Defocus* effectOf(const NodePtr& node)
     {
         return node ? dynamic_cast<Defocus*>(node->getEffectInstance().get()) : NULL;
@@ -168,8 +207,7 @@ protected:
     }
 };
 
-// The analytic kernels run on the GPU up to the halo cap; the Image kernel and a halo beyond the
-// cap stay on the CPU.
+// Every kernel runs on the GPU up to the halo cap; a halo beyond the cap stays on the CPU.
 TEST_F(NativeDefocusGpuTest, Eligibility)
 {
 #ifdef NATRON_HAVE_GPU
@@ -224,7 +262,7 @@ TEST_F(NativeDefocusGpuTest, Eligibility)
     ASSERT_TRUE(bool(kernel));
     connectNodes(kernel, defocus, kDefocusInputKernel, true);
     ASSERT_TRUE(setKnobValue(defocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
-    EXPECT_FALSE(effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
+    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
 }
 
 // The Kernel input is never read on the GPU.
@@ -277,6 +315,19 @@ TEST_F(NativeDefocusGpuTest, HighlightBoostMatchesTheCpu)
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightGain, { 6. }));
 
     expectParity(defocus, "boost");
+}
+
+TEST_F(NativeDefocusGpuTest, HighlightGammaAndRolloffMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 11.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightThreshold, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightGain, { 6. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightGamma, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightRolloff, { 4. }));
+
+    expectParity(defocus, "boost gamma and rolloff");
 }
 
 // NaN, +Inf and -Inf in the source count as 0 in both gathers, so the CPU and the GPU agree.
@@ -350,4 +401,234 @@ TEST_F(NativeDefocusGpuTest, EdgeModesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(defocus, kEdgeModeParam, std::string(mode)));
         expectParity(defocus, std::string("edge mode ") + mode);
     }
+}
+
+// A traced lens's kernels, cell by cell and blended across the cells' edges, at either quality's
+// cell size, with the lens's colour on so that each channel group has its own kernels.
+TEST_F(NativeDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+
+    expectParity(defocus, "traced, draft", kLensTolerance);
+
+    ASSERT_TRUE(setTracedLens(defocus, true));
+    expectParity(defocus, "traced, high", kLensTolerance);
+}
+
+#ifdef NATRON_HAVE_GPU
+// The GPU builds every traced kernel on the host before its first dispatch: an abort once the
+// first kernel is built stops the build, leaving kernels for the next frame to build.
+TEST_F(NativeDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, true));
+    ASSERT_TRUE(setKnobValues(defocus, "apertureDustStrength", { 0.5 }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+    // An aspect ratio no other case uses, so that none of its kernels is in the shared cache.
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamAspectRatio, { 1.43 }));
+
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+    const std::size_t before = cache->buildCount();
+    const AbortedFrameResult result = renderFrameAbortedWhen(std::vector<NodePtr>({ defocus }), defocus, kWindow, kTime, [&cache, before]() {
+        return cache->buildCount() > before;
+    });
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    ASSERT_TRUE(result.fired) << "the frame built no traced kernel";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, result.code);
+    EXPECT_FALSE(result.hasPlanes);
+    EXPECT_TRUE(result.fallbacks.empty()) << "the abort moved work to the CPU";
+    EXPECT_LT(result.abortToEndMs, 2000.);
+    const std::size_t builtBeforeTheAbortEnded = cache->buildCount();
+
+    const EndToEndResult clean = renderEndToEnd(std::vector<NodePtr>({ defocus }), defocus, kWindow, kTime);
+    ASSERT_TRUE(clean.ok) << clean.error;
+    EXPECT_TRUE(clean.ranInRegion(defocus));
+    EXPECT_GT(cache->buildCount(), builtBeforeTheAbortEnded) << "the aborted frame built every kernel";
+    ASSERT_EQ(clean.cpu.size(), clean.gpu.size());
+    const ImageDiff diff = compareImages(clean.cpu, clean.gpu, kLensTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+#endif // NATRON_HAVE_GPU
+
+// A negative Filmback Offset builds the table at a virtual focus, whose radius at infinity and
+// meshes are negative: the GPU draws the kernels and the breathing as the CPU does.
+TEST_F(NativeDefocusGpuTest, TracedNegativeFilmbackOffsetMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { -5. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 10. }));
+
+    expectParity(defocus, "traced, Filmback Offset -5", kLensTolerance);
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+    expectParity(defocus, "traced, Filmback Offset -5, breathing", kLensTolerance);
+}
+
+// Each image stage at 1 on its own, without a defocus, then distortion after one: the GPU's
+// resampling positions are float throughout, the CPU's double until the filter.
+TEST_F(NativeDefocusGpuTest, TracedImageStagesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 0.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamColour, { 1. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    expectParity(defocus, "distortion", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+    expectParity(defocus, "breathing", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 0., 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+    expectParity(defocus, "lateral chromatic aberration", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+    ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamVignettingMode, std::string(kTracedLensParamVignettingModeRelative)));
+    expectParity(defocus, "vignetting, relative", kLensTolerance);
+    ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamVignettingMode, std::string(kTracedLensParamVignettingModeAbsolute)));
+    expectParity(defocus, "vignetting, absolute", kLensTolerance);
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 0. }));
+
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSize, { 6. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    expectParity(defocus, "distortion after the defocus", kLensTolerance);
+}
+
+// An anamorphic lens's per-axis maps: x and y of the source position come from their own axis's
+// traced maps, with the plate squeezed or desqueezed, the amounts separately and together.
+TEST_F(NativeDefocusGpuTest, AnamorphicPerAxisStagesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 0.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLensFile(defocus, NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx"));
+
+    for (const char* plate : { kTracedLensParamAnamorphicPlateSqueezed, kTracedLensParamAnamorphicPlateDesqueezed }) {
+        SCOPED_TRACE(plate);
+        const std::string label = std::string(plate) + ", ";
+        ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+        expectParity(defocus, label + "distortion", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+        expectParity(defocus, label + "breathing", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 2., 0.5 }));
+        expectParity(defocus, label + "breathing, unequal axes", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 0., 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+        expectParity(defocus, label + "lateral chromatic aberration", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+        expectParity(defocus, label + "vignetting", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+        expectParity(defocus, label + "all stages", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 0., 0. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 0. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 0. }));
+    }
+}
+
+// A rotationally symmetric lens keeps the radial maps, so the plate choice changes nothing for it
+// and the stages match the CPU as for the database lens.
+TEST_F(NativeDefocusGpuTest, SymmetricLensFileStagesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 0.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLensFile(defocus, NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx"));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+
+    for (const char* plate : { kTracedLensParamAnamorphicPlateSqueezed, kTracedLensParamAnamorphicPlateDesqueezed }) {
+        ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+        expectParity(defocus, std::string("symmetric lens, ") + plate, kLensTolerance);
+    }
+}
+
+// The side inputs are read by the probe before the frame, and the GPU renders with what it read.
+TEST_F(NativeDefocusGpuTest, ApertureMapMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    NodePtr map = makeConstant(RectI(0, 0, 32, 32), { 1., 0.2, 0.2, 1. });
+    map = makeBoxOver(map, RectI(16, 0, 32, 32), { 0.2, 0.2, 1., 1. });
+    map = makeBoxOver(map, RectI(10, 10, 22, 22), { 0.2, 1., 0.2, 1. });
+    ASSERT_TRUE(bool(source) && bool(defocus) && bool(map));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    connectNodes(map, defocus, kDefocusInputAperture, true);
+    Defocus* effect = effectOf(defocus);
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_TRUE(effect->offersRenderContinuation());
+    EXPECT_TRUE(effect->supportsRenderContinuationOnGpu());
+
+    expectParity(defocus, "traced, RGB aperture map", kLensTolerance);
+}
+
+TEST_F(NativeDefocusGpuTest, FrontFilterImageMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    NodePtr dirt = makeConstant(RectI(0, 0, 48, 48), { 1., 1., 1., 1. });
+    dirt = makeBoxOver(dirt, RectI(6, 8, 15, 17), { 0.3, 0.3, 0.3, 1. });
+    dirt = makeBoxOver(dirt, RectI(18, 28, 28, 38), { 0.2, 0.2, 0.2, 1. });
+    ASSERT_TRUE(bool(source) && bool(defocus) && bool(dirt));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValue(defocus, kFrontFilterShape, std::string("image")));
+    connectNodes(dirt, defocus, kDefocusInputFrontFilter, true);
+
+    expectParity(defocus, "traced, image front filter, transmission", kLensTolerance);
+
+    ASSERT_TRUE(setKnobValue(defocus, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(defocus, kFrontFilterPhaseStrength, { 1. }));
+    expectParity(defocus, "traced, image front filter, pupil phase", kLensTolerance);
+}
+
+TEST_F(NativeDefocusGpuTest, ImageKernelMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 9.);
+    NodePtr kernel = makeBoxOver(makeConstant(RectI(0, 0, 11, 11), { 1., 1., 1., 0.2 }), RectI(3, 3, 8, 8), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(source) && bool(defocus) && bool(kernel));
+    connectNodes(kernel, defocus, kDefocusInputKernel, true);
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
+
+    expectParity(defocus, "image kernel");
+
+    ASSERT_TRUE(setKnobValues(defocus, kBokehParamCatEye, { 0.8 }));
+    expectParity(defocus, "image kernel, cat-eye", kLensTolerance);
 }

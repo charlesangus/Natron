@@ -79,18 +79,33 @@ struct ApertureParams {
     double imageSizeY = 0.75;
     double imageBlack = 0.;
     double imageWhite = 1.;
+    // Multiplies the image's size: with a size of 1, a fit of 1 makes the image's square just contain
+    // the mask's unit circle.
+    double imageFit = 1.;
+    // The image's rotation about the mask's centre, counter-clockwise in degrees.
+    double imageRotation = 0.;
+    // Fits the image by its longer side, centred and undistorted, to imageSizeX scaled by imageFit;
+    // imageSizeY is then unused. Off, the image fills imageSizeX x imageSizeY, stretched.
+    bool imageFitLongerSide = false;
+
+    // A disc of this radius, as a fraction of the mask's half extent, multiplied into the mask with a
+    // one-pixel smoothstep edge. 1 and above draw no disc: the glass's rim is the edge.
+    double irisSize = 1.;
+    // Fades transmission to 0 inward from the iris's radius over this fraction of it, with a smoothstep.
+    double irisSoftness = 0.;
 };
 
 /**
- * @brief The image layer's source: one float channel, width x height, rows packed from the bottom
- * one. Sampled bilinearly, reading 0 outside.
+ * @brief The image layer's source: width x height pixels of channels floats (1, or 3 for red, green
+ * and blue interleaved), rows packed from the bottom one. Sampled bilinearly, reading 0 outside.
  **/
 struct ApertureImage {
     const float* pixels = nullptr;
     int width = 0;
     int height = 0;
+    int channels = 1;
 
-    bool empty() const { return !pixels || width <= 0 || height <= 0; }
+    bool empty() const { return !pixels || width <= 0 || height <= 0 || (channels != 1 && channels != 3); }
 };
 
 /**
@@ -163,6 +178,17 @@ enum ApertureWord : uint32_t {
     kApertureImageBiasY,
     kApertureImageBlack,
     kApertureImageWhite,
+    kApertureImageChannels,
+    kApertureImageRotationCos,
+    kApertureImageRotationSin,
+
+    // The iris is on when kApertureIrisOuter is 1 (a radius below 1) or kApertureIrisSoftInverse is
+    // above 0; 1 / (softness * radius), and the disc's edge as the other layers keep one.
+    kApertureIrisOuter,
+    kApertureIrisRadius,
+    kApertureIrisEdge,
+    kApertureIrisInvSpan,
+    kApertureIrisSoftInverse,
 
     kApertureBladeOffset,
     kApertureGratingOffset,
@@ -218,18 +244,21 @@ apertureTablesValid(const uint32_t* tables,
 
 /**
  * @brief The tables of params over frame, the image layer reading an image of imageWidth x
- * imageHeight; no image (a size of 0) turns the image layer off. Empty when the frame is.
+ * imageHeight with imageChannels (1 or 3) channels; no image (a size of 0) turns the image layer off.
+ * Empty when the frame is.
  **/
 std::vector<uint32_t> buildApertureTables(const ApertureParams& params,
                                           const ApertureFrame& frame,
                                           int imageWidth,
-                                          int imageHeight);
+                                          int imageHeight,
+                                          int imageChannels = 1);
 
 /**
  * @brief Rasterises rows [y1, y2) of the mask the tables describe, 8 x 8 supersampled, into out,
  * whose rows are outStride floats apart, the first row written being y1's. Empty tables, an empty
  * frame's, write nothing. Returns false, writing nothing, when the tables are invalid
- * (apertureTablesValid()) or have an image layer that image is not the size of.
+ * (apertureTablesValid()) or have an image layer that image is not the size and channel count of,
+ * or a three-channel one, which only rasteriseApertureRowsRgb() reads.
  **/
 bool rasteriseApertureRows(const std::vector<uint32_t>& tables,
                            const ApertureImage& image,
@@ -237,6 +266,19 @@ bool rasteriseApertureRows(const std::vector<uint32_t>& tables,
                            int y2,
                            float* out,
                            std::size_t outStride);
+
+/**
+ * @brief rasteriseApertureRows() into three masks: out holds red, green and blue interleaved, three
+ * floats a pixel and outStride floats a row. Each layer multiplies every channel, and a three-channel
+ * image layer multiplies each by its own channel. Tables with a single-channel image layer, or none,
+ * give three equal channels.
+ **/
+bool rasteriseApertureRowsRgb(const std::vector<uint32_t>& tables,
+                              const ApertureImage& image,
+                              int y1,
+                              int y2,
+                              float* out,
+                              std::size_t outStride);
 
 /**
  * @brief The whole mask of params over frame into out (frame.width x frame.height floats, rows packed
@@ -250,6 +292,17 @@ bool rasteriseAperture(const ApertureParams& params,
                        float* out,
                        int maxThreads,
                        const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
+ * @brief rasteriseAperture() into three interleaved masks (frame.width x frame.height x 3 floats),
+ * as rasteriseApertureRowsRgb() makes them. image may have one channel or three.
+ **/
+bool rasteriseApertureRgb(const ApertureParams& params,
+                          const ApertureFrame& frame,
+                          const ApertureImage& image,
+                          float* out,
+                          int maxThreads,
+                          const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief The mask's transmission where a ray crossed the aperture stop, for stopX and stopY as

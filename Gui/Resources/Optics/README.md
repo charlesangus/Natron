@@ -20,12 +20,33 @@ Every `Optics/Photography/<Vendor>/**/*.zmx` becomes one lens with the id
 `<Vendor>/<file stem>`, cut down to the lines the `.zmx` parser reads (plus
 `NOTE`, for attribution) and gzipped. Lenses that fail to parse, have no
 paraxial focus or parse differently from their original file are left out with a
-warning. At the pinned commit 987 of the 1,041 files are kept: the rest are
-teleconverters, close-up lenses, speed boosters and mirror lenses (no stop
-surface) and 7 files with malformed numbers.
+warning; the four lenses under Corrections are changed after that check. At the
+pinned commit 987 of the 1,041 files are kept: the rest are teleconverters,
+close-up lenses, speed boosters and mirror lenses (no stop surface) and 7 files
+with malformed numbers.
 
 Natron also lists its built-in prescriptions as the "Classic Designs" vendor;
 they are compiled in, not part of the archive.
+
+### Corrections
+
+Four lenses have aspheric surfaces whose terms OpticsDatabase files under the wrong
+powers: the coefficients of the consecutive powers r^3, r^4, r^5, ... stand where the
+file format means r^4, r^6, r^8, .... As filed, these lenses do not focus. The converter
+moves each coefficient of r^(2i) to r^(i+1) on these surfaces and changes nothing else:
+
+| Lens | Patent named in the file | Surfaces |
+|---|---|---|
+| `Sigma/Sigma 12-24mm F4 DG HSM A` | JP 2018-045097 example 2 | 5, 6, 27, 28 |
+| `Sigma/Sigma 14-24mm F2.8 DG DN A` | JP 2020-042221 example 1 | 5, 6, 31, 32 |
+| `Sigma/Sigma 14-24mm F2.8 DG HSM Art` | JP 2018-189733 example 1 | 5, 6, 28, 29 |
+| `Zeiss/Zeiss Touit 2.8 50M` | JP 2015-161792 example 1 | 7 |
+
+The corrected powers are inferred from ray traces, in which all four lenses then focus
+sharply on and off axis. They have not been compared with the patents. The table is
+`CORRECTIONS` in the converter, with a hash of each lens's listed surfaces. The converter
+stops if they change upstream: check whether the correction still applies, then update or
+remove its entry.
 
 ### Re-running the conversion
 
@@ -65,9 +86,12 @@ Confidence column tells them apart:
   until its traced figures agree with the published ones. Expect the general look
   of that type of lens, not a match to a particular copy of it.
 
-Anamorphic reconstructions focus by moving the image plane only. At close focus
-their X and Y meridians come to focus at different image planes, which the real
-lenses correct with their focus mechanism.
+Front anamorphic lenses focus by the air gap inside their cylinder group, as the
+real lenses' focus mechanisms do, so their X and Y meridians come to focus
+together at every distance. The node finds that gap from the prescription. Where
+a reconstruction's gap cannot travel far enough, it focuses as near as the gap
+allows and the node's status warns: `Venus Laowa/nanomorph-35mm-t2.4` reaches
+that limit near 2 m. Rear anamorphic lenses focus by the image plane.
 
 Where a reconstruction has no character note of its own, the table describes the
 design it started from.
@@ -122,7 +146,7 @@ files, not the tables.
 | `Zeiss/master-prime-75mm-t1.3` | Zeiss Master Prime 75mm T1.3 | US 2007/0236805, Example 3 | [1](https://patents.google.com/patent/US20070236805A1), [2](https://www.zeiss.com/photonics-and-optics/us/cinematography/lenses/master-prime-lenses.html) | likely | Very sharp and high in contrast from wide open, with low breathing, little flare and smooth round bokeh. |
 | `Zeiss/sonnar-85mm-f2` | Zeiss Sonnar 85mm f/2 | US 1,998,704, Example I | [1](https://patents.google.com/patent/US1998704A), [2](https://en.wikipedia.org/wiki/Zeiss_Sonnar) | likely | Smooth rendering with gentle field curvature and soft out-of-focus transitions. |
 
-### Reconstructed lenses (66)
+### Reconstructed lenses (67)
 
 | Id | Lens | Based on | Sources | Confidence | Character |
 |---|---|---|---|---|---|
@@ -169,6 +193,7 @@ files, not the tables.
 | `LOMO/oks-28mm-f2.5` | LOMO OKS-style 28mm f/2.5 | Yakovlev catalogue first-order data on a Biotar design (US 1,786,916 Example 2) | [1](https://www.lallement.com/pictures/files.htm), [2](https://patents.google.com/patent/US1786916A/en) | reconstructed | Starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast. |
 | `LOMO/oks-75mm-f2` | LOMO OKS-style 75mm f/2 | Yakovlev catalogue first-order data on a Biotar design (US 1,786,916 Example 2) | [1](https://www.lallement.com/pictures/files.htm), [2](https://patents.google.com/patent/US1786916A/en) | reconstructed | Starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast. |
 | `LOMO/ro3-3m-50mm-f2` | RO3-3M-style 50mm f/2 | GOI catalogue first-order data on a Biotar design (US 1,786,916 Example 2) | [1](https://www.lallement.com/pictures/files.htm), [2](https://patents.google.com/patent/US1786916A/en) | reconstructed | Starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast. |
+| `Meyer/kino-plasmat-100mm-f2` | Kino-Plasmat-style 100mm f/2 | Kino-Plasmat focal length and f-number (DRP 401,630, 1:2) on a Biotar design (US 1,786,916 Example 2) | [1](https://en.wikipedia.org/wiki/Plasmat_lens), [2](https://www.meyer-optik-goerlitz.com/en/history/), [3](https://patents.google.com/patent/US1786916A/en) | reconstructed | Starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast. |
 | `Panavision/c100-100mm-t2.8` | Panavision-style C100 100mm T2.8 2x | US 2,932,236 + Xenon 50mm f/2 (CH 352844 Example 1) | [1](https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf), [2](http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf), [3](https://patents.google.com/patent/US2932236A/en), CH 352844 Example 1 | reconstructed | Front cylinder attachment ahead of a double-Gauss base; vertical oval bokeh. The focus-coupled astigmatizer of the real lens is not modelled. |
 | `Panavision/c40-40mm-t2.8` | Panavision-style C40 40mm T2.8 2x | US 1,962,892 Table I + Xenon 50mm f/2 (CH 352844 Example 1) | [1](https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf), [2](http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf), [3](https://patents.google.com/patent/US1962892A/en), CH 352844 Example 1 | reconstructed | Front cylinder attachment ahead of a double-Gauss base; vertical oval bokeh. The focus-coupled astigmatizer of the real lens is not modelled. |
 | `Panavision/c50-50mm-t2.3` | Panavision-style C50 50mm T2.3 2x | US 2,932,236 + Xenon 50mm f/2 (CH 352844 Example 1) | [1](https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf), [2](http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf), [3](https://patents.google.com/patent/US2932236A/en), CH 352844 Example 1 | reconstructed | Front cylinder attachment ahead of a double-Gauss base; vertical oval bokeh. The focus-coupled astigmatizer of the real lens is not modelled. |
@@ -207,5 +232,6 @@ files, not the tables.
    stops on a bad header or a lens that does not trace.
 3. Run `python3 tools/optics/patent_lens_table.py` to update the tables above.
 4. Run the `OpticsPatentLens*` tests. They check the traced focal length, stop
-   and squeeze against the header and the focus at 5 m, and trace the lens on the
-   CPU across its entrance pupil and out to the edge of its image circle.
+   and squeeze against the header and the focus at 5 m, trace the lens on the CPU
+   across its entrance pupil and out to the edge of its image circle, and bake
+   the lens's bokeh.

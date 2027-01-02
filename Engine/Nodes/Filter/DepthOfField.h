@@ -57,6 +57,9 @@ struct DepthOfFieldParams {
     double size = 0.;
     // No circle of confusion exceeds this diameter.
     double maxSize = 50.;
+    // Multiply the diameter in front of and behind the in-focus slice, before maxSize caps it; 0 leaves that side sharp.
+    double nearGain = 1.;
+    double farGain = 1.;
     // Lens: in millimetres, and the f-stop.
     double focalLength = 50.;
     double fStop = 2.8;
@@ -65,7 +68,50 @@ struct DepthOfFieldParams {
     double imageWidth = 0.;
     // Lens: millimetres per unit of distance in the depth channel.
     double millimetresPerUnit = 1000.;
+    // Lens: when set, the focus is focusDistanceMm instead of focalPlane. It is signed: +infinity
+    // focuses at infinity and a negative distance is a virtual focus past infinity, where every
+    // depth lies on the near side.
+    bool useFocusDistanceMm = false;
+    double focusDistanceMm = 0.;
+    // Lens: multiplies the diameter before maxSize caps it.
+    double sizeScale = 1.;
 };
+
+/**
+ * @brief The distance in millimetres a thin lens of focalLengthMm focuses at with its sensor
+ * offsetMm beyond the focal plane: f (f + offset) / offset, +infinity at 0, negative for an
+ * offset between -f and 0 (a virtual focus past infinity), and between 0 and f below -f.
+ **/
+double thinLensFocusDistanceMm(double focalLengthMm,
+                               double offsetMm) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Lens mode for distances in metres: a lens of focalLength millimetres at fStop focused
+ * focusDistance metres away, its filmBackWidth millimetre film back spanning imageWidth canonical
+ * pixels, and no circle of confusion over maxSize.
+ **/
+inline DepthOfFieldParams
+lensDepthOfFieldParams(double focalLength,
+                       double fStop,
+                       double filmBackWidth,
+                       double focusDistance,
+                       double imageWidth,
+                       double maxSize)
+{
+    DepthOfFieldParams params;
+
+    params.units = DepthUnits::Distance;
+    params.mode = DepthOfFieldMode::Lens;
+    params.focalPlane = focusDistance;
+    params.focalLength = focalLength;
+    params.fStop = fStop;
+    params.filmBackWidth = filmBackWidth;
+    params.imageWidth = imageWidth;
+    params.millimetresPerUnit = 1000.;
+    params.maxSize = maxSize;
+
+    return params;
+}
 
 /**
  * @brief The distance a raw depth value stands for, +infinity for a value <= 0 or non-finite in
@@ -87,6 +133,12 @@ public:
 
     /// The signed diameter, in canonical pixels, of a raw depth value.
     double coc(double raw) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief coc() before the maxSize cap: infinite where the model has no finite diameter, such
+     * as a distance nearer than the focal length in Lens mode.
+     **/
+    double uncappedCoc(double raw) const WARN_UNUSED_RETURN;
 
     /// The largest diameters in front of and behind the in-focus slice over every depth.
     double frontMax() const WARN_UNUSED_RETURN
@@ -130,11 +182,23 @@ public:
         return _maxSize;
     }
 
+    double nearGain() const WARN_UNUSED_RETURN
+    {
+        return _nearGain;
+    }
+
+    double farGain() const WARN_UNUSED_RETURN
+    {
+        return _farGain;
+    }
+
 private:
-    double cocOfDistance(double distance) const WARN_UNUSED_RETURN;
+    double uncappedCocOfDistance(double distance) const WARN_UNUSED_RETURN;
 
     DepthUnits _units = DepthUnits::InverseDistance;
     double _maxSize = 0.;
+    double _nearGain = 1.;
+    double _farGain = 1.;
     // The in-focus slice's edges, as distances; near > 0, far >= near, either may be infinite.
     double _near = 0.;
     double _far = 0.;

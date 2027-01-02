@@ -1012,6 +1012,9 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
         return new SeparatorParam(isSep);
     } else if (KnobRowTablePtr isRowTable = std::dynamic_pointer_cast<KnobRowTable>(knob)) {
         return new StringParamBase(isRowTable);
+    } else if (std::dynamic_pointer_cast<KnobLensDiagram>(knob)) {
+        // A display with no value: the base wrapper still gives scripts its label and visibility.
+        return new Param(knob);
     }
 
     return NULL;

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -107,6 +108,16 @@ public:
                                 ViewIdx view,
                                 unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // While the Kernel input is connected: its probe reads it on the CPU, before the render, when the kernel at the
+    // task's time is an Image.
+    virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // The Kernel input only.
+    virtual bool renderContinuationReadsInput(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // No requests; the Kernel input's channel, read as the render reads it, as the state.
+    virtual bool getRenderContinuation(const RenderContinuationArgs& args,
+                                       RenderContinuation* continuation) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 protected:
     virtual void getRegionsOfInterest(double time,
                                       const RenderScale& scale,
@@ -167,9 +178,19 @@ private:
                               ImageLayerDesc* layer,
                               int* channel) const WARN_UNUSED_RETURN;
 
+    /// Whether a render at time reads the Kernel input: an Image kernel with the input connected.
+    bool readsKernelInput(double time,
+                          ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Kernel input's channel at scale over its region of definition, non-finite values
+     * zeroed; empty, with *empty set, when it has nothing positive or there is no such image.
+     * Empty, with *empty clear, when cancelled() returned true while it was read.
+     **/
     StatusEnum readKernelImage(double time,
                                ViewIdx view,
                                const RenderScale& scale,
+                               const std::function<bool()>& cancelled,
                                std::vector<float>* values,
                                int* width,
                                int* height,

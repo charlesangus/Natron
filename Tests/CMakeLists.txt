@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h Native/PyroMicrosolverTestSupport.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h LensDiagramHostTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h Native/PyroMicrosolverTestSupport.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h Native/DefocusReference/AnalyticScene.h Native/DefocusReference/DefocusMetric.h Native/DefocusReference/NiiklCandidate.h Native/DefocusReference/Scenes.h Native/DefocusReference/ZDefocusCandidate.h Native/DefocusReference/niikl/DefocusCore.h Native/DefocusReference/niikl/DefocusGpu.h Native/DefocusReference/niikl/LensTrace.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -217,6 +217,8 @@ set(Tests_SOURCES
     KnobNoOpWrite_Test.cpp
     KnobSetValueAtTime_Test.cpp
     KnobQueuedValueChange_Test.cpp
+    LensDiagramKnob_Test.cpp
+    LensDiagramFocus_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
     NodeAutoConnect_Test.cpp
@@ -281,6 +283,13 @@ set(Tests_SOURCES
     Native/ColorWarpCompare.cpp
     Native/NativeGolden.cpp
     Native/NativeGpuParity.cpp
+    Native/DefocusReference/AnalyticScene.cpp
+    Native/DefocusReference/Scenes.cpp
+    Native/DefocusReference/DefocusMetric.cpp
+    Native/DefocusReference/NiiklCandidate.cpp
+    Native/DefocusReference/ZDefocusCandidate.cpp
+    Native/DefocusReference/niikl/DefocusCore.cpp
+    Native/DefocusReference/niikl/DefocusStubs.cpp
     Gpu/RawRegionGpu_Test.cpp
     Gpu/CacheStressGpu_Test.cpp
     Gpu/CacheDeviceTier_Test.cpp
@@ -615,12 +624,14 @@ set(GuiTests_SOURCES
     KernelCompletion_Test.cpp
     KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
+    KnobGuiLensDiagram_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
     KnobLabelGestures_Test.cpp
     KnobUndoHash_Test.cpp
     PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
+    LensDiagramWidget_Test.cpp
     MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphAnchorCycle_Test.cpp

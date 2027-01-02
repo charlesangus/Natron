@@ -692,6 +692,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     }
     vkGetPhysicalDeviceFeatures2(dev->physical_, &avail.f2);
     dev->info_.shaderFloat16 = avail.f12.shaderFloat16 == VK_TRUE;
+    dev->info_.shaderFloat64 = avail.f2.features.shaderFloat64 == VK_TRUE;
     dev->info_.shaderInt64 = avail.f2.features.shaderInt64 == VK_TRUE;
     // Every kernel other than the ray-traced ones runs without these, so a device lacking any of them stays on the
     // plain feature set and keeps allocations free of device-address flags.
@@ -745,6 +746,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     }
     want.f13.dynamicRendering = avail.f13.dynamicRendering;
     want.f2.features.multiDrawIndirect = avail.f2.features.multiDrawIndirect;
+    want.f2.features.shaderFloat64 = avail.f2.features.shaderFloat64;
     want.f2.features.vertexPipelineStoresAndAtomics = avail.f2.features.vertexPipelineStoresAndAtomics;
     want.f2.features.fragmentStoresAndAtomics = avail.f2.features.fragmentStoresAndAtomics;
     want.f2.features.geometryShader = avail.f2.features.geometryShader;

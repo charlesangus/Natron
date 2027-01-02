@@ -26,6 +26,7 @@
 #include "StagedImageEffect.h"
 
 #include <bitset>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -156,10 +157,14 @@ StagedImageEffect::resolveGpuPlan(const GpuQuery& query) const
     StagedImageEffect* self = const_cast<StagedImageEffect*>(this);
 
     if (imagePipelineSpec().op != OpKind::Composite) {
-        return resolveGpuStagePlan(*self, imagePipelineSpec().stages, _stageKnobs, getSourceInput(), query);
+        StagePlan plan = resolveGpuStagePlan(*self, imagePipelineSpec().stages, _stageKnobs, getSourceInput(), query);
+        dropMaskMixIfOff(&plan);
+
+        return plan;
     }
     const CompositeInputs inputs = opInputsForPlane(query.time, query.view, query.plane);
     StagePlan plan = resolveGpuStagePlan(*self, imagePipelineSpec().stages, _stageKnobs, inputs.blend(), query);
+    dropMaskMixIfOff(&plan);
     resolveStageSources(*this, nodeSpec(), inputs, &plan);
     plan.plane = query.plane;
     resolveStageSourcesLayers(*self, &plan);
@@ -172,7 +177,10 @@ StagedImageEffect::resolveRenderPlan(double time,
                                      ViewIdx view,
                                      const std::bitset<4>& processChannels)
 {
-    return resolveStagePlan(*this, imagePipelineSpec().stages, _stageKnobs, getSourceInput(), time, view, processChannels);
+    StagePlan plan = resolveStagePlan(*this, imagePipelineSpec().stages, _stageKnobs, getSourceInput(), time, view, processChannels);
+    dropMaskMixIfOff(&plan);
+
+    return plan;
 }
 
 bool
@@ -259,6 +267,25 @@ StagedImageEffect::getGpuInputRoI(int inputNb,
     }
 
     return stretchGpuInputRoI(*this, inputNb, getInputReadTimes(inputNb, time, view), [&](double t) { return inputEdgeMode(inputNb, t, view); }, view, roi, roiScale);
+}
+
+NativeEffectBase::GpuScratchEstimate
+StagedImageEffect::getGpuScratchEstimate(double time,
+                                         ViewIdx view,
+                                         const RenderScale& scale,
+                                         std::uint64_t maxScratchBytes) const
+{
+    if (imagePipelineSpec().op != OpKind::Passes) {
+        return GpuScratchEstimate();
+    }
+    std::shared_ptr<const PassList> list = std::make_shared<const PassList>(opPasses(time, view, scale));
+    if (!list->gpuScratchBytes) {
+        return GpuScratchEstimate();
+    }
+
+    return [list, maxScratchBytes](const RectI& outputRect) {
+        return list->gpuScratchBytes(outputRect, passListSourceRoI(outputRect, *list), maxScratchBytes);
+    };
 }
 
 bool
@@ -378,7 +405,7 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
             return eStatusFailed;
         }
 
-        return recordPassesGpu(*this, resolveGpuPlan(query), args, opPasses(query.time, query.view, query.mappedScale), sourceLayer);
+        return recordPassesGpu(*this, resolveGpuPlan(query), args, opPassesAfterContinuation(query.time, query.view, query.mappedScale, args.continuationState), sourceLayer);
     }
     if (kind == OpKind::Resample) {
         if (!opResamplesOnGpu()) {
@@ -435,7 +462,8 @@ GpuStageSummary
 StagedImageEffect::getGpuStageSummary(double time,
                                       ViewIdx view)
 {
-    const StagePlan plan = resolveStagePlan(*this, imagePipelineSpec().stages, _stageKnobs, getBlendInput(time, view), time, view, std::bitset<4>());
+    StagePlan plan = resolveStagePlan(*this, imagePipelineSpec().stages, _stageKnobs, getBlendInput(time, view), time, view, std::bitset<4>());
+    dropMaskMixIfOff(&plan);
     GpuStageSummary summary;
 
     summary.applyMask = plan.applyMask;
@@ -566,6 +594,50 @@ StagedImageEffect::isMaskApplied() const
     return isStageMaskApplied(*this);
 }
 
+void
+StagedImageEffect::dropMaskMixIfOff(StagePlan* plan) const
+{
+    if (!plan->stages.has(Stage::MaskMix) || appliesMaskMix(plan->time, plan->view)) {
+        return;
+    }
+    plan->applyMask = false;
+    plan->maskInput = -1;
+    plan->maskChannel = -1;
+    plan->maskLayer = ImageLayerDesc();
+    plan->maskInvert = false;
+    plan->mix = 1.;
+}
+
+void
+StagedImageEffect::eraseUnreadMaskRoI(RoIMap* rois) const
+{
+    const int maskInput = getMaskInput();
+    EffectInstancePtr mask = (maskInput >= 0) ? getInput(maskInput) : EffectInstancePtr();
+    if (!mask) {
+        return;
+    }
+    for (int i = 0; i < getNInputs(); ++i) {
+        if ((i != maskInput) && (getInput(i) == mask)) {
+            return;
+        }
+    }
+    rois->erase(mask);
+}
+
+bool
+StagedImageEffect::stageMaskApplied(double time,
+                                    ViewIdx view) const
+{
+    return appliesMaskMix(time, view) && isMaskApplied();
+}
+
+double
+StagedImageEffect::stageMixValue(double time,
+                                 ViewIdx view) const
+{
+    return appliesMaskMix(time, view) ? getMixValue(time, view) : 1.;
+}
+
 PassContext
 StagedImageEffect::getPassContext(double time,
                                   ViewIdx view,
@@ -664,6 +736,9 @@ StagedImageEffect::getRegionsOfInterest(double time,
                                         RoIMap* ret)
 {
     NativeEffectBase::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+    if (imagePipelineSpec().stages.has(Stage::MaskMix) && !appliesMaskMix(time, view)) {
+        eraseUnreadMaskRoI(ret);
+    }
 
     const int source = getSourceInput();
     EffectInstancePtr input = (source >= 0) ? getInput(source) : EffectInstancePtr();
@@ -675,10 +750,10 @@ StagedImageEffect::getRegionsOfInterest(double time,
     if ((imagePipelineSpec().op != OpKind::Passes) || !input) {
         return;
     }
-    const bool doMasking = isMaskApplied();
+    const bool doMasking = stageMaskApplied(time, view);
     double mix = 1.;
     if (doMasking) {
-        mix = getMixValue(time, view);
+        mix = stageMixValue(time, view);
         if (mix == 0.) {
             return;
         }
@@ -786,8 +861,8 @@ StagedImageEffect::getResampleRegionStages(double time,
     stages.maskMix = imagePipelineSpec().stages.has(Stage::MaskMix);
     stages.passThrough = imagePipelineSpec().stages.has(Stage::PassThroughUnprocessed);
     if (stages.maskMix) {
-        stages.doMasking = isMaskApplied();
-        stages.mix = getMixValue(time, view);
+        stages.doMasking = stageMaskApplied(time, view);
+        stages.mix = stageMixValue(time, view);
     }
     stages.maskInput = getMaskInput();
     if (stages.passThrough) {
@@ -968,7 +1043,7 @@ StagedImageEffect::isIdentity(double time,
     *inputNb = getBlendInput(time, view);
 
     const bool maskMix = imagePipelineSpec().stages.has(Stage::MaskMix);
-    if (maskMix && (getMixValue(time, view) == 0.)) {
+    if (maskMix && (stageMixValue(time, view) == 0.)) {
         return true;
     }
     // A Divisor stage's op multiplies or divides by its divisor, which is 1 when none is picked.
@@ -985,7 +1060,7 @@ StagedImageEffect::isIdentity(double time,
 
     // A mask that does not reach the window leaves the source unchanged there; an inverted
     // one applies the effect in full instead.
-    if (maskMix && isMaskApplied() && !getMaskInvertValue(time, view) && stageMaskMissesWindow(*this, getMaskInput(), time, scale, roi, view)) {
+    if (maskMix && stageMaskApplied(time, view) && !getMaskInvertValue(time, view) && stageMaskMissesWindow(*this, getMaskInput(), time, scale, roi, view)) {
         return true;
     }
 
@@ -1055,6 +1130,7 @@ StagedImageEffect::resolveCompositeRenderPlan(double time,
 {
     const CompositeInputs inputs = opInputsForPlane(time, view, plane);
     StagePlan plan = resolveStagePlan(*this, imagePipelineSpec().stages, _stageKnobs, inputs.blend(), time, view, processChannels);
+    dropMaskMixIfOff(&plan);
     resolveStageSources(*this, nodeSpec(), inputs, &plan);
     plan.plane = plane;
     *error = (imagePipelineSpec().rawStage != RawStageRequirement::Any) ? rawStageError(time, view) : std::nullopt;

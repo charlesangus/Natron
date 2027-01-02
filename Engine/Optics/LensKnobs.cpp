@@ -259,6 +259,9 @@ LensKnobs::previewContext(const KnobReader& reader) const
     if (_aperture) {
         context.aperture = _aperture->params(reader);
     }
+    if (_previewSettings) {
+        context.settings = _previewSettings(reader);
+    }
 
     return context;
 }

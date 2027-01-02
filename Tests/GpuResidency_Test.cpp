@@ -4038,6 +4038,95 @@ TEST(GpuRegionStrips, OverlapStripsMustFitThreeInFlight)
 
 namespace {
 
+// planChain() whose blur also allocates `rowsPerRow` image rows of scratch for every row it renders.
+GpuStripGraph
+planChainWithScratch(std::uint64_t rowsPerRow)
+{
+    GpuStripGraph graph = planChain();
+    graph.members[1].scratchBytes = [rowsPerRow](const RectI& rect) {
+        return rowsPerRow * (std::uint64_t)rect.height() * kPlanRowBytes;
+    };
+
+    return graph;
+}
+
+// Every strip of a plan, its buffers held once per strip in flight beside those held for the whole region, or else
+// the whole region, fits under the budget.
+void
+expectPlanFitsTheBudget(const GpuStripGraph& graph,
+                        const GpuStripLimits& limits,
+                        GpuStripResult result,
+                        const std::vector<GpuStrip>& strips,
+                        int inFlight)
+{
+    if (result == GpuStripResult::Whole) {
+        const std::vector<RectI> whole(graph.images.size(), RectI(0, 0, kPlanWidth, kPlanHeight));
+        EXPECT_LE(gpuStripCost(graph, whole, limits).peakBytes, limits.budgetBytes);
+
+        return;
+    }
+    ASSERT_EQ(GpuStripResult::Strips, result);
+    ASSERT_GE(inFlight, 1);
+    for (const GpuStrip& strip : strips) {
+        const GpuStripCost cost = gpuStripCost(graph, strip.rects, limits);
+        EXPECT_LE(cost.residentBytes + (std::uint64_t)inFlight * (cost.peakBytes - cost.residentBytes), limits.budgetBytes);
+    }
+}
+
+} // namespace
+
+TEST(GpuRegionStrips, MemberScratchCountsInTheCost)
+{
+    const std::vector<RectI> whole(4, RectI(0, 0, kPlanWidth, kPlanHeight));
+    const GpuStripLimits limits;
+    const std::uint64_t without = gpuStripCost(planChain(), whole, limits).peakBytes;
+    const std::uint64_t with = gpuStripCost(planChainWithScratch(8), whole, limits).peakBytes;
+
+    EXPECT_GE(with, without + 8 * kPlanHeight * kPlanRowBytes);
+}
+
+// A node whose own scratch outgrows the budget strips before recording, rather than running out of memory.
+TEST(GpuRegionStrips, MemberScratchOverTheBudgetStrips)
+{
+    const GpuStripGraph graph = planChainWithScratch(8);
+    const std::vector<RectI> whole(graph.images.size(), RectI(0, 0, kPlanWidth, kPlanHeight));
+    GpuStripLimits limits;
+    limits.budgetBytes = gpuStripCost(planChain(), whole, limits).peakBytes * 2;
+    std::vector<GpuStrip> strips;
+    int rows = 0;
+    int inFlight = 0;
+
+    const GpuStripResult result = planGpuStrips(graph, limits, &strips, &rows, &inFlight);
+    EXPECT_EQ(GpuStripResult::Strips, result);
+    expectPlanFitsTheBudget(graph, limits, result, strips, inFlight);
+}
+
+// Strips that would fit three in flight on their images alone pipeline less deep, or not at all, once their scratch
+// counts.
+TEST(GpuRegionStrips, MemberScratchLimitsTheStripsInFlight)
+{
+    GpuStripLimits limits = overlapLimits();
+    std::vector<GpuStrip> strips;
+    int rows = 0;
+    bool overlapped = false;
+    ASSERT_EQ(GpuStripResult::Strips, planGpuStrips(planChain(), limits, &strips, &rows, nullptr, &overlapped));
+    ASSERT_TRUE(overlapped);
+    std::uint64_t peak = 0;
+    for (const GpuStrip& strip : strips) {
+        peak = std::max(peak, gpuStripCost(planChain(), strip.rects, limits).peakBytes);
+    }
+    limits.budgetBytes = kGpuStripMaxInFlight * peak;
+
+    const GpuStripGraph graph = planChainWithScratch(4);
+    int inFlight = 0;
+    const GpuStripResult result = planGpuStrips(graph, limits, &strips, &rows, &inFlight, &overlapped);
+    ASSERT_NE(GpuStripResult::TooLarge, result);
+    ASSERT_NE(GpuStripResult::OverBudget, result);
+    expectPlanFitsTheBudget(graph, limits, result, strips, inFlight);
+}
+
+namespace {
+
 // A native Constant whose colour differs at every frame from 0 to 5, so that reading the wrong time shows.
 NodePtr
 keyConstantPerFrame(const NodePtr& constant)

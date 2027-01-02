@@ -164,6 +164,12 @@ public:
                                  const RectI& outputRect,
                                  const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// For a Passes op whose list sets gpuScratchBytes, that list's over each output rect and the source window it reads for it.
+    virtual GpuScratchEstimate getGpuScratchEstimate(double time,
+                                                     ViewIdx view,
+                                                     const RenderScale& scale,
+                                                     std::uint64_t maxScratchBytes) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     /**
      * @brief For a Route op, the region of the input route() chooses, at the time it chooses,
      * and an empty region for Black or an unconnected input.
@@ -448,6 +454,18 @@ protected:
                                 const StagePlan& plan)
         = 0;
 
+    /**
+     * @brief Whether the MaskMix stage blends the op's result with the source at time and view.
+     * When false, every plan the CPU and GPU executors run, and the stage's identity and region
+     * logic, see no mask and a mix of 1, whatever the Mask input and the Mix knob; the processed
+     * channels and the unprocessed pass-through are unchanged. The default is true.
+     **/
+    virtual bool appliesMaskMix(double /*time*/,
+                                ViewIdx /*view*/) const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual GpuOpRef gpuOp(double /*time*/,
                            ViewIdx /*view*/,
                            const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
@@ -460,6 +478,19 @@ protected:
                               const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
     {
         return PassList();
+    }
+
+    /**
+     * @brief The passes renderGpu() records for a Passes op whose render continuation probe returned
+     * continuationState: what the probe read may leave less to do than opPasses() plans, down to an empty
+     * list, which records the source through. The default is opPasses().
+     **/
+    virtual PassList opPassesAfterContinuation(double time,
+                                               ViewIdx view,
+                                               const RenderScale& scale,
+                                               const std::shared_ptr<const void>& /*continuationState*/) const WARN_UNUSED_RETURN
+    {
+        return opPasses(time, view, scale);
     }
 
     virtual ResampleRequest opResample(double /*time*/,
@@ -690,6 +721,25 @@ protected:
                                                  ViewIdx view) const WARN_UNUSED_RETURN;
 
 private:
+    /**
+     * @brief Clears plan's mask and sets its mix to 1 when appliesMaskMix() is false at the plan's
+     * time and view.
+     **/
+    void dropMaskMixIfOff(StagePlan* plan) const;
+
+    /**
+     * @brief Removes from rois the entry every connected input gets, for the mask input, unless
+     * its effect is also connected to another input, which may read it.
+     **/
+    void eraseUnreadMaskRoI(RoIMap* rois) const;
+
+    /**
+     * @brief isMaskApplied() and getMixValue() as the MaskMix stage applies them at time and view:
+     * no mask and a mix of 1 when appliesMaskMix() is false there.
+     **/
+    bool stageMaskApplied(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+    double stageMixValue(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
     /**
      * @brief The persistent error for a source at the wrong raw stage at time and view, or
      * nullopt when the pipeline needs none or the source is at the one it needs.

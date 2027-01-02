@@ -824,6 +824,60 @@ renderAbortedFrame(const std::vector<NodePtr>& graph,
     return result;
 }
 
+AbortedFrameResult
+renderFrameAbortedWhen(const std::vector<NodePtr>& graph,
+                       const NodePtr& root,
+                       const RectI& window,
+                       double time,
+                       const std::function<bool()>& trigger)
+{
+    AbortedFrameResult result;
+    ForcedGpuContext forced;
+    if (!forced.installed()) {
+        reportNoGpu(forced.reason());
+        result.skipped = true;
+
+        return result;
+    }
+    RegionBodyScope body(appPTR->getRenderScheduler());
+    std::atomic<bool> stop { false };
+    std::atomic<bool> fired { false };
+    std::chrono::steady_clock::time_point firedAt;
+    std::thread watcher;
+    GpuFrame frame;
+    const std::function<void(const FrameRenderContextPtr&)> startWatcher = [&](const FrameRenderContextPtr& context) {
+        watcher = std::thread([&stop, &fired, &firedAt, &trigger, context]() {
+            while (!stop) {
+                if (trigger()) {
+                    firedAt = std::chrono::steady_clock::now();
+                    context->getAbortInfo()->setAborted();
+                    fired = true;
+
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        });
+    };
+    const bool ran = runGpuFrame(graph, root, window, time, startWatcher, &frame, &result.error);
+    stop = true;
+    if (watcher.joinable()) {
+        watcher.join();
+    }
+    if (!ran) {
+        return result;
+    }
+    result.fired = fired;
+    result.code = frame.code;
+    result.hasPlanes = frame.hasPlanes;
+    result.fallbacks = frame.fallbacks;
+    if (fired) {
+        result.abortToEndMs = std::chrono::duration<double, std::milli>(frame.finishedAt - firedAt).count();
+    }
+
+    return result;
+}
+
 int
 countBatchesOfFrame(const std::vector<NodePtr>& graph,
                     const NodePtr& root,

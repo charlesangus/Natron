@@ -49,7 +49,7 @@ repository root (it needs no Qt or Natron libraries):
 g++ -std=c++20 -O1 -I. tools/optics/trace_lens.cpp Engine/Optics/ZemaxParser.cpp \
     Engine/Optics/DatParser.cpp Engine/Optics/Prescription.cpp Engine/Optics/BuiltinLenses.cpp \
     Engine/Optics/Paraxial.cpp Engine/Optics/Glass.cpp Engine/Optics/Trace.cpp \
-    Engine/Optics/Coating.cpp -o build/trace_lens/trace_lens
+    Engine/Optics/Coating.cpp Engine/Optics/PupilTerms.cpp -o build/trace_lens/trace_lens
 ```
 
 ## Writing a spec
@@ -145,9 +145,10 @@ follow, and a whole lost bundle stalled it.
 #### Coverage
 
 The merit asks for an image out to the edge of the image circle the lens ships with, along x, along y
-and between, and out to the corner of the frame. A gate field tangent does not show whether it does:
-under barrel distortion the ray at the gate's paraxial tangent lands short of the gate's edge. An image
-position has light when a ray through the centre of the stop lands on it, so with the lens focused at 5 m the merit solves for that ray at each of
+and between, and out to the corner of the frame. A lens table is baked over that whole circle, and a
+gate field tangent does not show whether it can be: under barrel distortion the ray at the gate's
+paraxial tangent lands short of the gate's edge. An image position bakes when a ray through the centre
+of the stop lands on it, so with the lens focused at 5 m the merit solves for that ray at each of
 these positions, 1% further out for safety. Where there is none, it solves for it at fractions of the
 way out and charges the shortfall in mm of image (`coverage` weight × shortfall / 0.1 mm).
 
@@ -422,10 +423,10 @@ clean one a corrected seed (soft rim). Write the reason in the spec's `seedChara
 the output's notes. When the rim matters, set `rimDelta` so that `--check` fails a rebuild whose
 rim has left the seed's.
 
-Bokeh aspect does not tell seeds apart. Natron focuses by moving the image plane, so a front
-anamorphic's out-of-focus aspect at 5 m is dominated by its X/Y focus split there, which an afocal
-front attachment of a given squeeze largely fixes: the four calibration rebuilds landed at 1.00 to
-1.11 whatever their seed. It is reported, not used to choose a seed. None of them reached the real
+Bokeh aspect does not tell seeds apart. The tool measures it with the image plane moved to focus,
+so a front anamorphic's out-of-focus aspect at 5 m is dominated by its X/Y focus split there, which
+an afocal front attachment of a given squeeze largely fixes: the four calibration rebuilds landed at
+1.00 to 1.11 whatever their seed. It is reported, not used to choose a seed. None of them reached the real
 Master Anamorphic's 0.79.
 
 ## What the output says
@@ -443,12 +444,14 @@ stops the tool when the spec loads. Its `character:` text must start with:
 The `notes` record how the stop was derived, the traced first-order facts, the starting design, any
 glass given by index, an image circle cut to the frame's diagonal, and the spec's own `notes`.
 
-**Front anamorphics focus by image-plane shift only.** Natron focuses a lens by moving the image
-plane. It does not move a focus group inside the attachment. A front anamorphic set afocal at
-infinity has different object-space focal lengths in x and y, so at a close distance the two
-meridians come to focus at different image planes. The tool reports that X/Y split at infinity and
-at `closeFocus`. A split at close focus is expected for front anamorphics, not an error in the
-reconstruction. The real lenses correct it with a focus mechanism that this model does not have.
+**The tool focuses by the image plane; Natron focuses front anamorphics by their front group.**
+A front anamorphic set afocal at infinity has different object-space focal lengths in x and y, so
+with the image plane moved alone, the two meridians come to focus at different image planes at a
+close distance. The tool reports that X/Y split at infinity and at `closeFocus`; a split at close
+focus is expected, not an error in the reconstruction. The notes do not record it, as Natron
+focuses a front anamorphic by moving the air gap in its cylinder group until the x and y foci meet,
+as the real lenses do. Where that gap cannot travel far enough, the lens focuses as near as it
+allows and the node's status says so.
 
 ## Seeds
 

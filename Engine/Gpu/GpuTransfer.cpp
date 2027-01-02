@@ -1104,7 +1104,8 @@ struct GpuTransfer::Impl {
                 if (GpuStatus s = submitTransfer(QueueKind::Upload, upCbs, ci, waits, v); !s) {
                     return s;
                 }
-                markUsed(segs, owned, { upTL, v });
+                done = { upTL, v };
+                markUsed(segs, owned, done);
             } else {
                 const uint32_t n = static_cast<uint32_t>(upSlots.size());
                 const VkDeviceSize pieces = (bytes + stagingPiece - 1) / stagingPiece;
@@ -1149,14 +1150,14 @@ struct GpuTransfer::Impl {
                         return s;
                     }
                     upSlotValue[r] = v;
+                    done = { upTL, v };
                 }
             }
         }
         if (handoff && o.handoff == ComputeHandoff::Submit) {
-            const VkSemaphoreSubmitInfo w = TimelineValue { upTL, v }.waitInfo();
+            const VkSemaphoreSubmitInfo w = done.waitInfo();
             return submitOwner(o.family, [&](VkCommandBuffer cb) { computeAcquire(cb, dst.buffer(), offset, bytes, owner); }, std::span<const VkSemaphoreSubmitInfo>(&w, 1), done);
         }
-        done = { upTL, v };
         return {};
     }
 
@@ -1178,6 +1179,7 @@ struct GpuTransfer::Impl {
                 return s;
             }
             waits = { released.waitInfo() };
+            done = released;
         }
 
         uint64_t v = 0;
@@ -1258,8 +1260,8 @@ struct GpuTransfer::Impl {
                 drain.push_back({ r, v, static_cast<char*>(dst.data) + off, len, o.hostSpan, o.hostOrigin, i == 0 });
             }
             drainCv.notify_all();
+            done = { downTL, v };
         }
-        done = { downTL, v };
         return {};
     }
 

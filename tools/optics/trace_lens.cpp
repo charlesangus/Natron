@@ -27,7 +27,7 @@
  *   g++ -std=c++20 -O1 -I. tools/optics/trace_lens.cpp Engine/Optics/ZemaxParser.cpp \
  *       Engine/Optics/DatParser.cpp Engine/Optics/Prescription.cpp Engine/Optics/BuiltinLenses.cpp \
  *       Engine/Optics/Paraxial.cpp Engine/Optics/Glass.cpp Engine/Optics/Trace.cpp \
- *       Engine/Optics/Coating.cpp -o <output>
+ *       Engine/Optics/Coating.cpp Engine/Optics/PupilTerms.cpp -o <output>
  *
  * usage: trace_lens [--glass <glass.json>] [--vendor <name>] [--focus <mm>] [--rays <file>] <lens.zmx>
  *

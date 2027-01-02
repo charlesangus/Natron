@@ -33,7 +33,9 @@
 #include "GroupConnectorTestEffect.h"
 #include "IdentityHopTestEffect.h"
 #include "InputChangedFetchTestEffect.h"
+#include "LensDiagramHostTestEffect.h"
 #include "MultiplanarTestEffect.h"
+#include "Native/DefocusReference/ZDefocusCandidate.h"
 #include "Native/GlHostWrapTestEffect.h"
 #include "NativeMetadataTestEffect.h"
 #include "NativeParity.h"
@@ -267,6 +269,12 @@ registerSplineWarpHostTestPlugins()
 }
 
 void
+registerLensDiagramHostTestPlugins()
+{
+    registerTestBuiltInPlugin<LensDiagramHostTestEffect>();
+}
+
+void
 registerNativeMetadataTestPlugins()
 {
     // Registered so NativeMetadata_Test.cpp can inject metadata at the head of a native chain,
@@ -282,6 +290,8 @@ registerNativeParityTestPlugins()
     // same deterministic multiplanar picture, with negatives, super-whites and exact alpha bands.
     registerTestBuiltInPlugin<ParitySourceTestEffect>();
     registerTestBuiltInPlugin<GlHostWrapTestEffect>();
+    // Feeds the defocus reference harness's pinhole renders to ZDefocus.
+    registerTestBuiltInPlugin<DefocusHarnessSourceTestEffect>();
 }
 
 void
@@ -390,6 +400,7 @@ GTEST_API_ int main(int argc, char **argv)
     registerNativeMetadataTestPlugins();
     registerCurveHostTestPlugins();
     registerSplineWarpHostTestPlugins();
+    registerLensDiagramHostTestPlugins();
     registerCacheStressTestPlugins();
     registerAiTestPlugins();
     int retval = RUN_ALL_TESTS();

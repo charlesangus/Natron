@@ -187,6 +187,48 @@ set(_natron_long_suite_timeouts
     Seeds/LiveSessionConvergenceTest 900
     # Each of its renders clears the whole cache, which refreshes every node of its 70-shape paint tree.
     RotoPaintDirectCompositeTest 600
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTrace 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensStages 900
+    LensTable 900
+    LensTableFieldGrid 900
+    LensTableGridLobes 900
+    NativeZDefocusTest 900
+    # Debug llvmpipe: 92 s alone, and past 300 s beside other suites, where 43 of its 49 cases took 229 s.
+    NativeZDefocusGpuTest 900
+    LensTraceCost 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTraceSweepWideOpen 1200
+    LensTraceSweepStoppedDown 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTraceReachWideOpen 1200
+    # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensTableGpu 2400
+    # Release on llvmpipe: 69 s alone; under `ctest -j` load its traced-kernel cases take 45 to 55 s
+    # each and the suite was 13 of 17 cases in at 225 s. The debug PR CI build runs about 4× slower.
+    LensLookupGpu 900
+    # Each shard bakes about three anamorphic lenses, most under 60 s of CPU time in release and the
+    # slowest about 100 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
+    # shards that run side by side slow each other down as well.
+    Bundled0/OpticsPatentLensBake 1200
+    Bundled1/OpticsPatentLensBake 1200
+    Bundled2/OpticsPatentLensBake 1200
+    Bundled3/OpticsPatentLensBake 1200
+    Bundled4/OpticsPatentLensBake 1200
+    Bundled5/OpticsPatentLensBake 1200
+    Bundled6/OpticsPatentLensBake 1200
+    Bundled7/OpticsPatentLensBake 1200
+    Bundled8/OpticsPatentLensBake 1200
+    Bundled9/OpticsPatentLensBake 1200
+    Bundled10/OpticsPatentLensBake 1200
+    Bundled11/OpticsPatentLensBake 1200
+    # Five scenes by five 16-layer configurations at 512x288 and 64 samples; the debug PR CI build
+    # runs several times slower than release.
+    DefocusHarnessDiagnosisTest 1200
+    # Six scenes at 256x144 with a 32-sample truth, one render each; the debug PR CI build runs
+    # several times slower than release.
+    DefocusHarnessBoundTest 600
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800
@@ -334,6 +376,30 @@ endif()
 
 if(_natron_heavy_suites)
     set_tests_properties(${_natron_heavy_suites} PROPERTIES LABELS heavy)
+endif()
+
+# Each of these runs for minutes on lavapipe, which spreads its kernels over every core. Two of them
+# started together under `ctest -j` starve each other past the timeout, so they share a lock and
+# queue behind one another while the rest of the suites keep running beside them. The patterns are
+# matched against the registered names, so a new suite with one of these prefixes is covered and a
+# build without the GPU backend, which lacks some of them, needs no filtering.
+set(_natron_lavapipe_heavy_patterns
+    "^NativeZDefocusGpu"
+    "^TracedRoundGpu"
+    "^ZDefocusFftGpu"
+    "^LensLookupGpu"
+)
+set(_natron_lavapipe_heavy_suites "")
+foreach(_suite IN LISTS NATRON_GTEST_SUITE_TESTS)
+    foreach(_pattern IN LISTS _natron_lavapipe_heavy_patterns)
+        if(_suite MATCHES "${_pattern}")
+            list(APPEND _natron_lavapipe_heavy_suites "${_suite}")
+            break()
+        endif()
+    endforeach()
+endforeach()
+if(_natron_lavapipe_heavy_suites)
+    set_tests_properties(${_natron_lavapipe_heavy_suites} PROPERTIES RESOURCE_LOCK lavapipe-heavy)
 endif()
 
 # Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through

@@ -72,8 +72,8 @@ struct FrameGraph {
     };
 
     /**
-     * @brief Why placeGraph() kept a task out of the region of a dependency: on the CPU, or, for WouldFormCycle only,
-     * possibly in a region of its own or of another dependency.
+     * @brief Why placeGraph() kept a task out of the region of a dependency: on the CPU, or, for WouldFormCycle and
+     * ContinuationReadsRegionMember only, possibly in a region of its own or of another dependency.
      **/
     enum class PlacementReason {
         None,
@@ -96,6 +96,10 @@ struct FrameGraph {
 
         // Joining the region of a dependency would have made a path leave that region and come back.
         WouldFormCycle,
+
+        // The task offers a render continuation whose probe reads a member of the region of a dependency, which renders
+        // only after the probe.
+        ContinuationReadsRegionMember,
 
         // The region gains nothing with this task, or was given up with it.
         CostModel,
@@ -375,8 +379,11 @@ private:
  * task fails the frame.
  *
  * A GPU region holding a member whose effect supportsRenderContinuationOnGpu() is extended the same way: placement keeps
- * the member's dependencies out of the region, so the probe runs before the region body, which then reads the
- * extension's outputs on the device through RegionReport::continuationInputs.
+ * the tasks the member's probe reads (EffectInstance::renderContinuationReadsInput()) out of the region, so the probe
+ * runs before the region body and finds them in the store as a CPU task's would; the body then reads the extension's
+ * outputs on the device through RegionReport::continuationInputs, and the probe's host state through
+ * RegionReport::continuationState. Members the probe does not read may share the region, and a probe pulling one fails
+ * the frame.
  *
  * An extension's graph is placed as a frame's is (placeExtensionGraph()), its roots counting as read on the device when
  * the task waiting on it is a region's: a region holding a root leaves it in the store on the device, where the waiting
@@ -519,6 +526,10 @@ public:
         // member reads as GpuRenderArgs::continuationInputs.
         int continuationMember = -1;
         std::vector<ContinuationInput> continuationInputs;
+
+        // The host state the probe of continuationMember returned, which the member reads as
+        // GpuRenderArgs::continuationState.
+        std::shared_ptr<const void> continuationState;
         std::vector<GpuTransferRecord> uploads;
         std::vector<GpuTransferRecord> downloads;
 
@@ -666,6 +677,13 @@ public:
      * perEffect when it is positive. At least 1.
      **/
     static int computeTaskBudget(int poolMax, int running, int ready, int cores, int perEffect);
+
+    /**
+     * @brief For a region's CPU fallback, or a region that does host work of its own while it records, which its
+     * budget of one thread would run serially: counts the caller as a running CPU task until the token it returns is
+     * released, and sets *budget to the threads such a task would get at that moment.
+     **/
+    std::shared_ptr<void> leaseCpuThreads(int* budget);
 
     /**
      * @brief The global pool priority the tasks of a frame of this priority run at.
@@ -816,8 +834,6 @@ private:
 
     // An extension frame finished: resumes the task it was made for, or ends that task's frame when either died.
     void finishExtensionLocked(const FramePtr& extension, std::vector<FramePtr>* finished);
-
-    std::shared_ptr<void> leaseCpuFallback(int* budget);
 
     int cpuTaskBudgetLocked() const;
 

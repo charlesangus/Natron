@@ -247,8 +247,8 @@ protected:
     typedef std::function<NodePtr(const char* edgeMode)> Build;
 
     // Renders the graph under Stretch and Black: the node runs on the GPU, matches the CPU frame
-    // within tolerance, and the two modes render different frames.
-    // With `poisoned`, under a GpuPoolPoisonScope.
+    // within tolerance, and the two modes render different frames. With `poisoned`, under a
+    // GpuPoolPoisonScope.
     void expectBothModesMatch(const char* name,
                               const Build& build,
                               const ParityTolerance& tolerance,

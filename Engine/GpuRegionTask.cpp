@@ -681,6 +681,9 @@ public:
         Refused,
         OutOfMemory,
 
+        // A member's work over the region would not fit the device, but would over fewer rows.
+        RegionTooLarge,
+
         // Not even the thinnest strip of the region fits the buffers a kernel may bind.
         TooLarge,
         DeviceError,
@@ -768,6 +771,8 @@ private:
             // Node code that notices the abort while recording reports it as a failure, which must not cost the frame
             // a CPU fallback.
             _stoppedByAbort = true;
+        } else if (recorder.regionTooLarge()) {
+            fail(memberTask, "the node's GPU work over the region is too large for the device", FailureKind::RegionTooLarge);
         } else {
             fail(memberTask, "the node failed to record its GPU work");
         }
@@ -2486,6 +2491,10 @@ private:
         args->contextInputs.clear();
         args->timedInputs.clear();
         args->continuationInputs.clear();
+        args->continuationState.reset();
+        if (_report && (_continuationMember >= 0) && (_position[member.task] == _continuationMember)) {
+            args->continuationState = _report->continuationState;
+        }
         for (std::size_t k = 0; k < member.inputSlots.size(); ++k) {
             if (((int)k >= member.nInputs) && (member.inputSlotInput[k] == kGpuContinuationInputNb)) {
                 const std::size_t c = args->continuationInputs.size();
@@ -2898,6 +2907,7 @@ private:
     GpuStripGraph stripGraph() const
     {
         GpuStripGraph graph;
+        const std::uint64_t maxScratchBytes = gpu::GpuRecordContext::maxScratchBytesFor(_runtime.device().info().maxStorageBufferRange);
 
         for (const Slot& slot : _slots) {
             GpuStripSlot stripSlot;
@@ -2936,6 +2946,20 @@ private:
 
                 return effect->getGpuInputRoI(inputOfSlot[k], time, view, rect, scale);
             };
+            // The probe's state, as the member's render reads it, so that what the probe found
+            // narrows the scratch a strip needs.
+            const std::shared_ptr<const void> continuationState = (_report && (_continuationMember >= 0) && (_position[member.task] == _continuationMember)) ? _report->continuationState : std::shared_ptr<const void>();
+            {
+                const ContextFrameArgsScope contextScope(owner, contextArgs);
+                if (!continuationState) {
+                    stripMember.scratchBytes = effect->getGpuScratchEstimate(time, view, scale, maxScratchBytes);
+                } else {
+                    const ParallelRenderArgsPtr frameArgs = effect->getFrameArgs();
+                    const EffectInstance::RenderContinuationHandledScope handled(effect->getNode().get(), time, view, frameArgs ? frameArgs->contextKey : 0,
+                                                                                 EffectInstance::RenderContinuationHandledScope::currentDepth(), continuationState);
+                    stripMember.scratchBytes = effect->getGpuScratchEstimate(time, view, scale, maxScratchBytes);
+                }
+            }
             graph.members.push_back(stripMember);
             if (member.fullSlot >= 0) {
                 GpuStripMember downscale;
@@ -4712,12 +4736,14 @@ runGpuRegion(const FrameRenderContextPtr& context,
             const int continuationMember = report->continuationMember;
             std::vector<RenderScheduler::ContinuationInput> continuationInputs;
             continuationInputs.swap(report->continuationInputs);
+            std::shared_ptr<const void> continuationState = std::move(report->continuationState);
             std::vector<char> ranOnDevice;
             ranOnDevice.swap(report->memberRanOnDevice);
             *report = RenderScheduler::RegionReport();
             report->recordTransfers = recordTransfers;
             report->continuationMember = continuationMember;
             report->continuationInputs.swap(continuationInputs);
+            report->continuationState = std::move(continuationState);
             report->memberRanOnDevice.swap(ranOnDevice);
             RegionRun::FailureKind kind;
             int rows = 0;
@@ -4750,6 +4776,20 @@ runGpuRegion(const FrameRenderContextPtr& context,
             }
             if (runtime->isLost()) {
                 return lost();
+            }
+            if (kind == RegionRun::FailureKind::RegionTooLarge) {
+                // Evicting or serialising strips leaves each strip's own work as large as it was.
+                reason = kFallbackTooLarge;
+                if (rows <= kGpuStripRowQuantum) {
+                    break;
+                }
+                ++retries;
+                forcedRows = std::max(kGpuStripRowQuantum, rows / 2 / kGpuStripRowQuantum * kGpuStripRowQuantum);
+                if (stats) {
+                    stats->noteGpuStripHalving();
+                }
+                logRegion(node, QString::fromUtf8("GPU region too large; retrying as strips of %1 rows: %2").arg(forcedRows).arg(QString::fromUtf8(detail.c_str())));
+                continue;
             }
             if (kind != RegionRun::FailureKind::OutOfMemory) {
                 switch (kind) {

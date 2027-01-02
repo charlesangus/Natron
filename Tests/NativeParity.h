@@ -53,6 +53,8 @@
 #define kParitySourceParamOrigin "origin"
 #define kParitySourceParamNoise "noise"
 #define kParitySourceParamNonFinite "nonFinite"
+#define kParitySourceParamCells "cells"
+#define kParitySourceCellSize 2
 #define kParitySourceParamBitDepth "bitDepth"
 #define kParitySourceWidth 64
 #define kParitySourceHeight 48
@@ -89,6 +91,9 @@ float paritySourceNoise(int channel, int cx, int cy);
  * plane's R, G and B are NaN, +Inf and -Inf. No node can compute those on a render thread of a
  * debug build, which traps the invalid and overflow exceptions. `bitDepth` ("float", "short" or
  * "byte") is the depth it outputs; the integer depths hold the picture clamped to [0, 1].
+ * `cells` lists 32-bit float bit patterns in hexadecimal, separated by spaces, that set the colour
+ * plane's R exactly: the i-th fills the i-th square of kParitySourceCellSize canonical pixels,
+ * counted left to right then bottom to top from the origin. A cell is a whole pixel at half size.
  **/
 class ParitySourceTestEffect
     : public NativeEffectBase {
@@ -154,6 +159,7 @@ private:
     bool hasNoise() const;
     void getOrigin(int* x, int* y) const;
     RectI getNonFinite() const;
+    std::vector<float> getCells() const;
     ImageBitDepthEnum outputBitDepth() const;
 
     KnobChoiceWPtr _components;
@@ -161,6 +167,7 @@ private:
     KnobIntWPtr _origin;
     KnobBoolWPtr _noise;
     KnobIntWPtr _nonFinite;
+    KnobStringWPtr _cells;
     KnobChoiceWPtr _bitDepth;
     KnobBoolWPtr _blackOutside;
 };
@@ -266,6 +273,7 @@ void setParitySourceExtraLayer(const NodePtr& source, bool extraLayer);
 void setParitySourceOrigin(const NodePtr& source, int x, int y);
 void setParitySourceNoise(const NodePtr& source, bool noise);
 void setParitySourceNonFinite(const NodePtr& source, const RectI& rect);
+void setParitySourceCells(const NodePtr& source, const std::vector<float>& values);
 void setParitySourceBitDepth(const NodePtr& source, const std::string& depthID);
 // Turns the Black Outside knob of a parity source, a generator or a Read on or off.
 void setBlackOutside(const NodePtr& source, bool blackOutside);

@@ -76,7 +76,7 @@ inline constexpr NodeSpec kIDistortNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_IDISTORT,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/IDistort.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/IDistort.svg",
     .inputs = kIDistortInputs,
 };
 

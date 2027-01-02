@@ -78,7 +78,7 @@ struct DifferenceOp {
         .grouping = PLUGIN_GROUP_KEYER,
         .majorVersion = PLUGIN_MAJOR_NATRON_DIFFERENCE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Difference.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Difference.svg",
         .inputs = kDifferenceInputs,
     };
 

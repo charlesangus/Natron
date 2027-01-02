@@ -90,7 +90,7 @@ inline constexpr NodeSpec kVectorBlurNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_VECTORBLUR,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/VectorBlur.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/VectorBlur.svg",
     .inputs = kVectorBlurInputs,
 };
 

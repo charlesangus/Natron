@@ -91,7 +91,7 @@ struct MedianOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_MEDIAN,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Median.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Median.svg",
         .inputs = kMedianInputs,
     };
 

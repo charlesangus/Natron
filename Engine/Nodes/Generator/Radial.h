@@ -82,7 +82,7 @@ struct RadialOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_RADIAL,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Radial.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Radial.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

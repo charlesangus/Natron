@@ -109,7 +109,7 @@ struct RampOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_RAMP,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Ramp.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Ramp.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

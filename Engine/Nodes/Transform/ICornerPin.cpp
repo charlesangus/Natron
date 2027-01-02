@@ -54,7 +54,7 @@ constexpr NodeSpec kICornerPinNodeSpec = {
                    "Motion blur averages the warp over the shutter. This node does not concatenate transforms.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_ICORNERPIN,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ICornerPin.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ICornerPin.svg",
     .inputs = kIWarpInputs,
 };
 } // anonymous namespace

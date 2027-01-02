@@ -73,7 +73,7 @@ struct ColorspaceOp {
         .grouping = PLUGIN_GROUP_COLOR "/Transform",
         .majorVersion = PLUGIN_MAJOR_NATRON_COLORSPACE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Colorspace.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Colorspace.svg",
         .inputs = kColorspaceInputs,
     };
     static constexpr ImagePipelineSpec kPipeline = {

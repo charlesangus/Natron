@@ -275,7 +275,7 @@ struct RawColorCalibrationOp {
         .grouping = PLUGIN_GROUP_RAW,
         .majorVersion = PLUGIN_MAJOR_NATRON_RAWCOLORCALIBRATION,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWCOLORCALIBRATION ".png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWCOLORCALIBRATION ".svg",
         .inputs = kRawColorCalibrationInputs,
     };
 

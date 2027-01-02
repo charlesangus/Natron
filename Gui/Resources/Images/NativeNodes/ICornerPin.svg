@@ -1,0 +1,19 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M6 4L18 3.5L18.5 11.5L5.5 11.5Z" />
+  <rect x="4.5" y="2.5" width="3" height="3" fill="currentColor" />
+  <rect x="16.5" y="2" width="3" height="3" fill="currentColor" />
+  <rect x="17" y="10" width="3" height="3" fill="currentColor" />
+  <rect x="4" y="10" width="3" height="3" fill="currentColor" />
+  <rect x="3" y="16.5" width="18" height="5" rx="1" />
+  <path d="M3 21.5H21V16.5Z" fill="currentColor" />
+</svg>

@@ -16,5 +16,6 @@ LoopBegin.svg, LoopEnd.svg | loop arrows after Lucide repeat (commit 70562c1ee1c
 VDBAnalysis.svg, VDBCombine.svg, VDBConvert.svg, VDBFromParticles.svg, VDBFromPolygons.svg, VDBRead.svg, VDBRename.svg, VDBResample.svg, VDBReshapeSDF.svg, VDBSmoothSDF.svg, VDBWrite.svg, VolumeKernel.svg | marks after Lucide chart, circle, arrow, triangle, square, grid, wave and braces primitives on the Natron-drawn vdb.svg cloud (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoTexturePaint.svg, USDTexturePaint.svg, USDLayerTexturePaint.svg | brush after Lucide brush (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934); the base is Lucide box (GeoTexturePaint), the Natron usd.svg grouping icon (USDTexturePaint) or Lucide layers (USDLayerTexturePaint) | ISC (Lucide parts)
 RenderOutput.svg | arrow out of a frame after Lucide log-out (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+RawHotPixels.svg, RawInputColor.svg | flame after Lucide flame, camera after Lucide camera (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934); Bayer tile drawn for Natron | ISC (Lucide parts)
 ../../PyPlugs/*.svg | drawn for Natron | GPL-3.0-or-later
 ../../PyPlugs/PyroFire.svg | flame after Lucide flame (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

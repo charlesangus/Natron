@@ -50,7 +50,7 @@ premultNodeSpec(bool divide)
     if (divide) {
         spec.id = PLUGINID_NATRON_UNPREMULT;
         spec.label = "Unpremult";
-        spec.icon = NATRON_IMAGES_PATH "NativeNodes/Unpremult.png";
+        spec.icon = NATRON_IMAGES_PATH "NativeNodes/Unpremult.svg";
         spec.description = "Divide the selected channels by alpha, or by any channel of any layer of the source picked in "
                            "\"Unpremult by\".\n"
                            "Where that channel is not above FLT_EPSILON the pixel is left as it is. With \"Unpremult by\" "

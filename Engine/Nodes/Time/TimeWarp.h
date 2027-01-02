@@ -51,7 +51,7 @@ inline constexpr NodeSpec kTimeWarpNodeSpec = {
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_TIMEWARP,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/TimeWarp.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/TimeWarp.svg",
     .outputKind = eDataKindPolymorphic,
     .inputs = kTimeRouteInputs,
 };

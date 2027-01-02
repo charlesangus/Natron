@@ -86,7 +86,7 @@ struct RectangleOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_RECTANGLE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Rectangle.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Rectangle.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

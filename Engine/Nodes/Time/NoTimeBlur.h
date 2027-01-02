@@ -78,7 +78,7 @@ struct NoTimeBlurOp {
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_NOTIMEBLUR,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/NoTimeBlur.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/NoTimeBlur.svg",
         .inputs = kNoTimeBlurInputs,
     };
 

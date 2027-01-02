@@ -88,7 +88,7 @@ inline constexpr NodeSpec kNeuralUpscaleNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_NEURALUPSCALE,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/NeuralUpscale.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/NeuralUpscale.svg",
     .inputs = kNeuralUpscaleInputs,
 };
 

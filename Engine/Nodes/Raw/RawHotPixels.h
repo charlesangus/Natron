@@ -96,7 +96,7 @@ struct RawHotPixelsOp {
         .grouping = PLUGIN_GROUP_RAW,
         .majorVersion = PLUGIN_MAJOR_NATRON_RAWHOTPIXELS,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWHOTPIXELS ".png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWHOTPIXELS ".svg",
         .outputKind = eDataKindRaw,
         .inputs = kRawHotPixelsInputs,
     };

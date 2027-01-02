@@ -89,7 +89,7 @@ constexpr NodeSpec kGodRaysNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_GODRAYS,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/GodRays.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/GodRays.svg",
     .inputs = kGodRaysInputs,
 };
 

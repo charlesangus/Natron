@@ -1533,5 +1533,5 @@ TEST_F(SplineWarpToolsTest, SplineWarpIsListedInTheTransformMenu)
     const QStringList grouping = plugin->getGrouping();
     ASSERT_FALSE(grouping.isEmpty());
     EXPECT_EQ(QString::fromUtf8(PLUGIN_GROUP_TRANSFORM), grouping.front());
-    EXPECT_TRUE(plugin->getIconFilePath().endsWith(QString::fromUtf8("SplineWarp.png")));
+    EXPECT_TRUE(plugin->getIconFilePath().endsWith(QString::fromUtf8("SplineWarp.svg")));
 }

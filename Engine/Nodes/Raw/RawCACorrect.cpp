@@ -63,7 +63,7 @@ constexpr NodeSpec kRawCACorrectNodeSpec = {
     .grouping = PLUGIN_GROUP_RAW,
     .majorVersion = PLUGIN_MAJOR_NATRON_RAWCACORRECT,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWCACORRECT ".png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWCACORRECT ".svg",
     .outputKind = eDataKindRaw,
     .inputs = kRawCACorrectInputs,
 };

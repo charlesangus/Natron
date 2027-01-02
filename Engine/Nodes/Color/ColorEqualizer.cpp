@@ -102,7 +102,7 @@ constexpr NodeSpec kColorEqualizerSpec = {
     .grouping = PLUGIN_GROUP_COLOR,
     .majorVersion = PLUGIN_MAJOR_NATRON_COLOREQUALIZER,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ColorEqualizer.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ColorEqualizer.svg",
     .inputs = kColorEqualizerInputs,
 };
 

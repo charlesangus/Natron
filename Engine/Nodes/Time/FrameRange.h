@@ -82,7 +82,7 @@ struct FrameRangeOp {
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_FRAMERANGE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/FrameRange.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/FrameRange.svg",
         .inputs = kFrameRangeInputs,
     };
 

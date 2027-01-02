@@ -70,7 +70,7 @@ inline constexpr NodeSpec kFrameBlendNodeSpec = {
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_FRAMEBLEND,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/FrameBlend.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/FrameBlend.svg",
     .inputs = kFrameBlendInputs,
 };
 

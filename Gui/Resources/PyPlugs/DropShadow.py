@@ -25,7 +25,7 @@ def getVersion():
     return 1
 
 def getIconPath():
-    return "DropShadow.png"
+    return "DropShadow.svg"
 
 def getGrouping():
     return "Filter"

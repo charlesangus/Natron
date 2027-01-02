@@ -127,7 +127,7 @@ inline constexpr NodeSpec kRetouchNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_RETOUCH,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/Retouch.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Retouch.svg",
     .inputs = kRetouchInputs,
 };
 

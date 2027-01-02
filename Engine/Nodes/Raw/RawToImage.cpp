@@ -49,7 +49,7 @@ constexpr NodeSpec kRawToImageNodeSpec = {
     .grouping = PLUGIN_GROUP_RAW,
     .majorVersion = PLUGIN_MAJOR_NATRON_RAWTOIMAGE,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWTOIMAGE ".png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWTOIMAGE ".svg",
     .outputKind = eDataKindImage,
     .inputs = kRawToImageInputs,
 };

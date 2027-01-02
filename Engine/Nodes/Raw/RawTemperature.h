@@ -105,7 +105,7 @@ struct RawTemperatureOp {
         .grouping = PLUGIN_GROUP_RAW,
         .majorVersion = PLUGIN_MAJOR_NATRON_RAWTEMPERATURE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWTEMPERATURE ".png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWTEMPERATURE ".svg",
         .outputKind = eDataKindRaw,
         .inputs = kRawTemperatureInputs,
     };

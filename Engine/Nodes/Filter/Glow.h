@@ -143,7 +143,7 @@ struct GlowOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_GLOW,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Glow.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Glow.svg",
         .inputs = kGlowInputs,
     };
 

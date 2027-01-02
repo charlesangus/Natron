@@ -75,7 +75,7 @@ constexpr NodeSpec kBilateralNodeSpec = {
                    "Beyond the edges of the image the window holds only the pixels inside. NaNs and infinities count as 0.",
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_BILATERAL,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/Bilateral.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Bilateral.svg",
     .inputs = kBilateralInputs,
 };
 

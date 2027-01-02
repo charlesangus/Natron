@@ -58,7 +58,7 @@ constexpr NodeSpec kITransformNodeSpec = {
                    "none to the pixel's. This node does not concatenate transforms.",
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_ITRANSFORM,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ITransform.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ITransform.svg",
     .inputs = kIWarpInputs,
 };
 } // anonymous namespace

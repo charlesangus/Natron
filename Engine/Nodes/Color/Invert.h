@@ -59,7 +59,7 @@ struct InvertOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_INVERT,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Invert.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Invert.svg",
         .inputs = kInvertInputs,
     };
 

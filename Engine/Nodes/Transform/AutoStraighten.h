@@ -130,7 +130,7 @@ struct AutoStraightenOp {
         .grouping = PLUGIN_GROUP_TRANSFORM,
         .majorVersion = PLUGIN_MAJOR_NATRON_AUTOSTRAIGHTEN,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/AutoStraighten.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/AutoStraighten.svg",
         .inputs = kAutoStraightenInputs,
     };
 

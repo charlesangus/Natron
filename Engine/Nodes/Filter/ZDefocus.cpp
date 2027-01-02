@@ -88,7 +88,7 @@ constexpr NodeSpec kZDefocusNodeSpec = {
                    "Depth 0 or below, or not a number, is infinitely far.",
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_ZDEFOCUS,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ZDefocus.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ZDefocus.svg",
     .inputs = kZDefocusInputs,
 };
 

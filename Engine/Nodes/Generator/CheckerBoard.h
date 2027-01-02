@@ -146,7 +146,7 @@ struct CheckerBoardOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_CHECKERBOARD,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/CheckerBoard.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/CheckerBoard.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

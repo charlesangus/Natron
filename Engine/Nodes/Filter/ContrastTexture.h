@@ -82,7 +82,7 @@ inline constexpr NodeSpec kContrastTextureNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_CONTRASTTEXTURE,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ContrastTexture.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ContrastTexture.svg",
     .inputs = kContrastTextureInputs,
 };
 

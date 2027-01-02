@@ -24,7 +24,7 @@ def getVersion():
     return 1
 
 def getIconPath():
-    return "ZRemap.png"
+    return "ZRemap.svg"
 
 def getGrouping():
     return "Filter"

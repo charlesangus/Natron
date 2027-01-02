@@ -149,7 +149,7 @@ struct HSVToolOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_HSVTOOL,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/HSVTool.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/HSVTool.svg",
         .inputs = kHSVToolInputs,
     };
     static constexpr ImagePipelineSpec kPipeline = {

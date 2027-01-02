@@ -108,7 +108,7 @@ inline constexpr NodeSpec kLensCorrectNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_LENSCORRECT,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/LensCorrect.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/LensCorrect.svg",
     .inputs = kLensCorrectInputs,
 };
 

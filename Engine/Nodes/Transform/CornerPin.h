@@ -81,7 +81,7 @@ inline constexpr NodeSpec kCornerPinNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_CORNERPIN,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/CornerPin.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/CornerPin.svg",
     .inputs = kCornerPinInputs,
 };
 

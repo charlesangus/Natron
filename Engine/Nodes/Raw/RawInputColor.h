@@ -220,7 +220,7 @@ struct RawInputColorOp {
         .grouping = PLUGIN_GROUP_RAW,
         .majorVersion = PLUGIN_MAJOR_NATRON_RAWINPUTCOLOR,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWINPUTCOLOR ".png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWINPUTCOLOR ".svg",
         .inputs = kRawInputColorInputs,
     };
 

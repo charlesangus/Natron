@@ -82,7 +82,7 @@ struct MirrorOp {
         .grouping = PLUGIN_GROUP_TRANSFORM,
         .majorVersion = PLUGIN_MAJOR_NATRON_MIRROR,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Mirror.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Mirror.svg",
         .inputs = kMirrorInputs,
     };
 

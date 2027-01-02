@@ -103,7 +103,7 @@ inline constexpr NodeSpec kVectorGeneratorNodeSpec = {
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_VECTORGENERATOR,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/VectorGenerator.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/VectorGenerator.svg",
     .inputs = kVectorGeneratorInputs,
 };
 

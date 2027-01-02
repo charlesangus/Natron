@@ -91,7 +91,7 @@ constexpr NodeSpec kDirBlurNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_DIRBLUR,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/DirBlur.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/DirBlur.svg",
     .inputs = kDirBlurInputs,
 };
 

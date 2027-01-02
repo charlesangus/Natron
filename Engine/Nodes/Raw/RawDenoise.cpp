@@ -64,7 +64,7 @@ constexpr NodeSpec kRawDenoiseNodeSpec = {
     .grouping = PLUGIN_GROUP_RAW,
     .majorVersion = PLUGIN_MAJOR_NATRON_RAWDENOISE,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWDENOISE ".png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/" PLUGINID_NATRON_RAWDENOISE ".svg",
     .outputKind = eDataKindRaw,
     .inputs = kRawDenoiseInputs,
 };

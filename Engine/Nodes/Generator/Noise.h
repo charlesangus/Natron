@@ -175,7 +175,7 @@ struct NoiseOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_NOISE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Noise.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Noise.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

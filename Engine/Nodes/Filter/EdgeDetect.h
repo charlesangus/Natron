@@ -162,7 +162,7 @@ struct EdgeDetectOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEDETECT,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeDetect.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeDetect.svg",
         .inputs = kEdgeDetectInputs,
     };
 

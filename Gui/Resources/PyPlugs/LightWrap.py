@@ -25,7 +25,7 @@ def getVersion():
     return 1
 
 def getIconPath():
-    return "LightWrap.png"
+    return "LightWrap.svg"
 
 def getGrouping():
     return "Draw"

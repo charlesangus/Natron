@@ -61,7 +61,7 @@ struct AdjustBBoxOp {
         .grouping = PLUGIN_GROUP_TRANSFORM,
         .majorVersion = PLUGIN_MAJOR_NATRON_ADJUSTBBOX,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/AdjustBBox.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/AdjustBBox.svg",
         .inputs = kAdjustBBoxInputs,
     };
 

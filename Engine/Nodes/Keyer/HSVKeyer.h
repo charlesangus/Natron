@@ -123,7 +123,7 @@ struct HSVKeyerOp {
         .grouping = PLUGIN_GROUP_KEYER,
         .majorVersion = PLUGIN_MAJOR_NATRON_HSVKEYER,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/HSVKeyer.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/HSVKeyer.svg",
         .inputs = kHSVKeyerInputs,
     };
     static constexpr ImagePipelineSpec kPipeline = {

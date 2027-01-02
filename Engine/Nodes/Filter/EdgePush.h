@@ -250,7 +250,7 @@ struct EdgePushOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEPUSH,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgePush.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgePush.svg",
         .inputs = kEdgePushInputs,
     };
 

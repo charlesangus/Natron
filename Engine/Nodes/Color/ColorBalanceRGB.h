@@ -222,7 +222,7 @@ struct ColorBalanceRGBOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_COLORBALANCERGB,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorBalanceRGB.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorBalanceRGB.svg",
         .inputs = kColorBalanceRGBInputs,
     };
     static constexpr ImagePipelineSpec kPipeline = {

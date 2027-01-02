@@ -97,7 +97,7 @@ constexpr NodeSpec kDenoiseProfiledNodeSpec = {
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_DENOISEPROFILED,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/DenoiseProfiled.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/DenoiseProfiled.svg",
     .inputs = kDenoiseProfiledInputs,
 };
 

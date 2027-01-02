@@ -117,7 +117,7 @@ struct StillsCropOp {
         .grouping = PLUGIN_GROUP_TRANSFORM,
         .majorVersion = PLUGIN_MAJOR_NATRON_STILLSCROP,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/StillsCrop.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/StillsCrop.svg",
         .inputs = kStillsCropInputs,
     };
 

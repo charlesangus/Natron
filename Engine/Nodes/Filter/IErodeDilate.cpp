@@ -966,7 +966,7 @@ struct IErodeDilateSpec {
                        "Outside the image the element reads by the Edge Mode: Stretch repeats the edge pixels, so a constant keeps its value to the border, while Black erodes the border towards black.",
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_IERODEDILATE,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/IErodeDilate.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/IErodeDilate.svg",
         .inputs = kIErodeDilateInputs,
     };
 

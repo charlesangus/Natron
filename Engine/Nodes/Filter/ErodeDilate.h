@@ -131,7 +131,7 @@ struct ErodeDilateOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_ERODEDILATE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/ErodeDilate.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/ErodeDilate.svg",
         .inputs = kErodeDilateInputs,
     };
 

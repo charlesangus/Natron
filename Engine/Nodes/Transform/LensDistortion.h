@@ -108,7 +108,7 @@ inline constexpr NodeSpec kLensDistortionNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_LENSDISTORTION,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/LensDistortion.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/LensDistortion.svg",
     .inputs = kLensDistortionInputs,
 };
 

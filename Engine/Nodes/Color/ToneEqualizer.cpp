@@ -79,7 +79,7 @@ constexpr NodeSpec kToneEqualizerNodeSpec = {
     .grouping = PLUGIN_GROUP_COLOR,
     .majorVersion = PLUGIN_MAJOR_NATRON_TONEEQUALIZER,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ToneEqualizer.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ToneEqualizer.svg",
     .inputs = kToneEqualizerInputs,
 };
 

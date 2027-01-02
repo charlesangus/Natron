@@ -94,7 +94,7 @@ inline constexpr NodeSpec kSTMapNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_STMAP,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/STMap.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/STMap.svg",
     .inputs = kSTMapInputs,
 };
 

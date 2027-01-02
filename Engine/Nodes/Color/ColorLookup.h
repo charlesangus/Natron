@@ -120,7 +120,7 @@ struct ColorLookupOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_COLORLOOKUP,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorLookup.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorLookup.svg",
         .inputs = kColorLookupInputs,
     };
 

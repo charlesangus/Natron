@@ -94,7 +94,7 @@ struct ClampOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_CLAMP,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Clamp.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Clamp.svg",
         .inputs = kClampInputs,
     };
 

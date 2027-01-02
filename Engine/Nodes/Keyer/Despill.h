@@ -122,7 +122,7 @@ struct DespillOp {
         .grouping = PLUGIN_GROUP_KEYER,
         .majorVersion = PLUGIN_MAJOR_NATRON_DESPILL,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Despill.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Despill.svg",
         .inputs = kDespillInputs,
     };
 

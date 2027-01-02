@@ -80,7 +80,7 @@ constexpr NodeSpec kDefocusNodeSpec = {
                    "Outside the image the defocus reads as Edge Mode says, and the Mask and Mix limit the result as usual.",
     .grouping = PLUGIN_GROUP_FILTER,
     .majorVersion = PLUGIN_MAJOR_NATRON_DEFOCUS,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/Defocus.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Defocus.svg",
     .inputs = kDefocusInputs,
 };
 

@@ -78,7 +78,7 @@ struct DissolveOp {
         .grouping = PLUGIN_GROUP_MERGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_DISSOLVE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Dissolve.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Dissolve.svg",
         .inputs = kDissolveInputs,
     };
 

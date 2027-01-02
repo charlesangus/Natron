@@ -82,7 +82,7 @@ struct ColorMatrixOp {
         .grouping = PLUGIN_GROUP_COLOR "/Math",
         .majorVersion = PLUGIN_MAJOR_NATRON_COLORMATRIX,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorMatrix.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/ColorMatrix.svg",
         .inputs = kColorMatrixInputs,
     };
     static constexpr ImagePipelineSpec kPipeline = {

@@ -120,7 +120,7 @@ inline constexpr NodeSpec kSplineWarpNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_SPLINEWARP,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/SplineWarp.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/SplineWarp.svg",
     .inputs = kSplineWarpInputs,
 };
 

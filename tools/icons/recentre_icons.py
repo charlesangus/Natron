@@ -37,6 +37,7 @@ SKIP_ICONS = frozenset({
 # bounding box is centred while the subject sits to one side; the subject is centred on its own as well.
 SUBJECT_OVER_STRIP = frozenset({
     "IBlur",
+    "IDefocus",
 })
 STRIP_WIDTH_FRACTION = 0.8
 

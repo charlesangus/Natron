@@ -25,7 +25,7 @@ def getVersion():
     return 1
 
 def getIconPath():
-    return "PIKColor.png"
+    return "PIKColor.svg"
 
 def getGrouping():
     return "Keyer"

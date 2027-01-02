@@ -72,7 +72,7 @@ struct TimeOffsetOp {
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_TIMEOFFSET,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/TimeOffset.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/TimeOffset.svg",
         .outputKind = eDataKindPolymorphic,
         .inputs = kTimeRouteInputs,
     };

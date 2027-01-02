@@ -102,7 +102,7 @@ struct PosterizeOp {
         .grouping = PLUGIN_GROUP_COLOR,
         .majorVersion = PLUGIN_MAJOR_NATRON_POSTERIZE,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Posterize.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Posterize.svg",
         .inputs = kPosterizeInputs,
     };
 

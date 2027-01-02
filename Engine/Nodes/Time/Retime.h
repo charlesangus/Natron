@@ -72,7 +72,7 @@ inline constexpr NodeSpec kRetimeNodeSpec = {
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_RETIME,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/Retime.png",
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Retime.svg",
     .outputKind = eDataKindPolymorphic,
     .inputs = kTimeRouteInputs,
 };

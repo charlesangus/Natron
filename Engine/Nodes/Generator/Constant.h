@@ -58,7 +58,7 @@ struct ConstantOp {
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_CONSTANT,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/Constant.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Constant.svg",
     };
 
     static constexpr ImagePipelineSpec kPipeline = {

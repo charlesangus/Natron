@@ -211,6 +211,24 @@ SceneDrawTiming::profileEnabled()
 namespace {
 std::mutex s_profileMutex;
 std::map<std::string, SceneDrawTiming::ProfileSpan> s_profileSpans;
+
+const char* const kTotalItemCountCounter = "totalItemCount";
+const char* const kItemsDrawnCounter = "itemsDrawn";
+
+std::mutex s_counterHoldMutex;
+int s_counterHolds = 0;
+
+// A trace ending leaves HdPerfLog on for these, which read it without one.
+bool
+hydraCountersKept()
+{
+    if (SceneDrawTiming::profileEnabled()) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(s_counterHoldMutex);
+
+    return s_counterHolds > 0;
+}
 }
 
 void
@@ -248,8 +266,8 @@ SceneDrawTiming::noteHydraFrame()
         const char* span;
         bool cumulative;
     } kFrameCounters[] = {
-        { "totalItemCount", "count_hydraDrawItems", false },
-        { "itemsDrawn", "count_hydraItemsDrawn", false },
+        { kTotalItemCountCounter, "count_hydraDrawItems", false },
+        { kItemsDrawnCounter, "count_hydraItemsDrawn", false },
         { "drawBatches", "count_hydraDrawBatches", false },
         { "drawCalls", "count_hydraDrawCalls", false },
         { "drawItemsFetched", "count_hydraDrawItemsFetched", true },
@@ -273,6 +291,30 @@ SceneDrawTiming::noteHydraFrame()
     }
 }
 
+void
+SceneDrawTiming::holdHydraCounters(bool hold)
+{
+    std::lock_guard<std::mutex> lock(s_counterHoldMutex);
+    if (hold) {
+        if (s_counterHolds++ == 0) {
+            HdPerfLog::GetInstance().Enable();
+        }
+    } else if ((s_counterHolds > 0) && (--s_counterHolds == 0) && !profileEnabled() && !traceHeld) {
+        HdPerfLog::GetInstance().Disable();
+    }
+}
+
+SceneDrawTiming::StormCounts
+SceneDrawTiming::stormCounts()
+{
+    HdPerfLog& log = HdPerfLog::GetInstance();
+    StormCounts counts;
+    counts.itemsDrawn = log.GetCounter(TfToken(kItemsDrawnCounter));
+    counts.totalItemCount = log.GetCounter(TfToken(kTotalItemCountCounter));
+
+    return counts;
+}
+
 struct SceneDrawTiming::TraceResult {
     bool threadFound = false;
     std::map<std::string, double> stagesMs;
@@ -288,7 +330,7 @@ SceneDrawTiming::~SceneDrawTiming()
     }
     if (_tracing) {
         TraceCollector::GetInstance().SetEnabled(false);
-        if (!profileEnabled()) {
+        if (!hydraCountersKept()) {
             HdPerfLog::GetInstance().Disable();
         }
         traceHeld = false;
@@ -400,7 +442,7 @@ SceneDrawTiming::stopTrace(Record* record)
 {
     TraceCollector::GetInstance().SetEnabled(false);
     record->counterValues = readCounters();
-    if (!profileEnabled()) {
+    if (!hydraCountersKept()) {
         HdPerfLog::GetInstance().Disable();
     }
     for (const auto& value : record->counterValues) {

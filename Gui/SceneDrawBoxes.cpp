@@ -291,9 +291,10 @@ boundPurposes(const SceneDrawBoxes::Purposes& purposes)
  * The purpose Storm draws each prim of a pre-order walk under: the prim's own authored one, else the
  * nearest authored one above it, else default. This is how Hydra flattens it
  * (pxr/imaging/hd/flattenedPurposeDataSourceProvider.cpp, from the inheritable purpose
- * pxr/usdImaging/usdImaging/dataSourcePrim.cpp gives an authored value) and how
- * UsdGeomImageable::ComputePurposeInfo() resolves it, so a default child of a render parent draws
- * as default. A point instancer's prototype resolves through its own ancestors on the stage.
+ * pxr/usdImaging/usdImaging/dataSourcePrim.cpp gives an authored value), so a default child of a
+ * render parent draws as default. UsdGeomImageable::ComputePurposeInfo() differs, as an authored
+ * ancestor purpose wins there, so it is not a substitute. A point instancer's prototype resolves
+ * through its own ancestors on the stage.
  */
 class PurposeWalk {
 public:

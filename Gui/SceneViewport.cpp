@@ -2248,6 +2248,10 @@ struct SceneViewportRenderer::Implementation {
     SceneDrawBoxes::BudgetPtr drawnBudgetBoxes;
     std::atomic<int> budgetBoxes { SceneViewportRenderer::eBudgetBoxesBoxWire };
     std::atomic<bool> recordBudget { false };
+    // Whether this renderer holds SceneDrawTiming's Hydra counters on for recordBudget. Main thread.
+    bool stormCountsHeld = false;
+    // Needs budgetMutex.
+    SceneViewportRenderer::StormCounts stormCounts;
     // Whether the last service had Storm's filter to take a budget, so one solved since owes a frame.
     std::atomic<bool> budgetServiceable { false };
     // Whether a budget is in place, so loads arriving are held for the next one.
@@ -2586,6 +2590,13 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<U64> selectionPosted { 0 };
     std::atomic<U64> selectionApplied { 0 };
     std::atomic<U64> selectionAbsorbed { 0 };
+
+    bool rendersWithStorm() const
+    {
+        std::lock_guard<std::mutex> lock(rendererIdMutex);
+
+        return rendererId == kRenderDelegateStormId;
+    }
 
     // Another delegate than Storm renders on the refinement's own thread.
     bool takesBackgroundFrames() const
@@ -6794,6 +6805,13 @@ struct SceneViewportRenderer::Implementation {
     void noteBudgetFrameRendered()
     {
         ++budgetFramesRendered;
+        if (recordBudget && rendersWithStorm()) {
+            const SceneDrawTiming::StormCounts counts = SceneDrawTiming::stormCounts();
+            std::lock_guard<std::mutex> lock(budgetMutex);
+            stormCounts.itemsDrawn = counts.itemsDrawn;
+            stormCounts.totalItemCount = counts.totalItemCount;
+            ++stormCounts.frames;
+        }
         if (profiling) {
             SceneDrawTiming::noteHydraFrame();
             unsigned long long masked = 0;
@@ -8327,6 +8345,9 @@ SceneViewportRenderer::~SceneViewportRenderer()
     // stageMutex and the stage. It does not wait for the delegate to stop.
     _imp->progressive.reset();
     _imp->volumeFiles.reset();
+    if (_imp->stormCountsHeld) {
+        SceneDrawTiming::holdHydraCounters(false);
+    }
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
     // A test's hold first: the wake may be waiting for it to let go.
@@ -9307,7 +9328,19 @@ SceneViewportRenderer::setBudgetBoxes(BudgetBoxesEnum budgetBoxes)
 void
 SceneViewportRenderer::setRecordBudget(bool record)
 {
+    if (record != _imp->stormCountsHeld) {
+        _imp->stormCountsHeld = record;
+        SceneDrawTiming::holdHydraCounters(record);
+    }
     _imp->recordBudget = record;
+}
+
+SceneViewportRenderer::StormCounts
+SceneViewportRenderer::getStormCounts() const
+{
+    std::lock_guard<std::mutex> lock(_imp->budgetMutex);
+
+    return _imp->stormCounts;
 }
 
 SceneViewportRenderer::BudgetStats
@@ -25066,6 +25099,14 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("culledPaths")] = pathList(stats.culledPaths);
     published[QString::fromUtf8("fractionedPaths")] = pathList(stats.fractionedPaths);
     setProperty("natronSceneBudget", published);
+    if (property("natronSceneRecordBudget").toBool()) {
+        const SceneViewportRenderer::StormCounts storm = _imp->renderer.getStormCounts();
+        QVariantMap counts;
+        counts[QString::fromUtf8("itemsDrawn")] = storm.itemsDrawn;
+        counts[QString::fromUtf8("totalItemCount")] = storm.totalItemCount;
+        counts[QString::fromUtf8("frames")] = QVariant::fromValue<qulonglong>(storm.frames);
+        setProperty("natronSceneStormCounts", counts);
+    }
 } // publishBudget
 
 SceneViewport::StaleWorkEnum

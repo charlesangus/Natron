@@ -2097,9 +2097,8 @@ TEST(NatronUtilityVolumeTest, AnUnboundVolumeMatchesOneBoundToTheDefaultValues)
     EXPECT_LT(worst, 1e-5f);
 }
 
-TEST(NatronUtilityVolumeTest, AnUnboundVolumeWithOnlyAFlameFieldGlowsInTheFireColour)
+TEST(NatronUtilityVolumeTest, AnUnboundVolumeWithOnlyAFlameFieldGlowsThroughTheFireRamp)
 {
-    const USDVolumeMaterial::RampColor fire = USDVolumeMaterial::getFireRampColor(1.);
     CameraRender render(std::string("over \"World\" {\n"
                                     "    over \"Backdrop\" (\n"
                                     "        active = false\n"
@@ -2125,8 +2124,31 @@ TEST(NatronUtilityVolumeTest, AnUnboundVolumeWithOnlyAFlameFieldGlowsInTheFireCo
 
     ASSERT_GT(centre[0], 0.05f);
     EXPECT_LT(centre[3], 1e-6f);
-    EXPECT_NEAR(centre[0] * fire[1] / fire[0], centre[1], 1e-3f * centre[0]);
-    EXPECT_NEAR(centre[0] * fire[2] / fire[0], centre[2], 1e-3f * centre[0]);
+
+    // The ray integrates emission over several field values, so the hue is a
+    // blend of ramp stops; a blend's channel ratios stay within the stops' ratios.
+    const std::vector<USDVolumeMaterial::RampColor> stops = USDVolumeMaterial::sampleRamp(&USDVolumeMaterial::getFireRampColor, USDVolumeMaterial::kStormRampStops);
+    float minGreen = std::numeric_limits<float>::max();
+    float maxGreen = 0.f;
+    float minBlue = std::numeric_limits<float>::max();
+    float maxBlue = 0.f;
+
+    for (const USDVolumeMaterial::RampColor& stop : stops) {
+        if (stop[0] <= 0.) {
+            continue;
+        }
+        minGreen = std::min(minGreen, static_cast<float>(stop[1] / stop[0]));
+        maxGreen = std::max(maxGreen, static_cast<float>(stop[1] / stop[0]));
+        minBlue = std::min(minBlue, static_cast<float>(stop[2] / stop[0]));
+        maxBlue = std::max(maxBlue, static_cast<float>(stop[2] / stop[0]));
+    }
+
+    EXPECT_GE(centre[0], centre[1]);
+    EXPECT_GE(centre[1], centre[2]);
+    EXPECT_GE(centre[1] / centre[0], minGreen - 1e-3f);
+    EXPECT_LE(centre[1] / centre[0], maxGreen + 1e-3f);
+    EXPECT_GE(centre[2] / centre[0], minBlue - 1e-3f);
+    EXPECT_LE(centre[2] / centre[0], maxBlue + 1e-3f);
 }
 
 namespace {

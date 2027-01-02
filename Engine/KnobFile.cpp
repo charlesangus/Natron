@@ -622,8 +622,9 @@ KnobFile::appendUnmemoizedContentHash(ContentHasher& h) const
         h.appendU64(registry.stamp(path));
     }
     // A reload must render again even when the stamps are unchanged, as the renderers then drop
-    // the textures they hold for the path.
-    const std::uint64_t reloads = path.empty() ? 0 : registry.reloadGeneration(path);
+    // the textures they hold for the path. An input image is decoded by Natron against its stamps,
+    // so reloading it unchanged keeps its hash and its cached images.
+    const std::uint64_t reloads = (path.empty() || _isInputImage) ? 0 : registry.reloadGeneration(path);
     if (reloads > 0) {
         h.appendU64(reloads);
     }

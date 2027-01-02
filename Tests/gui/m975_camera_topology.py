@@ -161,14 +161,10 @@ try:
     def path_of(index):
         return str(index.data(PATH_ROLE))
 
-    def root_row(tree):
-        return next((i for i in rows(tree) if path_of(i) == "/"), QModelIndex())
-
     def listed():
-        """The paths the picker lists under the pseudo-root."""
+        """The paths the picker lists at its top level, the pseudo-root's children."""
         tree = popup_tree()
-        root = root_row(tree) if tree is not None else QModelIndex()
-        return sorted(path_of(i) for i in rows(tree, root)) if root.isValid() else []
+        return sorted(path_of(i) for i in rows(tree)) if tree is not None else []
 
     def add_camera(name, x, offset):
         cam = make("USDCamera", x, 100)
@@ -222,7 +218,7 @@ try:
         check(ok, "the Camera picker lists only the cameras (got %r, status %r)" % (listed(), popup_status()))
         shot("m975_camera_picker.png")
         tree = popup_tree()
-        index = next((i for i in rows(tree, root_row(tree)) if path_of(i) == "/CamC"), None)
+        index = next((i for i in rows(tree) if path_of(i) == "/CamC"), None)
         require(index is not None, "the Camera picker has a row for /CamC")
         tree.selectionModel().select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
         tree.selectionModel().setCurrentIndex(index, QItemSelectionModel.NoUpdate)

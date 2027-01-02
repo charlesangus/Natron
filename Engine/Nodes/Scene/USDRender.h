@@ -577,6 +577,12 @@ private:
      **/
     StatusEnum discardStaleFormatRender();
 
+    // Shows message as the node's error, as the failure of the render of the current inputs.
+    StatusEnum postRenderFailure(const std::string& message);
+    // Clears the failure postRenderFailure() showed, unless another message replaced it since.
+    // With onlyIfHashMoved, only once the node's hash is no longer the one it failed under.
+    void takeBackRenderFailure(bool onlyIfHashMoved);
+
     // What a render setup depends on besides what the stage says.
     struct RenderSetupKey {
         U64 sceneHash = 0;
@@ -763,6 +769,11 @@ private:
     // edit keeps the oldest viewer render running. The hash also moves mid-render as the upstream
     // scene settles, which is no edit.
     LoopEndCooks _cooks { this, LoopEndCooks::eStaleWhenEdited };
+    // A failed render leaves no image, so a later state whose image is cached, such as the camera
+    // it lacked coming back, never renders to replace its message: the message goes with the hash.
+    std::mutex _renderFailureMutex;
+    std::string _renderFailure;
+    U64 _renderFailureHash = 0;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -289,13 +289,13 @@ try:
         else:
             report("NOTE no Pixel Samples parameter found")
         if uv_prim:
-            prim = utility_knob("UvPrim")
+            prim = utility_knob("UVPrim")
             require(prim is not None, "the Natron Utility tab has a UV Prim parameter")
             prim.set(uv_prim)
-            tile = utility_knob("UdimTile")
+            tile = utility_knob("UDIMTile")
             require(tile is not None, "the Natron Utility tab has a UDIM Tile parameter")
             tile.set(1001)
-            primvar = utility_knob("UvPrimvar")
+            primvar = utility_knob("UVPrimvar")
             require(primvar is not None, "the Natron Utility tab has a UV Primvar parameter")
             primvar.set("st")
 

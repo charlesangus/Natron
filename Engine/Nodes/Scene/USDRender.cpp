@@ -669,7 +669,49 @@ USDRender::onNodeHashChanged(U64 hash)
     // The spec is not cleared: specKey() moves with the hash unless the settings scope is known
     // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
+    takeBackRenderFailure(true);
     scheduleSettingsPrimMenuRefresh();
+}
+
+StatusEnum
+USDRender::postRenderFailure(const std::string& message)
+{
+    {
+        std::lock_guard<std::mutex> lock(_renderFailureMutex);
+        _renderFailure = message;
+        _renderFailureHash = getContextFreeRenderHash();
+    }
+    setPersistentMessage(eMessageTypeError, message);
+
+    return eStatusFailed;
+}
+
+void
+USDRender::takeBackRenderFailure(bool onlyIfHashMoved)
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    std::string failure;
+    {
+        std::lock_guard<std::mutex> lock(_renderFailureMutex);
+        if (_renderFailure.empty()) {
+            return;
+        }
+        // While the hash is dirty, the recompute to come calls this again.
+        U64 current = 0;
+        if (onlyIfHashMoved && (!node->getHashValueIfUpToDate(&current) || (current == _renderFailureHash))) {
+            return;
+        }
+        failure.swap(_renderFailure);
+    }
+    QString shown;
+    int type = 0;
+    node->getPersistentMessage(&shown, &type, false);
+    if ((type == (int)eMessageTypeError) && (shown == QString::fromStdString(failure))) {
+        clearPersistentMessage(false);
+    }
 }
 
 void
@@ -3333,9 +3375,7 @@ USDRender::render(const RenderActionArgs& args)
 {
     const utilityProfile::Span timed("usdrender_region");
     auto fail = [this](const std::string& message) {
-        setPersistentMessage(eMessageTypeError, message);
-
-        return eStatusFailed;
+        return postRenderFailure(message);
     };
     const LoopEndCooks::Scope running(&_cooks);
     if (running.editedSinceStart()) {
@@ -3413,6 +3453,7 @@ USDRender::render(const RenderActionArgs& args)
         return fail(error);
     }
     _refinement.finish(request, result, refinement, getNode().get());
+    takeBackRenderFailure(false);
 
     const std::size_t width = (std::size_t)pixels.width();
     const float infinity = std::numeric_limits<float>::infinity();
@@ -3635,9 +3676,7 @@ StatusEnum
 USDRender::renderDeep(const DeepRenderActionArgs& args)
 {
     auto fail = [this](const std::string& message) {
-        setPersistentMessage(eMessageTypeError, message);
-
-        return eStatusFailed;
+        return postRenderFailure(message);
     };
     const LoopEndCooks::Scope running(&_cooks);
     if (running.editedSinceStart()) {

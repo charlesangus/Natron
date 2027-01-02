@@ -2757,9 +2757,11 @@ TEST_F(LiveTextureTest, TheFilterListsAUdimFilesTilesAndWarnsOfThemOnceUntilThey
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
     EXPECT_EQ(2u, warnings.count(pattern, "1101")) << warnings.all();
 
-    // A reload looks again, whatever the directory's time shows.
+    // A reload looks again, whatever the directory's time shows. The time is put back to the one
+    // the last listing saw, which touching 1004 moved off settled.
+    const std::filesystem::file_time_type listed = std::filesystem::last_write_time(dir);
     touch(dir + "/albedo.1006.exr");
-    std::filesystem::last_write_time(dir, settled);
+    std::filesystem::last_write_time(dir, listed);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005 })), tilesOf());
     FileStampRegistry::instance().noteReload(pattern);
     EXPECT_EQ(PXR_NS::VtValue(PXR_NS::VtIntArray({ 1001, 1003, 1004, 1005, 1006 })), tilesOf());

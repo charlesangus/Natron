@@ -452,12 +452,15 @@ protected:
 
     /*
      * The mean colour over the pixels of the quad from from to to across its width, 0 being its left
-     * edge, and how many there are. The quad is what is brighter than the black around it.
+     * edge, and how many there are. The quad is what is brighter than the black around it. With
+     * darkRightHalf, only its left half is: its right half, black as the background, is taken to
+     * run as far again, the quad being three times as wide as it is high, and its dark pixels count.
      */
     static int meanAcrossQuad(const RenderedPlane& plane,
                               double from,
                               double to,
-                              std::array<double, 3>* mean)
+                              std::array<double, 3>* mean,
+                              bool darkRightHalf = false)
     {
         const auto covered = [&plane](int x, int y) {
             const std::size_t i = (std::size_t(y) * kSize + x) * 4;
@@ -466,11 +469,15 @@ protected:
         };
         int left = kSize;
         int right = -1;
+        int top = kSize;
+        int bottom = -1;
         for (int y = 0; y < kSize; ++y) {
             for (int x = 0; x < kSize; ++x) {
                 if (covered(x, y)) {
                     left = std::min(left, x);
                     right = std::max(right, x);
+                    top = std::min(top, y);
+                    bottom = std::max(bottom, y);
                 }
             }
         }
@@ -478,11 +485,23 @@ protected:
         if (right - left < 16) {
             return 0;
         }
+        if (darkRightHalf) {
+            const int height = bottom - top + 1;
+            const int lit = right - left + 1;
+            // A lit part as wide as the whole quad would be a right half that is not dark.
+            if (std::abs(2 * lit - 3 * height) > height) {
+                ADD_FAILURE() << "the lit part of the quad is " << lit << " by " << height << " pixels, not its left half";
+
+                return 0;
+            }
+            right = std::min(kSize - 1, left + 3 * height - 1);
+        }
         int count = 0;
         for (int y = 0; y < kSize; ++y) {
             for (int x = left; x <= right; ++x) {
                 const double across = (x - left + 0.5) / double(right - left + 1);
-                if (!covered(x, y) || (across < from) || (across > to)) {
+                const bool inside = darkRightHalf ? ((y > top) && (y < bottom)) : covered(x, y);
+                if (!inside || (across < from) || (across > to)) {
                     continue;
                 }
                 const std::size_t i = (std::size_t(y) * kSize + x) * 4;
@@ -500,10 +519,11 @@ protected:
     }
 
     static bool tileMeansOf(const RenderedPlane& plane,
-                            TileMeans* means)
+                            TileMeans* means,
+                            bool darkSecond = false)
     {
-        const int first = meanAcrossQuad(plane, kTileFrom, kTileTo, &means->first);
-        const int second = meanAcrossQuad(plane, 1. - kTileTo, 1. - kTileFrom, &means->second);
+        const int first = meanAcrossQuad(plane, kTileFrom, kTileTo, &means->first, darkSecond);
+        const int second = meanAcrossQuad(plane, 1. - kTileTo, 1. - kTileFrom, &means->second, darkSecond);
         EXPECT_GT(first, 20) << "the quad is not drawn";
         EXPECT_GT(second, 20) << "the quad is not drawn";
 
@@ -571,7 +591,7 @@ protected:
                                                                 << warnings.all();
         }
         TileMeans means;
-        ASSERT_TRUE(tileMeansOf(planes[0], &means));
+        ASSERT_TRUE(tileMeansOf(planes[0], &means, second == black()));
         expectTiles(means, second, what);
         if (goldenCase) {
             matchGolden(planes[0], goldenCase, tolerance);

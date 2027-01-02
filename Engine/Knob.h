@@ -2119,6 +2119,10 @@ public:
                                            std::string* resultAsString) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
+    // A knob being deleted or about to get a new expression must not listen to its read source
+    // again, which a plain clear does when there was no expression to stand in for it.
+    void clearExpressionInternal(int dimension, bool clearResults, bool restoreListeners);
+
     // As validateExpression, also handing back in *function (a new reference, or null) the
     // function the expression is evaluated by.
     std::string validateExpressionInternal(const std::string& expression, int dimension, bool hasRetVariable,

@@ -9,14 +9,17 @@
 #   --stage FILE         make_forest.py's output, or Island's island.usda
 #   --label NAME         the records' label and the result's name (default the stage's file name and the mode)
 #   --out DIR            result directory (default build/bench/forest/out)
-#   --modes M[,M...]     bbox, budgeted, full (default all three, in that order)
+#   --modes M[,M...]     bbox, budgeted, full (default all three, in that order); keep full last, since a
+#                        Full draw too big for the GPU spoils Storm's later passes in the same run
 #   --steps N            mouse moves per 360 degree orbit (default 90; 900 must divide by it, moves of 4 px or more)
 #   --reps N             orbits per mode (default 1)
 #   --pitch DEG          elevation change after framing the stage (default 0)
 #   --bbox-levels N      USDRead Levels for the bbox mode (default 1)
 #   --load-payloads      budgeted and full draw with Geometry (Load Payloads); the stage opens in budgeted and
 #                        the open record waits for every payload, so no mode times the load
-#   --open-draw M        the mode the stage opens in (default budgeted with --load-payloads, else the first mode)
+#   --open-draw M        the mode the stage opens in (default budgeted with --load-payloads, else the first mode);
+#                        full is refused unless --allow-open-full, as it spoils every mode after it
+#   --allow-open-full    accept --open-draw full, for diagnosing the Full draw itself
 #   --settle-s S         quiet time before a mode's orbit (default 3; Island wants 20)
 #   --settle-rss-mb MB   restart the settle window while RSS grows this much (default 0; Island wants 256)
 #   --settle-timeout-s S the longest settle wait, the open's load included (default 900; Island wants 1800)
@@ -61,7 +64,7 @@ DEVSHELL="$MAIN/tools/ci/local/devshell.sh"
 mode="" appimage="" stage="" label="" outdir="$ROOT/build/bench/forest/out" modes="bbox,budgeted,full"
 steps=90 reps=1 pitch=0 bbox_levels=1 load_payloads=0 settle_s=3 settle_rss_mb=0 mode_limit_s=480
 step_timeout_s=60 timeout=2400 detach=1 open_draw="" settle_timeout_s=900 min_rss_mb=0 shots=1
-sample=0 sample_modes="" sample_interval=1 symbols=""
+sample=0 sample_modes="" sample_interval=1 symbols="" allow_open_full=0
 
 usage() {
     sed -n '2,/^set -u/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -90,6 +93,7 @@ while [ $# -gt 0 ]; do
         --bbox-levels) bbox_levels="$2"; shift ;;
         --load-payloads) load_payloads=1 ;;
         --open-draw) open_draw="$2"; shift ;;
+        --allow-open-full) allow_open_full=1 ;;
         --settle-timeout-s) settle_timeout_s="$2"; shift ;;
         --min-rss-mb) min_rss_mb="$2"; shift ;;
         --no-shots) shots=0 ;;
@@ -115,6 +119,15 @@ done
 natron="${appimage:-$ROOT/build/release/App/Natron}"
 [ -e "$natron" ] || { echo "no such Natron: $natron" >&2; exit 2; }
 [ "$sample" = 0 ] || [ "$mode" = host ] || { echo "--sample needs --host" >&2; exit 2; }
+if [ "$open_draw" = full ] && [ "$allow_open_full" = 0 ]; then
+    echo "--open-draw full spoils every mode's Storm numbers if the Full draw is too big for the GPU;" \
+        "give --allow-open-full to run it anyway" >&2
+    exit 2
+fi
+case ",$modes," in
+    *,full,*,*) echo "warning: full is not the last of --modes $modes; the modes after it are suspect" \
+        "if its draw is too big for the GPU" >&2 ;;
+esac
 [ -n "$label" ] || label="$(basename "$stage" | sed 's/\.[^.]*$//')-$mode"
 result="$outdir/$label.jsonl"
 
@@ -126,6 +139,7 @@ args=("--$mode" --stage "$stage" --label "$label" --out "$outdir" --modes "$mode
 [ -n "$appimage" ] && args+=(--appimage "$appimage")
 [ "$load_payloads" = 1 ] && args+=(--load-payloads)
 [ -n "$open_draw" ] && args+=(--open-draw "$open_draw")
+[ "$allow_open_full" = 1 ] && args+=(--allow-open-full)
 [ "$shots" = 0 ] && args+=(--no-shots)
 
 if [ "$mode" = xvfb ]; then
@@ -290,5 +304,12 @@ if [ -n "$stack_sampler" ]; then
 fi
 if [ -n "$sampler" ] && [ -s "$result.vram" ] && [ -s "$result" ]; then
     python3 -I tools/bench/heavy_scene_vram.py "$result.vram" "$result" "$label" || echo "vram: could not add the samples to the records" >&2
+fi
+# An NVIDIA Xid line tells a GPU reset or watchdog kill apart from a draw Storm silently dropped; release
+# builds log nothing of either.
+if kernel_log="$(dmesg 2>&1)"; then
+    printf '%s\n' "$kernel_log" | grep -i xid > "$result.xid.txt" || echo "no Xid lines in dmesg" > "$result.xid.txt"
+else
+    echo "dmesg not readable: ${kernel_log%%$'\n'*}" > "$result.xid.txt"
 fi
 done_with "$rc"

@@ -6,7 +6,8 @@ Normally started by tools/bench/forest/run_forest_bench.sh, which sets the envir
   FOREST_STAGE           the stage to open (required): make_forest.py's output, or Island's island.usda
   FOREST_RESULT          the JSONL to append to (default $NATRON_GUI_TEST_OUT/forest_bench.jsonl)
   FOREST_LABEL           the label every record carries (default the stage's file name)
-  FOREST_MODES           draw modes in order, from bbox, budgeted, full (default all three, in that order)
+  FOREST_MODES           draw modes in order, from bbox, budgeted, full (default all three, in that order);
+                         full goes last, as a Full draw too big for the GPU spoils Storm's later passes
   FOREST_STEPS           mouse moves per 360 degree orbit (default 90, at most 225)
   FOREST_REPS            orbits per mode (default 1)
   FOREST_PITCH_DEG       elevation change applied once after framing, before any orbit (default 0)
@@ -15,7 +16,7 @@ Normally started by tools/bench/forest/run_forest_bench.sh, which sets the envir
                          stage opens in budgeted and loads every payload inside the open record, so no mode's
                          record times the load
   FOREST_OPEN_DRAW       the draw mode the stage opens in (default budgeted with FOREST_LOAD_PAYLOADS=1, else
-                         the first of FOREST_MODES)
+                         the first of FOREST_MODES); full spoils every mode after it, as above
   FOREST_SETTLE_S        how long loads, draw changes and the budget hold still before a mode's orbit (default 3)
   FOREST_SETTLE_RSS_MB   the settle window restarts while RSS grows this much in it (default 0, off); Island
                          needs a few hundred, as its prims stream in long after the view first settles
@@ -52,6 +53,11 @@ heavy_scene_vram.py can add the GPU memory sampled between started_at and ended_
                          budgeted the viewer's budget state
 The watchdog (tools/bench/heavy_scene_watchdog.sh) writes timed_out, aborted or out_of_memory records for
 a mode that never reported, so a full draw the GPU cannot hold is a result too, not a missing line.
+A mode whose orbit read a GPU span over 1e6 ms for one frame, or counted 2^32 or more Hydra items drawn
+per frame, gets result "fail" with failed_reason "storm frame invalid": on NVIDIA a Full draw too big for
+the GPU presents an empty Storm image at a high frame rate, and these are its only signs in the records.
+Records of modes that ran after full, including a stage opened in full, carry after_full true; their
+Storm numbers are suspect whenever that Full record failed.
 
 The bench camera is the viewer's own camera, framed on the stage and then orbited by mouse moves of exact
 size (the tumble turns 0.4 degrees a pixel), so every mode follows the same path and the orbit ends where
@@ -76,6 +82,11 @@ DRAG_THRESHOLD_PX = 4
 DRAG_SPAN_PX = 300
 POLL_MS = 5
 SETTLE_POLL_MS = 100
+# No real frame's GPU span reaches 1e6 ms, nor does Storm draw 2^32 items in one frame. Past these, the
+# timer query or counter never completed, as when an oversized Full draw is lost on NVIDIA, and the frame
+# times measure an image Storm did not draw.
+STORM_SPAN_LIMIT_MS = 1e6
+STORM_ITEMS_LIMIT = 2 ** 32
 INITIAL_DRAW_LEVELS, INITIAL_DRAW_GEOMETRY, INITIAL_DRAW_GEOMETRY_LOAD = 1, 3, 4
 
 
@@ -136,6 +147,11 @@ try:
     shots = os.environ.get("FOREST_SHOTS", "1") == "1"
     sample_gate = os.environ.get("FOREST_SAMPLE_GATE", "")
     sample_modes = [m.strip() for m in (os.environ.get("FOREST_SAMPLE_MODES") or ",".join(modes)).split(",") if m.strip()]
+    full_first_at = 0 if open_draw == "full" else (modes.index("full") + 1 if "full" in modes else len(modes))
+    if open_draw == "full":
+        report("NOTE the stage opens in full: if that draw is too big for the GPU, every mode's Storm numbers are invalid")
+    elif "full" in modes and modes.index("full") != len(modes) - 1:
+        report("NOTE full is not the last mode: if its draw is too big for the GPU, the modes after it are invalid")
     if os.environ.get("FOREST_PID_FILE"):
         with open(os.environ["FOREST_PID_FILE"], "w") as pid_file:
             pid_file.write("%d\n" % os.getpid())
@@ -327,6 +343,22 @@ try:
         m["result"] = "fail"
         m["failed_reason"] = "rss_mb_settled %d MB is below FOREST_MIN_RSS_MB %d MB" % (m["rss_mb_settled"], min_rss_mb)
         check(False, "%s: %s" % (name, m["failed_reason"]))
+
+    def fail_invalid_storm(m, name, totals, per_frame):
+        """A garbage GPU timer or Hydra counter means Storm never finished the frame, whatever the fps says."""
+        bad = []
+        for span, total in sorted(totals.items()):
+            if span.startswith("gpu") and total["count"] > 0 and total["total_ms"] / total["count"] > STORM_SPAN_LIMIT_MS:
+                bad.append("%s %.3g ms per read" % (span, total["total_ms"] / total["count"]))
+        items = per_frame.get("count_hydraItemsDrawn", 0.0)
+        if items >= STORM_ITEMS_LIMIT:
+            bad.append("count_hydraItemsDrawn %.0f per frame" % items)
+        if not bad:
+            return
+        m["result"] = "fail"
+        m["failed_reason"] = "storm frame invalid"
+        m["storm_invalid"] = bad
+        check(False, "%s: storm frame invalid (%s)" % (name, "; ".join(bad)))
 
     def shot(name):
         QApplication.processEvents()
@@ -585,6 +617,7 @@ try:
                 m["gpu_split_ms"] = {key: per_frame[span] for span, key in GPU_SPANS if span in per_frame}
                 m["budget"] = budget_state() if name != "full" else {"on": bool(budget_state().get("on"))}
                 m["scene_error"] = prop("natronSceneError")
+                fail_invalid_storm(m, "mode:" + name, totals, per_frame)
             finally:
                 if sampled:
                     write_gate("idle")
@@ -610,6 +643,7 @@ try:
             yield from pitch(v)
             for index, name in enumerate(modes):
                 limit = settle_timeout_s + mode_limit_s + step_timeout_s + 120
+                common_fields["after_full"] = index >= full_first_at
                 yield from scenario("mode:" + name, names[index + 1:], limit, mode_body(name))
         finally:
             navigation.setValue(original_navigation)

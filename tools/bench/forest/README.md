@@ -2,9 +2,20 @@
 
 A synthetic forest far bigger than any real scene, and a bench that orbits the 3D viewer around it (or
 around Island) in three draw modes: BBox, Budgeted with the viewer's default polygon budget, and Full.
-There is no pass bar. The records are numbers to compare across builds and machines. A Full draw that
-does not fit in VRAM shows up as slow frames, a timed-out or aborted record, or an out_of_memory record.
-The run does not fail because of it.
+There is no pass bar. The records are numbers to compare across builds and machines.
+
+A Full draw too big for the GPU does not show up as slow frames on NVIDIA. At the forest's full size
+(10^12 triangles) on an RTX 3090, Storm presents an empty image, with no trees and no terrain, at over
+100 fps. Its GPU timer reads about 1.85e11 ms per frame and its items-drawn counter can read 2^32, while
+the overlays (grid, level boxes, budget boxes) still draw. Storm's later passes in the same run are
+spoiled the same way. The bench marks such a mode `fail` with `failed_reason` "storm frame invalid"
+(see Records), so keep Full last in `--modes` and never open in it. A Full draw that overflows VRAM
+without this can still show up as slow frames, a timed-out or aborted record, or an out_of_memory
+record. The run does not fail because of either.
+
+The guard does not catch every lost draw. In one run, a Full that followed Budgeted read a plausible
+10 ms timer with the same empty image, so check the screenshot of any Geometry mode whose GPU time is far
+below its triangle count (the 3090 managed about 3×10^9 triangles per second on Island).
 
 | File | Purpose |
 |---|---|
@@ -72,7 +83,9 @@ tools/bench/forest/run_forest_bench.sh --host --appimage Natron.AppImage --stage
   `--load-payloads`, Budgeted and Full use Geometry (Load Payloads).
 - **Open:** the stage opens in `--open-draw` (default Budgeted with `--load-payloads`, else the first
   mode), and the open record waits for the settled view. With `--load-payloads` that wait is the whole
-  load, so no mode's record times it, and BBox runs on a loaded stage.
+  load, so no mode's record times it, and BBox runs on a loaded stage. Opening in Full is refused unless
+  `--allow-open-full`, and a Full that is not the last of `--modes` draws a warning, since a Full draw too
+  big for the GPU spoils every Storm pass after it.
 - **Before each orbit:** the mode waits until loads, draw changes and the budget are quiet, the fill is
   complete (`natronSceneFillComplete`, which takes in texture and budget box uploads) and a paint has
   landed after the quiet window opened, all for `--settle-s`. The wait is capped by `--settle-timeout-s`.
@@ -107,11 +120,17 @@ Records (see `bench_viewer.py` for every field):
     the budget boxes
   - memory: `peak_rss_mb` and `rss_mb_settled`. Below `--min-rss-mb`, the record's result is `fail`
     with a `failed_reason`: an Island that never loaded its payloads.
+  - Storm validity: a GPU span over 1e6 ms for one read, or `count_hydraItemsDrawn` of 2^32 or more per
+    frame, makes the result `fail` with `failed_reason` "storm frame invalid" and the offending values
+    in `storm_invalid`. `after_full` is true for a mode that ran after Full, or after an open in Full.
   - `screenshot`: a grab of the screen once the mode settled, `<out>/<label>/<label>-<mode>.png`
     (`--no-shots` leaves it out)
   - for Budgeted only: the budget state
 - **VRAM:** with `--host`, `vram_peak_mb` and the other memory fields come from `sample_vram.sh` (amdgpu
   sysfs or nvidia-smi).
+- **Kernel log:** with `--host`, `<result>.xid.txt` holds the `dmesg` lines naming an NVIDIA Xid (GPU
+  reset, fault or watchdog kill), "no Xid lines in dmesg", or why dmesg could not be read. It covers
+  the whole boot, so compare the timestamps with the run's.
 - **Watchdog:** `tools/bench/heavy_scene_watchdog.sh` enforces a limit on each record's stage of the run
   and writes a record for any mode that never reported.
 

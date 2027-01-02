@@ -156,6 +156,7 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
 - 2027-01-01 — 5ea4ee7037: per-step fades shared across a uniform volume (cached by optical depth per volume per ray) and across emission, scattering and tint, on every path including off; albedo/k precomputed; uniform-box tinted self-shadow as exp(-k*depth) (ulp-level change). Fog Box per-step: off 3 -> 1 expf, absorption 9 expf + 3 powf + 3 div -> 3 expf, ramp = off + a few multiplies. GPU shares one grey and one per-channel exp per step. Gate12 run 53242658139, then bench again.
 - 2027-01-02 — Bench9 on 5ea4ee7037 (gate12 run 53242658139: 1920/1920, OverlayPointMap on retry; volume 10/10). Controls off vs 476ba7074e, 10 reps: base 1.05x, fog 0.96x, smoke 0.89x, all within noise -> off costs nothing. Absorption-on and ramp-on vs zero are inconclusive: the host loaded up mid-run (load avg 5-7 on 4 cores; noise bands 25-36%, the volume-free base read 1.09x/1.26x). Both move to one cloud VM session with the GPU compare (same AppImage, CPU and GPU, all three controls).
 - 2027-01-02 — Cloud VM bench 1 (RTX 3060, Xeon E5-2673 v4 x19; run cloud-gpu-20270102T053410Z), 10 reps. Controls off, 476ba7074e vs 5ea4ee7037: fog CPU 0.99x, GPU 1.00x; base and smoke within noise -> off costs nothing on both paths. 5ea4ee7037, 2 interleaved rounds: absorption colour (0.8 0.3 0.1) vs zero: fog CPU 1.08x (slower, band 5%), GPU 1.05x (band 24%); emission ramp vs zero: fog CPU 1.03x (band 5%), GPU 1.07x (band 24%). GPU fog frames are ~0.4 s, so its band is too wide to judge; VM bench 2 reruns both at 30 reps x3 rounds before the admission call.
+- 2027-01-02 (user) — **Absorption colour and the emission ramp are both admitted** despite reading just over 5% on one path: cloud VM bench 2 (cloud-gpu-20270102T054750Z, RTX 3060, 90 frames a side, 3 interleaved rounds) on 5ea4ee7037 gave absorption colour fog CPU 1.08x, GPU 1.04x; emission ramp fog CPU 1.03x, GPU 1.06x (GPU band 24%). Both cost nothing when off (bench 1). The user judges them at UAT. P8.T2-T4 checked off (anisotropy admitted earlier).
 
 ## Phase 760.1: Volume prims and NanoVDB fields
 
@@ -267,19 +268,19 @@ Phases run in file order, which is not their number order: 760.1, 760.6, 760.2, 
   - verify: the bench runs end to end in the container on the CPU path and prints the table; `--compare` of the same AppImage against itself reports no difference beyond noise.
   - size: M
 
-- [ ] M760.P8.T2 — Admit or reject anisotropy
+- [x] M760.P8.T2 — Admit or reject anisotropy
   - files: `Engine/Nodes/Scene/Utility/UtilityMaterial.cpp`, `Engine/Nodes/Scene/Utility/UtilityVolumeMarch.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Volume.slang`, `Engine/Nodes/Scene/docs/USDVolumeMaterial.md`
   - approach: read `anisotropy`; a Henyey-Greenstein phase (clamped to +/-0.99) replaces the isotropic one only when it is non-zero, a branch taken once per volume, not per step. Bench before and after with P8.T1's `--compare` on the GPU host and on the CPU path. Admit if 0 costs nothing and a non-zero value costs at most 5%; otherwise revert the code and document it as not honoured by Natron Utility. Record the numbers in `## Decisions`.
   - verify: if admitted, `NatronUtilityVolumeTest.*`: forward versus back scattering under a single light changes with the sign of anisotropy, on CPU and GPU; either way the numbers are in Decisions and the docs table says whether Utility honours it.
   - size: M
 
-- [ ] M760.P8.T3 — Admit or reject absorption colour
+- [x] M760.P8.T3 — Admit or reject absorption colour
   - files: as P8.T2
   - approach: read `absorptionColor`; when non-zero, extinction and transmittance become RGB (a per-volume branch), otherwise the grey path is unchanged. Same bench, rule and record as P8.T2.
   - verify: if admitted, `NatronUtilityVolumeTest.*`: a non-zero absorption colour tints the transmitted surface on CPU and GPU; either way the numbers are in Decisions and the docs say whether it is honoured.
   - size: M
 
-- [ ] M760.P8.T4 — Admit or reject the emission ramp and range
+- [x] M760.P8.T4 — Admit or reject the emission ramp and range
   - files: as P8.T2, plus `Engine/Nodes/Scene/StormVolumeDefaultMaterial.cpp` for the unbound default's fire ramp
   - approach: read `useEmissionRamp`, `emissionRangeMin/Max` and `emissionRamp0..15`; when the ramp is on, the emission field is mapped through the 16 stops (a small table per volume). Off keeps P2.T2's constant colour. Same bench, rule and record as P8.T2. If admitted, the unbound volume's default uses the fire ramp as `StormVolumeDefaultMaterial` does.
   - verify: if admitted, `NatronUtilityVolumeTest.*`: with the ramp on, the grid's centre maps to the last stop's colour and its edge to the first, on CPU and GPU; either way the numbers are in Decisions and the docs say whether it is honoured.

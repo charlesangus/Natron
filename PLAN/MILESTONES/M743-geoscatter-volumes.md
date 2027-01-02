@@ -69,3 +69,4 @@ Code (2026-12-03; F22 - Native VDB has landed):
 **Verification gate:** release build, full ctest; audit addendum (volume parameters) in the PR body;
 UAT collected at F48 - Scatter Toolkit.
 - 2027-01-01 — Implemented in 6b0db673eb (milestone/m743-geoscatter-volumes): density = Density Scale × field (negatives 0) × Density Attribute over active voxels/tiles only; relax radius 0.561/cbrt(density); prim uvw in volumes is the voxel-space position; Voxels Independently turns off Force Total Count (Max Point Limit thins evenly); texture-space and projection-plane modes skip volumes; non-float volumes are skipped with a warning; Use Area For 2D Volumes defaults off (PM).
+- 2027-01-01 — Screenshots accepted (user). Merged into the F48 branch with batch 2: PR #950 as e799184cd3 (gate 3 53176533507 + PR CI 53205660603 green).

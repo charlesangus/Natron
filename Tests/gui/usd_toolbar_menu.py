@@ -23,7 +23,8 @@ PROP_COLOR = "natronCategoryColor"
 PROP_GROUPING = "natronGrouping"
 
 SUBMENUS = [
-    ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDSphere", "USDScopePrim", "USDVolume", "USDXformPrim"]),
+    ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDScatterInstances", "USDSphere", "USDScopePrim",
+               "USDVolume", "USDXformPrim"]),
     ("Lights", ["USDLight"]),
     ("Cameras", ["USDCamera", "USDLensDistortion", "USDProject3D", "USDProjectUV"]),
     ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDBakeTextures", "USDEmissiveMaterial",

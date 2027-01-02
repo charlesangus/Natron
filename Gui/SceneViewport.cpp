@@ -2170,6 +2170,8 @@ struct SceneViewportRenderer::Implementation {
     // by any other that reads them: the guides are built on the main thread while frames render.
     mutable std::mutex rulesMutex;
     SceneDrawFilter::WeakPtr drawFilter;
+    // Held so that picks and highlights can map what it split back to the prims it split.
+    HdSceneIndexBasePtr instancerSplit;
     // The stage editor's display overrides as last handed to the draw that shows the view, and
     // the engine filter that holds Storm's; null when it holds none. Need shownOverridesMutex.
     mutable std::mutex shownOverridesMutex;
@@ -3827,7 +3829,7 @@ struct SceneViewportRenderer::Implementation {
                 }
             }
         }
-        engine->setComponentSelection(components);
+        engine->setComponentSelection(components, HdSceneIndexBaseRefPtr(instancerSplit));
         if (highlightChanged) {
             aovFrame.valid = false;
             backgroundFrame.imageKept = false;
@@ -4283,6 +4285,7 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         drawFilter = SceneDrawFilter::find(filterInstanceId);
+        instancerSplit = RenderDelegates::isStorm(rendererId) ? HdSceneIndexBasePtr(SceneInstancerSplit::find(filterInstanceId)) : HdSceneIndexBasePtr();
         forgetFilterOverrides();
         engineInstanceId = filterInstanceId;
         if (SceneDrawFilter* filter = get_pointer(drawFilter)) {
@@ -4345,6 +4348,7 @@ struct SceneViewportRenderer::Implementation {
             retireEngine();
         }
         drawFilter = SceneDrawFilter::WeakPtr();
+        instancerSplit = HdSceneIndexBasePtr();
         forgetFilterOverrides();
         forgetEngineInstance();
         drawRevealing = false;
@@ -12687,8 +12691,8 @@ SceneViewportRenderer::pick(int x,
     pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
     UsdImagingGLEngine::IntersectionResultVector results;
     const unsigned long long pickEpoch = _imp->pickPass.epoch();
-    const bool hitPrim = _imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
-                                                        stage->GetPseudoRoot(), _imp->renderParams(), &results)
+    const bool hitPrim = _imp->engine->testIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
+                                                        stage->GetPseudoRoot(), _imp->renderParams(), HdSceneIndexBaseRefPtr(_imp->instancerSplit), &results)
         && !results.empty();
     _imp->pickPass.built(pickEpoch);
 
@@ -12857,8 +12861,8 @@ SceneViewportRenderer::pickRect(int x0,
     pickParams.resolveMode = HdxPickTokens->resolveUnique;
     UsdImagingGLEngine::IntersectionResultVector results;
     const unsigned long long pickEpoch = _imp->pickPass.epoch();
-    if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
-                                        stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
+    if (!_imp->engine->testIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
+                                        stage->GetPseudoRoot(), _imp->renderParams(), HdSceneIndexBaseRefPtr(_imp->instancerSplit), &results)) {
         results.clear();
     }
     _imp->pickPass.built(pickEpoch);
@@ -13088,7 +13092,7 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
             continue;
         }
         GeoViewerLayer::ComponentHit component;
-        component.primPath = hit.objectId.GetString();
+        component.primPath = (_imp->instancerSplit ? SceneInstancerSplit::sourcePath(hit.objectId) : hit.objectId).GetString();
         component.index = index;
         hits.push_back(std::move(component));
     }
@@ -13098,7 +13102,7 @@ SceneViewportRenderer::pickComponents(GeoComponentEnum type,
         UsdImagingGLEngine::PickParams pickParams;
         pickParams.resolveMode = resolveMode;
         UsdImagingGLEngine::IntersectionResultVector results;
-        if (!_imp->engine->TestIntersection(pickParams, viewMatrix, projection, stage->GetPseudoRoot(), params, &results)) {
+        if (!_imp->engine->testIntersection(pickParams, viewMatrix, projection, stage->GetPseudoRoot(), params, HdSceneIndexBaseRefPtr(_imp->instancerSplit), &results)) {
             results.clear();
         }
         for (const UsdImagingGLEngine::IntersectionResult& result : results) {

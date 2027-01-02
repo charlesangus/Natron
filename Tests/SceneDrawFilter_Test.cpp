@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <latch>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -51,6 +53,7 @@
 #include <pxr/imaging/hd/changeTracker.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
 #include <pxr/imaging/hd/geomSubsetSchema.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
@@ -4259,4 +4262,456 @@ TEST_F(SceneDrawFilterTest, ABudgetDirtiesOnlyVisibilityAndTheInstanceMask)
         EXPECT_FALSE(prim.second.Intersects(HdMaterialBindingsSchema::GetDefaultLocator())) << prim.first;
         EXPECT_FALSE(prim.second.Intersects(HdPrimvarsSchema::GetDefaultLocator())) << prim.first;
     }
+}
+
+TEST(SceneInstancerSplitCost, APrototypeCostsItsInstancesTimesItsTrianglesAndItsLargestItemByItsLargestGprim)
+{
+    SceneInstancerSplit::PrototypeLoad load;
+    load.root = SdfPath("/pi/proto");
+    load.instances = 1000;
+    load.gprimTriangles = { 100, 300 };
+
+    const SceneInstancerSplit::PrototypeCost cost = SceneInstancerSplit::cost(load);
+
+    EXPECT_EQ(SdfPath("/pi/proto"), cost.root);
+    EXPECT_EQ(1000u, cost.instances);
+    EXPECT_EQ(400u, cost.prototypeTriangles);
+    EXPECT_EQ(300u, cost.largestGprim);
+    EXPECT_EQ(400000u, cost.triangles);
+    EXPECT_EQ(300000u, cost.largestItem);
+}
+
+TEST(SceneInstancerSplitCost, AFrameSumsItsPrototypesAndKeepsItsLargestItem)
+{
+    SceneInstancerSplit::InstancerLoad trees;
+    trees.path = SdfPath("/trees");
+    trees.prototypes.resize(2);
+    trees.prototypes[0].instances = 100;
+    trees.prototypes[0].gprimTriangles = { 1000000 };
+    trees.prototypes[1].instances = 100000000;
+    trees.prototypes[1].gprimTriangles = { 100 };
+    SceneInstancerSplit::InstancerLoad rocks;
+    rocks.path = SdfPath("/rocks");
+    rocks.prototypes.resize(1);
+    rocks.prototypes[0].instances = 0;
+    rocks.prototypes[0].gprimTriangles = { 50 };
+
+    const SceneInstancerSplit::FrameCost frame = SceneInstancerSplit::cost(std::vector<SceneInstancerSplit::InstancerLoad> { trees, rocks });
+
+    ASSERT_EQ(2u, frame.instancers.size());
+    EXPECT_EQ(SdfPath("/trees"), frame.instancers[0].path);
+    ASSERT_EQ(2u, frame.instancers[0].prototypes.size());
+    EXPECT_EQ(100000000u, frame.instancers[0].prototypes[0].triangles);
+    EXPECT_EQ(10000000000ull, frame.instancers[0].prototypes[1].triangles);
+    EXPECT_EQ(0u, frame.instancers[1].prototypes[0].triangles);
+    EXPECT_EQ(10100000000ull, frame.triangles);
+    EXPECT_EQ(10000000000ull, frame.largestItem);
+    EXPECT_GT(frame.largestItem, SceneInstancerSplit::kMaxItemTriangles);
+}
+
+TEST(SceneInstancerSplitCost, CostsSaturateRatherThanWrap)
+{
+    SceneInstancerSplit::PrototypeLoad load;
+    load.instances = (std::numeric_limits<std::uint64_t>::max)() / 2;
+    load.gprimTriangles = { 4, (std::numeric_limits<std::uint64_t>::max)() };
+
+    const SceneInstancerSplit::PrototypeCost cost = SceneInstancerSplit::cost(load);
+
+    EXPECT_EQ((std::numeric_limits<std::uint64_t>::max)(), cost.prototypeTriangles);
+    EXPECT_EQ((std::numeric_limits<std::uint64_t>::max)(), cost.triangles);
+    EXPECT_EQ((std::numeric_limits<std::uint64_t>::max)(), cost.largestItem);
+}
+
+TEST(SceneInstancerSplitCost, MeshTrianglesFanEachFaceAndSkipDegenerateOnes)
+{
+    EXPECT_EQ(6u, SceneInstancerSplit::meshTriangles(VtIntArray { 3, 4, 5, 2, 0 }));
+    EXPECT_EQ(0u, SceneInstancerSplit::meshTriangles(VtIntArray()));
+    EXPECT_EQ(4u, SceneInstancerSplit::primTriangles(quadsData(2)));
+    EXPECT_EQ(0u, SceneInstancerSplit::primTriangles(someData()));
+}
+
+TEST(SceneInstancerSplitCost, AnItemHoldsTheLimitOverTheGprimsTrianglesAndAtLeastOneInstance)
+{
+    EXPECT_EQ(20000u, SceneInstancerSplit::instancesPerItem(1000, SceneInstancerSplit::kMaxItemTriangles));
+    EXPECT_EQ(2u, SceneInstancerSplit::instancesPerItem(7, 20));
+    EXPECT_EQ(1u, SceneInstancerSplit::instancesPerItem(30000000, SceneInstancerSplit::kMaxItemTriangles));
+    EXPECT_EQ((std::numeric_limits<std::size_t>::max)(), SceneInstancerSplit::instancesPerItem(0, SceneInstancerSplit::kMaxItemTriangles));
+}
+
+TEST(SceneInstancerSplitCost, RunsCoverEveryInstanceOnceInOrder)
+{
+    const std::vector<SceneInstancerSplit::Run> split = SceneInstancerSplit::runs(10, 4, 12);
+
+    ASSERT_EQ(4u, split.size());
+    std::size_t next = 0;
+    for (const SceneInstancerSplit::Run& run : split) {
+        EXPECT_EQ(next, run.begin);
+        EXPECT_GT(run.end, run.begin);
+        EXPECT_LE(run.end - run.begin, 3u);
+        next = run.end;
+    }
+    EXPECT_EQ(10u, next);
+
+    const std::vector<SceneInstancerSplit::Run> whole = SceneInstancerSplit::runs(3, 4, 12);
+
+    ASSERT_EQ(1u, whole.size());
+    EXPECT_EQ(0u, whole[0].begin);
+    EXPECT_EQ(3u, whole[0].end);
+    EXPECT_EQ(1u, SceneInstancerSplit::runs(0, 4, 12).size());
+}
+
+namespace {
+const char* const kSplitInstancer = "/World/spi";
+const char* const kSplitPrototype = "/World/spi/proto";
+const char* const kSplitMesh = "/World/spi/proto/mesh";
+const char* const kSplitSubset = "/World/spi/proto/mesh/subset";
+
+// An instancer of instances instances of one two-quad mesh, four triangles, with a geomSubset. Its
+// instance-rate primvar "value" holds ten times each instance's index.
+void
+addSplitInstancer(const HdRetainedSceneIndexRefPtr& scene,
+                  int instances,
+                  const std::vector<bool>& mask = std::vector<bool>())
+{
+    VtIntArray ids(static_cast<std::size_t>(instances));
+    VtFloatArray values(static_cast<std::size_t>(instances));
+    for (int i = 0; i < instances; ++i) {
+        ids[i] = i;
+        values[i] = 10.f * float(i);
+    }
+    const HdDataSourceBaseHandle indices = HdRetainedTypedSampledDataSource<VtIntArray>::New(ids);
+    HdInstancerTopologySchema::Builder topology;
+    topology.SetPrototypes(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { SdfPath(kSplitPrototype) }));
+    topology.SetInstanceIndices(HdRetainedSmallVectorDataSource::New(1, &indices));
+    if (!mask.empty()) {
+        topology.SetMask(HdRetainedTypedSampledDataSource<VtArray<bool>>::New(VtArray<bool>(mask.begin(), mask.end())));
+    }
+    const HdDataSourceBaseHandle value = HdPrimvarSchema::Builder()
+                                             .SetPrimvarValue(HdRetainedTypedSampledDataSource<VtFloatArray>::New(values))
+                                             .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->instance))
+                                             .Build();
+    const HdContainerDataSourceHandle instancer = HdRetainedContainerDataSource::New(
+        HdInstancerTopologySchema::GetSchemaToken(), topology.Build(),
+        HdPrimvarsSchema::GetSchemaToken(), HdRetainedContainerDataSource::New(TfToken("value"), value));
+    const HdContainerDataSourceHandle instancedBy = HdRetainedContainerDataSource::New(
+        HdInstancedBySchema::GetSchemaToken(),
+        HdInstancedBySchema::Builder()
+            .SetPaths(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { SdfPath(kSplitInstancer) }))
+            .SetPrototypeRoots(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { SdfPath(kSplitPrototype) }))
+            .Build());
+    const HdContainerDataSourceHandle subset = HdRetainedContainerDataSource::New(
+        HdGeomSubsetSchema::GetSchemaToken(),
+        HdGeomSubsetSchema::Builder()
+            .SetType(HdGeomSubsetSchema::BuildTypeDataSource(HdGeomSubsetSchemaTokens->typeFaceSet))
+            .SetIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(VtIntArray { 0 }))
+            .Build());
+    scene->AddPrims({ { SdfPath(kSplitInstancer), HdPrimTypeTokens->instancer, instancer },
+                      { SdfPath(kSplitPrototype), TfToken("xform"), someData() },
+                      { SdfPath(kSplitMesh), HdPrimTypeTokens->mesh, HdOverlayContainerDataSource::OverlayedContainerDataSources(instancedBy, quadsData(2)) },
+                      { SdfPath(kSplitSubset), HdPrimTypeTokens->geomSubset, subset } });
+}
+
+std::string
+splitChild(int run)
+{
+    return std::string(kSplitInstancer) + "/__natronSplit_0_" + std::to_string(run);
+}
+
+std::string
+splitCopy(int run)
+{
+    return std::string(kSplitMesh) + "/__natronSplit_" + std::to_string(run);
+}
+
+// The instance ids the instancer instanced by the prim at path draws it with.
+std::vector<int>
+drawnIds(const HdSceneIndexBase& index,
+         const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = index.GetPrim(path);
+    const HdPathArrayDataSourceHandle paths = HdInstancedBySchema::GetFromParent(prim.dataSource).GetPaths();
+    if (!paths) {
+        return std::vector<int>();
+    }
+    const VtArray<SdfPath> instancers = paths->GetTypedValue(0.f);
+    if (instancers.empty()) {
+        return std::vector<int>();
+    }
+    const VtIntArray ids = HdInstancerTopologySchema::GetFromParent(index.GetPrim(instancers.cdata()[0]).dataSource).ComputeInstanceIndicesForProto(path);
+
+    return std::vector<int>(ids.cbegin(), ids.cend());
+}
+
+SdfPath
+instancerOf(const HdSceneIndexBase& index,
+            const SdfPath& path)
+{
+    const HdPathArrayDataSourceHandle paths = HdInstancedBySchema::GetFromParent(index.GetPrim(path).dataSource).GetPaths();
+    const VtArray<SdfPath> instancers = paths ? paths->GetTypedValue(0.f) : VtArray<SdfPath>();
+
+    return instancers.empty() ? SdfPath() : instancers.cdata()[0];
+}
+
+std::vector<float>
+primvarValues(const HdSceneIndexBase& index,
+              const SdfPath& path)
+{
+    const HdPrimvarSchema value = HdPrimvarsSchema::GetFromParent(index.GetPrim(path).dataSource).GetPrimvar(TfToken("value"));
+    const HdSampledDataSourceHandle source = value.GetPrimvarValue();
+    if (!source) {
+        return std::vector<float>();
+    }
+    const VtValue held = source->GetValue(0.f);
+    if (!held.IsHolding<VtFloatArray>()) {
+        return std::vector<float>();
+    }
+    const VtFloatArray values = held.UncheckedGet<VtFloatArray>();
+
+    return std::vector<float>(values.cbegin(), values.cend());
+}
+
+bool
+hasSplitChild(const HdSceneIndexBase& index,
+              const char* path)
+{
+    for (const SdfPath& child : index.GetChildPrimPaths(SdfPath(path))) {
+        if (SceneInstancerSplit::isSplitName(child.GetNameToken())) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+class SplitLog
+    : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& entries) override
+    {
+        for (const AddedPrimEntry& entry : entries) {
+            added.insert(entry.primPath.GetString());
+        }
+    }
+
+    void PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& entries) override
+    {
+        for (const RemovedPrimEntry& entry : entries) {
+            removed.insert(entry.primPath.GetString());
+        }
+    }
+
+    void PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        for (const DirtiedPrimEntry& entry : entries) {
+            dirtied[entry.primPath.GetString()].insert(entry.dirtyLocators);
+        }
+    }
+
+    void PrimsRenamed(const HdSceneIndexBase& /*sender*/,
+                      const RenamedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void reset()
+    {
+        added.clear();
+        removed.clear();
+        dirtied.clear();
+    }
+
+    PathSet added;
+    PathSet removed;
+    std::map<std::string, HdDataSourceLocatorSet> dirtied;
+};
+} // anon namespace
+
+TEST(SceneInstancerSplitTest, DescribeReadsEachInstancersPrototypesAndTheirGprimsTriangles)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+
+    const std::vector<SceneInstancerSplit::InstancerLoad> loads = SceneInstancerSplit::describe(scene);
+
+    ASSERT_EQ(1u, loads.size());
+    EXPECT_EQ(SdfPath(kSplitInstancer), loads[0].path);
+    ASSERT_EQ(1u, loads[0].prototypes.size());
+    EXPECT_EQ(SdfPath(kSplitPrototype), loads[0].prototypes[0].root);
+    EXPECT_EQ(10u, loads[0].prototypes[0].instances);
+    EXPECT_EQ((std::vector<std::uint64_t> { 4 }), loads[0].prototypes[0].gprimTriangles);
+    EXPECT_EQ(40u, SceneInstancerSplit::cost(loads).largestItem);
+}
+
+TEST(SceneInstancerSplitTest, AnInstancerWithinTheLimitPassesThrough)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 40);
+
+    EXPECT_EQ(0u, split->getSplitInstancerCount());
+    EXPECT_FALSE(hasSplitChild(*split, kSplitInstancer));
+    EXPECT_FALSE(hasSplitChild(*split, kSplitMesh));
+    EXPECT_EQ((std::vector<int> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }), drawnIds(*split, SdfPath(kSplitMesh)));
+}
+
+TEST(SceneInstancerSplitTest, NoItemExceedsTheLimitAndEveryInstanceIsDrawnOnce)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 12);
+
+    EXPECT_EQ(1u, split->getSplitInstancerCount());
+    EXPECT_EQ((std::vector<int> { 0, 1, 2 }), drawnIds(*split, SdfPath(kSplitMesh)));
+    std::vector<int> every = drawnIds(*split, SdfPath(kSplitMesh));
+    for (int run = 1; run <= 3; ++run) {
+        const SdfPath child(splitChild(run));
+        const SdfPath copy(splitCopy(run));
+        EXPECT_EQ(HdPrimTypeTokens->instancer, split->GetPrim(child).primType) << child;
+        EXPECT_EQ(HdPrimTypeTokens->mesh, split->GetPrim(copy).primType) << copy;
+        EXPECT_EQ(HdPrimTypeTokens->geomSubset, split->GetPrim(copy.AppendChild(TfToken("subset"))).primType) << copy;
+        EXPECT_EQ(child, instancerOf(*split, copy));
+        EXPECT_EQ(4u, SceneInstancerSplit::primTriangles(split->GetPrim(copy).dataSource));
+        const std::vector<int> local = drawnIds(*split, copy);
+        EXPECT_LE(local.size() * 4u, 12u) << copy;
+        for (const int id : local) {
+            SdfPath source;
+            int sourceId = -1;
+            ASSERT_TRUE(SceneInstancerSplit::sourceInstance(*split, child, id, &source, &sourceId)) << child;
+            EXPECT_EQ(SdfPath(kSplitInstancer), source);
+            every.push_back(sourceId);
+        }
+    }
+    EXPECT_EQ(HdPrimTypeTokens->mesh, split->GetPrim(SdfPath(kSplitMesh)).primType);
+    EXPECT_TRUE(split->GetPrim(SdfPath(splitChild(4))).primType.IsEmpty());
+    std::sort(every.begin(), every.end());
+    EXPECT_EQ((std::vector<int> { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }), every);
+}
+
+TEST(SceneInstancerSplitTest, AChildHoldsItsRunsInstanceRatePrimvarsAndMask)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10, { true, true, true, true, false, true, true, true, true, true });
+
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 12);
+
+    EXPECT_EQ((std::vector<float> { 30.f, 40.f, 50.f }), primvarValues(*split, SdfPath(splitChild(1))));
+    EXPECT_EQ((std::vector<float> { 90.f }), primvarValues(*split, SdfPath(splitChild(3))));
+    EXPECT_EQ((std::vector<float> { 0.f, 10.f, 20.f, 30.f, 40.f, 50.f, 60.f, 70.f, 80.f, 90.f }), primvarValues(*split, SdfPath(kSplitInstancer)));
+    EXPECT_EQ((std::vector<bool> { true, false, true }), maskOf(*split, splitChild(1).c_str()));
+    EXPECT_TRUE(maskOf(*split, splitChild(2).c_str()).empty());
+    const std::vector<int> local = drawnIds(*split, SdfPath(splitCopy(1)));
+    ASSERT_EQ((std::vector<int> { 0, 2 }), local);
+    int sourceId = -1;
+    EXPECT_TRUE(SceneInstancerSplit::sourceInstance(*split, SdfPath(splitChild(1)), local[1], nullptr, &sourceId));
+    EXPECT_EQ(5, sourceId);
+}
+
+TEST(SceneInstancerSplitTest, MadePathsMapBackToWhatTheyWereMadeFrom)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 12);
+
+    EXPECT_EQ(SdfPath(kSplitInstancer), SceneInstancerSplit::sourcePath(SdfPath(splitChild(2))));
+    EXPECT_EQ(SdfPath(kSplitMesh), SceneInstancerSplit::sourcePath(SdfPath(splitCopy(2))));
+    EXPECT_EQ(SdfPath(kSplitSubset), SceneInstancerSplit::sourcePath(SdfPath(splitCopy(2) + "/subset")));
+    EXPECT_EQ(SdfPath(kSplitMesh), SceneInstancerSplit::sourcePath(SdfPath(kSplitMesh)));
+    SdfPathVector copies = SceneInstancerSplit::copiesOf(*split, SdfPath(kSplitMesh));
+    std::sort(copies.begin(), copies.end());
+    EXPECT_EQ((SdfPathVector { SdfPath(splitCopy(1)), SdfPath(splitCopy(2)), SdfPath(splitCopy(3)) }), copies);
+    EXPECT_EQ(3u, SceneInstancerSplit::copiesOf(*split, SdfPath(kSplitSubset)).size());
+    EXPECT_TRUE(SceneInstancerSplit::copiesOf(*split, SdfPath(kSplitPrototype)).empty());
+    EXPECT_FALSE(SceneInstancerSplit::sourceInstance(*split, SdfPath(kSplitInstancer), 0, nullptr, nullptr));
+    EXPECT_FALSE(SceneInstancerSplit::sourceInstance(*split, SdfPath(splitChild(1)), 3, nullptr, nullptr));
+}
+
+TEST(SceneInstancerSplitTest, FewerInstancesRemoveTheRunsThatAreGoneAndKeepTheRest)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 12);
+    SplitLog log;
+    split->AddObserver(HdSceneIndexObserverPtr(&log));
+
+    addSplitInstancer(scene, 4);
+
+    EXPECT_EQ(1u, log.removed.count(splitChild(2)));
+    EXPECT_EQ(1u, log.removed.count(splitChild(3)));
+    EXPECT_EQ(1u, log.removed.count(splitCopy(2)));
+    EXPECT_EQ(0u, log.removed.count(splitChild(1)));
+    EXPECT_EQ(1u, log.added.count(splitChild(1)));
+    EXPECT_TRUE(split->GetPrim(SdfPath(splitChild(2))).primType.IsEmpty());
+    EXPECT_EQ((std::vector<float> { 30.f }), primvarValues(*split, SdfPath(splitChild(1))));
+    EXPECT_EQ((std::vector<int> { 0, 1, 2 }), drawnIds(*split, SdfPath(kSplitMesh)));
+}
+
+TEST(SceneInstancerSplitTest, RemovingThePrototypesGprimUndoesTheSplit)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 12);
+    SplitLog log;
+    split->AddObserver(HdSceneIndexObserverPtr(&log));
+
+    scene->RemovePrims({ SdfPath(kSplitMesh) });
+
+    EXPECT_EQ(0u, split->getSplitInstancerCount());
+    for (int run = 1; run <= 3; ++run) {
+        EXPECT_EQ(1u, log.removed.count(splitChild(run))) << run;
+    }
+    EXPECT_FALSE(hasSplitChild(*split, kSplitInstancer));
+    EXPECT_EQ(1u, log.dirtied.count(kSplitInstancer));
+    const HdIntArrayVectorSchema indices = HdInstancerTopologySchema::GetFromParent(split->GetPrim(SdfPath(kSplitInstancer)).dataSource).GetInstanceIndices();
+    ASSERT_TRUE(bool(indices.GetElement(0)));
+    EXPECT_EQ(10u, indices.GetElement(0)->GetTypedValue(0.f).size());
+}
+
+TEST(SceneInstancerSplitTest, AnInstancersDirtiesReachItsChildrenAndAGprimsItsCopies)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addSplitInstancer(scene, 10);
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(scene, 12);
+    SplitLog log;
+    split->AddObserver(HdSceneIndexObserverPtr(&log));
+    const HdDataSourceLocator mask = HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->mask);
+
+    scene->DirtyPrims({ { SdfPath(kSplitInstancer), HdDataSourceLocatorSet { mask } },
+                        { SdfPath(kSplitMesh), HdDataSourceLocatorSet { HdVisibilitySchema::GetDefaultLocator() } } });
+
+    EXPECT_TRUE(log.added.empty());
+    EXPECT_TRUE(log.removed.empty());
+    for (int run = 1; run <= 3; ++run) {
+        EXPECT_EQ(HdDataSourceLocatorSet { mask }, log.dirtied[splitChild(run)]) << run;
+        EXPECT_EQ(HdDataSourceLocatorSet { HdVisibilitySchema::GetDefaultLocator() }, log.dirtied[splitCopy(run)]) << run;
+    }
+}
+
+TEST_F(SceneDrawFilterTest, ASplitChildDrawsTheBudgetsMaskForItsInstances)
+{
+    addSplitInstancer(scene, 10);
+    const TfRefPtr<SceneInstancerSplit> split = SceneInstancerSplit::New(filter, 12);
+    SplitLog log;
+    split->AddObserver(HdSceneIndexObserverPtr(&log));
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.instances[SdfPath(kSplitInstancer)] = { false, true, false, false, false, false, false, false, true, false };
+
+    filter->applyBudget(budget);
+
+    EXPECT_EQ((std::vector<bool> { true, false, true, true, true, true, true, true, false, true }), maskOf(*split, kSplitInstancer));
+    EXPECT_TRUE(maskOf(*split, splitChild(1).c_str()).empty());
+    EXPECT_EQ((std::vector<bool> { true, true, false }), maskOf(*split, splitChild(2).c_str()));
+    EXPECT_EQ(1u, log.dirtied.count(splitChild(2)));
+    EXPECT_TRUE(log.added.empty());
+    EXPECT_TRUE(log.removed.empty());
+    const std::vector<int> local = drawnIds(*split, SdfPath(splitCopy(2)));
+    ASSERT_EQ((std::vector<int> { 0, 1 }), local);
+    int sourceId = -1;
+    EXPECT_TRUE(SceneInstancerSplit::sourceInstance(*split, SdfPath(splitChild(2)), local[1], nullptr, &sourceId));
+    EXPECT_EQ(7, sourceId);
 }

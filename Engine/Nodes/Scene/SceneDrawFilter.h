@@ -32,6 +32,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -682,6 +683,191 @@ private:
     unsigned long long _visibilitySent = 0;
     unsigned long long _insertedSent = 0;
     Clock::time_point _lastInputAdded;
+};
+
+/**
+ * @brief Keeps every Storm draw item of an instancer's prototype under a triangle count, by drawing
+ * its instances from several instancers.
+ *
+ * Storm draws each prototype gprim of an instancer as one draw item holding all its instances, and
+ * an NVIDIA driver resets the GPU on items of about 1e9 triangles while far larger frames made of
+ * smaller items draw (hdSt/drawItem.h; one instancer per rprim, the first of its instancedBy paths,
+ * hd/sceneIndexAdapterSceneDelegate.cpp GetInstancerId). So where a prototype's instances times its
+ * largest gprim's triangles exceed the limit, the instancer keeps the first K of them, K being the
+ * limit over that gprim's triangles, and each further run of K goes to a child instancer
+ * <instancer>/__natronSplit_<prototype>_<run>. Every gprim of the prototype gets a copy
+ * <gprim>/__natronSplit_<run>, instanced by that child, with its geomSubset children copied below it.
+ * A child holds its run's instance-rate primvars, mask, locations and categories gathered by the
+ * instancer's own instance ids, because Storm uploads every instance-rate primvar of an instancer
+ * (hdSt/instancer.cpp) and a child holding all of them would cost the whole array per run. What is
+ * drawn is what the instancer alone would draw.
+ *
+ * A child's instance ids count from 0 over its run, so a pick on a copy reports the child and a
+ * child-local id: sourceInstance() maps them back to the instancer and its id, and sourcePath()
+ * names the gprim a copy was made from. A child carries the instancer's prim origin, so the stage
+ * paths a pick resolves are those of the instancer itself.
+ *
+ * An instancer that is itself instanced, a prototype holding an instancer, and a single gprim over
+ * the limit drawn once are left as they are. Triangles are counted from mesh face vertex counts
+ * before any refinement; other gprims count none and are copied with their prototype.
+ *
+ * Like SceneDrawFilter, it changes only between renders, when its input sends notices.
+ */
+class SceneInstancerSplit final
+    : public PXR_NS::HdSingleInputFilteringSceneIndexBase {
+public:
+    static constexpr std::uint64_t kMaxItemTriangles = 20000000;
+
+    // One prototype of an instancer: its instance count and the triangles of each of its gprims.
+    struct PrototypeLoad {
+        PXR_NS::SdfPath root;
+        std::uint64_t instances = 0;
+        std::vector<std::uint64_t> gprimTriangles;
+    };
+
+    struct InstancerLoad {
+        PXR_NS::SdfPath path;
+        std::vector<PrototypeLoad> prototypes;
+    };
+
+    // Products saturate at the largest std::uint64_t.
+    struct PrototypeCost {
+        PXR_NS::SdfPath root;
+        std::uint64_t instances = 0;
+        std::uint64_t prototypeTriangles = 0;
+        std::uint64_t largestGprim = 0;
+        // instances x prototypeTriangles, what the prototype adds to the frame.
+        std::uint64_t triangles = 0;
+        // instances x largestGprim, its largest draw item.
+        std::uint64_t largestItem = 0;
+    };
+
+    struct InstancerCost {
+        PXR_NS::SdfPath path;
+        std::vector<PrototypeCost> prototypes;
+    };
+
+    struct FrameCost {
+        std::vector<InstancerCost> instancers;
+        std::uint64_t triangles = 0;
+        std::uint64_t largestItem = 0;
+    };
+
+    // Half-open runs of an instancer's instance id list.
+    struct Run {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+
+    static std::uint64_t meshTriangles(const PXR_NS::VtIntArray& faceVertexCounts);
+    // The triangles of a prim's mesh topology, 0 without one.
+    static std::uint64_t primTriangles(const PXR_NS::HdContainerDataSourceHandle& primData);
+    static PrototypeCost cost(const PrototypeLoad& prototype);
+    static FrameCost cost(const std::vector<InstancerLoad>& instancers);
+    // At least 1, so a gprim over the limit is drawn once per item.
+    static std::size_t instancesPerItem(std::uint64_t gprimTriangles,
+                                        std::uint64_t limit);
+    // One run when the instances fit in one item.
+    static std::vector<Run> runs(std::size_t instances,
+                                 std::uint64_t largestGprim,
+                                 std::uint64_t limit);
+    // Each instancer at or below root and what its prototypes' gprims instanced by it hold.
+    static std::vector<InstancerLoad> describe(const PXR_NS::HdSceneIndexBaseRefPtr& scene,
+                                               const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath());
+
+    // False for an instancer that is not a child this made.
+    static bool sourceInstance(const PXR_NS::HdSceneIndexBase& scene,
+                               const PXR_NS::SdfPath& instancer,
+                               int instanceId,
+                               PXR_NS::SdfPath* sourceInstancer,
+                               int* sourceId);
+    // The path with every element this names its prims with taken out.
+    static PXR_NS::SdfPath sourcePath(const PXR_NS::SdfPath& path);
+    static bool isSplitName(const PXR_NS::TfToken& name);
+    // The copies of a gprim, and of its geomSubsets, that scene holds.
+    static PXR_NS::SdfPathVector copiesOf(const PXR_NS::HdSceneIndexBase& scene,
+                                          const PXR_NS::SdfPath& path);
+
+    // The limit is NATRON_STORM_ITEM_TRIANGLES where set to a positive count.
+    static std::uint64_t configuredLimit();
+
+    static PXR_NS::TfRefPtr<SceneInstancerSplit> New(const PXR_NS::HdSceneIndexBaseRefPtr& input,
+                                                     std::uint64_t limit = configuredLimit());
+
+    // Puts it after Storm's own filters that turn prims into meshes. Once per process; MT-safe.
+    static void registerForStorm();
+
+    // The one made for the Storm render index with that renderInstanceId, while it lives.
+    static PXR_NS::TfWeakPtr<SceneInstancerSplit> find(const std::string& renderInstanceId);
+
+    PXR_NS::HdSceneIndexPrim GetPrim(const PXR_NS::SdfPath& primPath) const override;
+    PXR_NS::SdfPathVector GetChildPrimPaths(const PXR_NS::SdfPath& primPath) const override;
+
+    std::uint64_t getLimit() const { return _limit; }
+    std::size_t getSplitInstancerCount() const { return _splits.size(); }
+
+protected:
+    void _PrimsAdded(const PXR_NS::HdSceneIndexBase& sender, const PXR_NS::HdSceneIndexObserver::AddedPrimEntries& entries) override;
+    void _PrimsRemoved(const PXR_NS::HdSceneIndexBase& sender, const PXR_NS::HdSceneIndexObserver::RemovedPrimEntries& entries) override;
+    void _PrimsDirtied(const PXR_NS::HdSceneIndexBase& sender, const PXR_NS::HdSceneIndexObserver::DirtiedPrimEntries& entries) override;
+
+private:
+    SceneInstancerSplit(const PXR_NS::HdSceneIndexBaseRefPtr& input,
+                        std::uint64_t limit);
+
+    enum class Kind {
+        child,
+        copy,
+        subset
+    };
+
+    // A prim this makes. For a child, source is the instancer; for a copy or a subset copy, the
+    // prim copied.
+    struct Made {
+        Kind kind = Kind::child;
+        PXR_NS::SdfPath source;
+        PXR_NS::SdfPath instancer;
+        PXR_NS::SdfPath prototype;
+        std::size_t prototypeIndex = 0;
+        PXR_NS::VtIntArray ids;
+        PXR_NS::TfToken type;
+    };
+
+    struct SplitPrototype {
+        std::size_t index = 0;
+        PXR_NS::SdfPath root;
+        PXR_NS::VtIntArray kept;
+    };
+
+    struct Split {
+        std::vector<SplitPrototype> prototypes;
+        std::vector<PXR_NS::SdfPath> made;
+        std::vector<PXR_NS::SdfPath> gprims;
+    };
+
+    struct Plan {
+        Split split;
+        std::map<PXR_NS::SdfPath, Made> made;
+    };
+
+    Plan plan(const PXR_NS::SdfPath& instancer) const;
+    // Replaces the instancer's split with what its input holds now, adding to the notices.
+    void replan(const PXR_NS::SdfPath& instancer,
+                PXR_NS::HdSceneIndexObserver::AddedPrimEntries* added,
+                PXR_NS::HdSceneIndexObserver::RemovedPrimEntries* removed,
+                PXR_NS::HdSceneIndexObserver::DirtiedPrimEntries* dirtied);
+    void drop(const PXR_NS::SdfPath& instancer);
+    PXR_NS::HdContainerDataSourceHandle madeData(const Made& made) const;
+    PXR_NS::HdContainerDataSourceHandle keptData(const Split& split,
+                                                 const PXR_NS::HdContainerDataSourceHandle& input) const;
+
+    std::uint64_t _limit;
+    std::map<PXR_NS::SdfPath, Split> _splits;
+    std::unordered_map<PXR_NS::SdfPath, Made, PXR_NS::SdfPath::Hash> _made;
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::SdfPathVector, PXR_NS::SdfPath::Hash> _madeBelow;
+    // The made prims that copy each source prim, and the split instancer of each gprim copied.
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::SdfPathVector, PXR_NS::SdfPath::Hash> _copies;
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _gprimInstancer;
 };
 
 /**

@@ -103,8 +103,23 @@ public:
                                    const PXR_NS::UsdImagingGLRenderParams& params,
                                    PXR_NS::HdxPickHitVector* hits);
 
-    // Highlighted by the engine's own highlight, which the render params' highlight turns on.
-    void setComponentSelection(const PXR_NS::HdSelectionSharedPtr& selection);
+    /**
+     * @brief TestIntersection(), resolving its hits against split, the SceneInstancerSplit of the
+     * engine's render index, so that an instance drawn from a split instancer's child is reported
+     * with the instancer it was split from and its id there. Without split, TestIntersection().
+     **/
+    bool testIntersection(const PickParams& pickParams,
+                          const PXR_NS::GfMatrix4d& viewMatrix,
+                          const PXR_NS::GfMatrix4d& projectionMatrix,
+                          const PXR_NS::UsdPrim& root,
+                          const PXR_NS::UsdImagingGLRenderParams& params,
+                          const PXR_NS::HdSceneIndexBaseRefPtr& split,
+                          IntersectionResultVector* results);
+
+    // Highlighted by the engine's own highlight, which the render params' highlight turns on. A
+    // prim split draws from copies highlights them as well.
+    void setComponentSelection(const PXR_NS::HdSelectionSharedPtr& selection,
+                               const PXR_NS::HdSceneIndexBaseRefPtr& split = PXR_NS::HdSceneIndexBaseRefPtr());
 
     /**
      * @brief Sends Hydra the stage edits made since the last Render(), as Render() would first, so

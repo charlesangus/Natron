@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Scene/StormAddedPrimDedupe.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -36,21 +37,29 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <unordered_map>
 
 #ifdef emit
 #define NATRON_SCENEDRAWFILTER_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/vt/typeHeaders.h>
+#include <pxr/base/vt/visitValue.h>
 #include <pxr/imaging/hd/geomSubsetSchema.h>
+#include <pxr/imaging/hd/instanceCategoriesSchema.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
+#include <pxr/imaging/hd/sceneIndexPrimView.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <tbb/blocked_range.h>
@@ -492,6 +501,7 @@ SceneDrawFilter::registerForAllRenderers()
     // Admitting brings a material's prims in after the material, in batches, which is what makes
     // Storm add it once per prim bound to it.
     StormAddedPrimDedupe::registerForStorm();
+    SceneInstancerSplit::registerForStorm();
 }
 
 SceneDrawFilter::EngineScope::EngineScope()
@@ -3081,5 +3091,1046 @@ SceneRevealPacer::observe(std::size_t prims,
     // The upper bound only keeps the conversion defined.
     _batch = std::size_t((std::min)((std::max)(bounded, 1.), 1e15));
 }
+
+namespace {
+const char kSplitPrefix[] = "__natronSplit_";
+
+// Past the renderer's own conversions to meshes (hdSt plugins at phases 0 to 4), ahead of its
+// dependency forwarding at 1000.
+const HdSceneIndexPluginRegistry::InsertionPhase kSplitPhase = 5;
+
+std::mutex splitsMutex;
+std::unordered_map<std::string, TfWeakPtr<SceneInstancerSplit>> splitsByInstance;
+
+const TfToken&
+splitSourceToken()
+{
+    static const TfToken token("__natronSplitSource");
+
+    return token;
+}
+
+const TfToken&
+splitInstancerToken()
+{
+    static const TfToken token("instancer");
+
+    return token;
+}
+
+const TfToken&
+splitInstancesToken()
+{
+    static const TfToken token("instances");
+
+    return token;
+}
+
+std::uint64_t
+saturatingProduct(std::uint64_t a,
+                  std::uint64_t b)
+{
+    const std::uint64_t most = (std::numeric_limits<std::uint64_t>::max)();
+    if ((a != 0) && (b > most / a)) {
+        return most;
+    }
+
+    return a * b;
+}
+
+std::uint64_t
+saturatingSum(std::uint64_t a,
+              std::uint64_t b)
+{
+    const std::uint64_t most = (std::numeric_limits<std::uint64_t>::max)();
+
+    return (a > most - b) ? most : a + b;
+}
+
+SdfPath
+firstInstancer(const HdContainerDataSourceHandle& data)
+{
+    const HdPathArrayDataSourceHandle paths = HdInstancedBySchema::GetFromParent(data).GetPaths();
+    if (!paths) {
+        return SdfPath();
+    }
+    const VtArray<SdfPath> values = paths->GetTypedValue(0.f);
+
+    return values.empty() ? SdfPath() : values.cdata()[0];
+}
+
+struct GatherVisitor {
+    const VtIntArray& ids;
+    std::size_t elementSize;
+
+    template <class T>
+    VtValue operator()(const VtArray<T>& values) const
+    {
+        VtArray<T> gathered(ids.size() * elementSize);
+        T* out = gathered.data();
+        for (const int id : ids) {
+            const std::size_t at = std::size_t(id) * elementSize;
+            for (std::size_t e = 0; e < elementSize; ++e) {
+                *out++ = ((id >= 0) && (at + e < values.size())) ? values.cdata()[at + e] : T();
+            }
+        }
+
+        return VtValue(gathered);
+    }
+
+    template <class T>
+    VtValue operator()(const T& value) const
+    {
+        return VtValue(value);
+    }
+};
+
+VtValue
+gatherValue(const VtValue& value,
+            const VtIntArray& ids,
+            std::size_t elementSize)
+{
+    return VtVisitValue(value, GatherVisitor { ids, elementSize });
+}
+
+VtIntArray
+slice(const VtIntArray& ids,
+      const SceneInstancerSplit::Run& run)
+{
+    return VtIntArray(ids.cbegin() + run.begin, ids.cbegin() + run.end);
+}
+
+class GatheredSampledDataSource
+    : public HdSampledDataSource {
+public:
+    HD_DECLARE_DATASOURCE(GatheredSampledDataSource);
+
+    VtValue GetValue(Time shutterOffset) override
+    {
+        return gatherValue(_input->GetValue(shutterOffset), _ids, _elementSize);
+    }
+
+    bool GetContributingSampleTimesForInterval(Time startTime,
+                                               Time endTime,
+                                               std::vector<Time>* outSampleTimes) override
+    {
+        return _input->GetContributingSampleTimesForInterval(startTime, endTime, outSampleTimes);
+    }
+
+private:
+    GatheredSampledDataSource(const HdSampledDataSourceHandle& input,
+                              const VtIntArray& ids,
+                              std::size_t elementSize)
+        : _input(input)
+        , _ids(ids)
+        , _elementSize(elementSize)
+    {
+    }
+
+    HdSampledDataSourceHandle _input;
+    VtIntArray _ids;
+    std::size_t _elementSize;
+};
+
+// Over an instancer's primvars, the instance-rate ones' values and indices at the given ids; the
+// rest come from below it.
+class GatheredPrimvarsDataSource
+    : public HdContainerDataSource {
+public:
+    HD_DECLARE_DATASOURCE(GatheredPrimvarsDataSource);
+
+    TfTokenVector GetNames() override
+    {
+        return _input->GetNames();
+    }
+
+    HdDataSourceBaseHandle Get(const TfToken& name) override
+    {
+        const HdPrimvarSchema primvar(HdContainerDataSource::Cast(_input->Get(name)));
+        if (!primvar) {
+            return nullptr;
+        }
+        const HdTokenDataSourceHandle interpolation = primvar.GetInterpolation();
+        if (!interpolation || (interpolation->GetTypedValue(0.f) != HdPrimvarSchemaTokens->instance)) {
+            return nullptr;
+        }
+        std::size_t elementSize = 1;
+        if (const HdIntDataSourceHandle size = primvar.GetElementSize()) {
+            elementSize = std::size_t((std::max)(1, size->GetTypedValue(0.f)));
+        }
+        TfToken names[2];
+        HdDataSourceBaseHandle values[2];
+        std::size_t count = 0;
+        if (const HdSampledDataSourceHandle value = HdSampledDataSource::Cast(primvar.GetContainer()->Get(HdPrimvarSchemaTokens->primvarValue))) {
+            names[count] = HdPrimvarSchemaTokens->primvarValue;
+            values[count++] = GatheredSampledDataSource::New(value, _ids, elementSize);
+        }
+        if (primvar.IsIndexed()) {
+            if (const HdIntArrayDataSourceHandle indices = primvar.GetIndices()) {
+                names[count] = HdPrimvarSchemaTokens->indices;
+                values[count++] = HdRetainedTypedSampledDataSource<VtIntArray>::New(gatherValue(VtValue(indices->GetTypedValue(0.f)), _ids, elementSize).UncheckedGet<VtIntArray>());
+            }
+        }
+
+        return HdRetainedContainerDataSource::New(count, names, values);
+    }
+
+private:
+    GatheredPrimvarsDataSource(const HdContainerDataSourceHandle& input,
+                               const VtIntArray& ids)
+        : _input(input)
+        , _ids(ids)
+    {
+    }
+
+    HdContainerDataSourceHandle _input;
+    VtIntArray _ids;
+};
+
+struct PrototypeGprim {
+    SdfPath path;
+    TfToken type;
+    std::uint64_t triangles = 0;
+    SdfPathVector subsets;
+};
+
+struct PrototypeRead {
+    std::vector<PrototypeGprim> gprims;
+    std::uint64_t largest = 0;
+    std::uint64_t total = 0;
+    // False where a copy could not stand for a gprim: one matching several prototype roots, or an
+    // instancer inside the prototype, whose own prototypes would need copies of their own.
+    bool splittable = true;
+};
+
+// The gprims under the prototype's root that the instancer draws.
+PrototypeRead
+readPrototype(const HdSceneIndexBaseRefPtr& scene,
+              const SdfPath& instancer,
+              const VtArray<SdfPath>& prototypes,
+              std::size_t prototype)
+{
+    PrototypeRead result;
+    const SdfPath& root = prototypes.cdata()[prototype];
+    std::unordered_map<SdfPath, std::size_t, SdfPath::Hash> gprimAt;
+    for (const SdfPath& path : HdSceneIndexPrimView(scene, root)) {
+        const HdSceneIndexPrim prim = scene->GetPrim(path);
+        if (prim.primType == HdPrimTypeTokens->instancer) {
+            result.splittable = false;
+            continue;
+        }
+        if (prim.primType == HdPrimTypeTokens->geomSubset) {
+            const auto owner = gprimAt.find(path.GetParentPath());
+            if (owner != gprimAt.end()) {
+                result.gprims[owner->second].subsets.push_back(path);
+            }
+            continue;
+        }
+        if (!HdPrimTypeIsGprim(prim.primType) || (firstInstancer(prim.dataSource) != instancer)) {
+            continue;
+        }
+        std::size_t matches = 0;
+        for (const SdfPath& other : prototypes) {
+            matches += path.HasPrefix(other) ? 1 : 0;
+        }
+        if (matches != 1) {
+            result.splittable = false;
+        }
+        PrototypeGprim gprim;
+        gprim.path = path;
+        gprim.type = prim.primType;
+        gprim.triangles = SceneInstancerSplit::primTriangles(prim.dataSource);
+        result.largest = (std::max)(result.largest, gprim.triangles);
+        result.total = saturatingSum(result.total, gprim.triangles);
+        gprimAt[path] = result.gprims.size();
+        result.gprims.push_back(std::move(gprim));
+    }
+
+    return result;
+} // readPrototype
+
+struct InstancerRead {
+    bool valid = false;
+    VtArray<SdfPath> prototypes;
+    std::vector<VtIntArray> ids;
+};
+
+// Nothing for an instancer that is itself instanced: its copies would need its own instancer split.
+InstancerRead
+readInstancer(const HdSceneIndexPrim& prim)
+{
+    InstancerRead result;
+    if ((prim.primType != HdPrimTypeTokens->instancer) || !prim.dataSource || !firstInstancer(prim.dataSource).IsEmpty()) {
+        return result;
+    }
+    const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(prim.dataSource);
+    const HdPathArrayDataSourceHandle prototypes = topology.GetPrototypes();
+    if (!prototypes) {
+        return result;
+    }
+    result.valid = true;
+    result.prototypes = prototypes->GetTypedValue(0.f);
+    const HdIntArrayVectorSchema indices = topology.GetInstanceIndices();
+    result.ids.resize(result.prototypes.size());
+    for (std::size_t p = 0; p < result.prototypes.size(); ++p) {
+        if (const HdIntArrayDataSourceHandle element = indices.GetElement(p)) {
+            result.ids[p] = element->GetTypedValue(0.f);
+        }
+    }
+
+    return result;
+}
+
+// Whether the locators reach the instancer's topology beyond its mask, which a budget rewrites
+// every frame it changes and which the split does not depend on.
+bool
+reachesTopologyBeyondMask(const HdDataSourceLocatorSet& locators)
+{
+    static const HdDataSourceLocator topology = HdInstancerTopologySchema::GetDefaultLocator();
+    static const HdDataSourceLocator mask = HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->mask);
+    for (const HdDataSourceLocator& locator : locators) {
+        if (locator.Intersects(topology) && !locator.HasPrefix(mask)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+eraseFrom(std::unordered_map<SdfPath, SdfPathVector, SdfPath::Hash>& map,
+          const SdfPath& key,
+          const SdfPath& value)
+{
+    const auto it = map.find(key);
+    if (it == map.end()) {
+        return;
+    }
+    it->second.erase(std::remove(it->second.begin(), it->second.end(), value), it->second.end());
+    if (it->second.empty()) {
+        map.erase(it);
+    }
+}
+} // anon namespace
+
+std::uint64_t
+SceneInstancerSplit::meshTriangles(const VtIntArray& faceVertexCounts)
+{
+    std::uint64_t result = 0;
+    for (const int count : faceVertexCounts) {
+        if (count > 2) {
+            result = saturatingSum(result, std::uint64_t(count - 2));
+        }
+    }
+
+    return result;
+}
+
+std::uint64_t
+SceneInstancerSplit::primTriangles(const HdContainerDataSourceHandle& primData)
+{
+    const HdIntArrayDataSourceHandle counts = HdMeshSchema::GetFromParent(primData).GetTopology().GetFaceVertexCounts();
+
+    return counts ? meshTriangles(counts->GetTypedValue(0.f)) : 0;
+}
+
+SceneInstancerSplit::PrototypeCost
+SceneInstancerSplit::cost(const PrototypeLoad& prototype)
+{
+    PrototypeCost result;
+    result.root = prototype.root;
+    result.instances = prototype.instances;
+    for (const std::uint64_t triangles : prototype.gprimTriangles) {
+        result.prototypeTriangles = saturatingSum(result.prototypeTriangles, triangles);
+        result.largestGprim = (std::max)(result.largestGprim, triangles);
+    }
+    result.triangles = saturatingProduct(result.instances, result.prototypeTriangles);
+    result.largestItem = saturatingProduct(result.instances, result.largestGprim);
+
+    return result;
+}
+
+SceneInstancerSplit::FrameCost
+SceneInstancerSplit::cost(const std::vector<InstancerLoad>& instancers)
+{
+    FrameCost result;
+    result.instancers.reserve(instancers.size());
+    for (const InstancerLoad& instancer : instancers) {
+        InstancerCost costs;
+        costs.path = instancer.path;
+        for (const PrototypeLoad& prototype : instancer.prototypes) {
+            costs.prototypes.push_back(cost(prototype));
+            result.triangles = saturatingSum(result.triangles, costs.prototypes.back().triangles);
+            result.largestItem = (std::max)(result.largestItem, costs.prototypes.back().largestItem);
+        }
+        result.instancers.push_back(std::move(costs));
+    }
+
+    return result;
+}
+
+std::size_t
+SceneInstancerSplit::instancesPerItem(std::uint64_t gprimTriangles,
+                                      std::uint64_t limit)
+{
+    if (gprimTriangles == 0) {
+        return (std::numeric_limits<std::size_t>::max)();
+    }
+    const std::uint64_t per = limit / gprimTriangles;
+    if (per >= std::uint64_t((std::numeric_limits<std::size_t>::max)())) {
+        return (std::numeric_limits<std::size_t>::max)();
+    }
+
+    return (std::max)(std::size_t(1), std::size_t(per));
+}
+
+std::vector<SceneInstancerSplit::Run>
+SceneInstancerSplit::runs(std::size_t instances,
+                          std::uint64_t largestGprim,
+                          std::uint64_t limit)
+{
+    const std::size_t per = instancesPerItem(largestGprim, limit);
+    std::vector<Run> result;
+    if (instances <= per) {
+        Run run;
+        run.end = instances;
+        result.push_back(run);
+
+        return result;
+    }
+    result.reserve(instances / per + 1);
+    for (std::size_t begin = 0; begin < instances; begin += per) {
+        Run run;
+        run.begin = begin;
+        run.end = (std::min)(instances, begin + per);
+        result.push_back(run);
+    }
+
+    return result;
+}
+
+std::vector<SceneInstancerSplit::InstancerLoad>
+SceneInstancerSplit::describe(const HdSceneIndexBaseRefPtr& held,
+                              const SdfPath& root)
+{
+    std::vector<InstancerLoad> result;
+    for (const SdfPath& path : HdSceneIndexPrimView(held, root)) {
+        const InstancerRead instancer = readInstancer(held->GetPrim(path));
+        if (!instancer.valid) {
+            continue;
+        }
+        InstancerLoad load;
+        load.path = path;
+        for (std::size_t p = 0; p < instancer.prototypes.size(); ++p) {
+            PrototypeLoad prototype;
+            prototype.root = instancer.prototypes.cdata()[p];
+            prototype.instances = instancer.ids[p].size();
+            for (const PrototypeGprim& gprim : readPrototype(held, path, instancer.prototypes, p).gprims) {
+                prototype.gprimTriangles.push_back(gprim.triangles);
+            }
+            load.prototypes.push_back(std::move(prototype));
+        }
+        result.push_back(std::move(load));
+    }
+
+    return result;
+}
+
+bool
+SceneInstancerSplit::sourceInstance(const HdSceneIndexBase& scene,
+                                    const SdfPath& instancer,
+                                    int instanceId,
+                                    SdfPath* sourceInstancer,
+                                    int* sourceId)
+{
+    const HdContainerDataSourceHandle data = scene.GetPrim(instancer).dataSource;
+    const HdContainerDataSourceHandle source = data ? HdContainerDataSource::Cast(data->Get(splitSourceToken())) : HdContainerDataSourceHandle();
+    if (!source) {
+        return false;
+    }
+    const HdPathDataSourceHandle path = HdPathDataSource::Cast(source->Get(splitInstancerToken()));
+    const HdIntArrayDataSourceHandle ids = HdIntArrayDataSource::Cast(source->Get(splitInstancesToken()));
+    if (!path || !ids) {
+        return false;
+    }
+    const VtIntArray values = ids->GetTypedValue(0.f);
+    if ((instanceId < 0) || (std::size_t(instanceId) >= values.size())) {
+        return false;
+    }
+    if (sourceInstancer) {
+        *sourceInstancer = path->GetTypedValue(0.f);
+    }
+    if (sourceId) {
+        *sourceId = values.cdata()[instanceId];
+    }
+
+    return true;
+}
+
+bool
+SceneInstancerSplit::isSplitName(const TfToken& name)
+{
+    return std::strncmp(name.GetText(), kSplitPrefix, sizeof(kSplitPrefix) - 1) == 0;
+}
+
+SdfPath
+SceneInstancerSplit::sourcePath(const SdfPath& path)
+{
+    if (!path.IsPrimPath() || (std::strstr(path.GetText(), kSplitPrefix) == nullptr)) {
+        return path;
+    }
+    SdfPath result = SdfPath::AbsoluteRootPath();
+    for (const SdfPath& prefix : path.GetPrefixes()) {
+        if (!isSplitName(prefix.GetNameToken())) {
+            result = result.AppendChild(prefix.GetNameToken());
+        }
+    }
+
+    return result;
+}
+
+SdfPathVector
+SceneInstancerSplit::copiesOf(const HdSceneIndexBase& scene,
+                              const SdfPath& path)
+{
+    SdfPathVector result;
+    if (!path.IsPrimPath()) {
+        return result;
+    }
+    for (const SdfPath& child : scene.GetChildPrimPaths(path)) {
+        if (isSplitName(child.GetNameToken())) {
+            result.push_back(child);
+        }
+    }
+    const SdfPath parent = path.GetParentPath();
+    if (parent.IsPrimPath()) {
+        for (const SdfPath& sibling : scene.GetChildPrimPaths(parent)) {
+            if (isSplitName(sibling.GetNameToken())) {
+                const SdfPath copy = sibling.AppendChild(path.GetNameToken());
+                if (!scene.GetPrim(copy).primType.IsEmpty()) {
+                    result.push_back(copy);
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
+std::uint64_t
+SceneInstancerSplit::configuredLimit()
+{
+    static const std::uint64_t limit = []() {
+        const char* const value = std::getenv("NATRON_STORM_ITEM_TRIANGLES");
+        if (value && *value) {
+            char* end = nullptr;
+            const unsigned long long parsed = std::strtoull(value, &end, 10);
+            if (end && (*end == '\0') && (parsed > 0)) {
+                return std::uint64_t(parsed);
+            }
+        }
+
+        return kMaxItemTriangles;
+    }();
+
+    return limit;
+}
+
+TfRefPtr<SceneInstancerSplit>
+SceneInstancerSplit::New(const HdSceneIndexBaseRefPtr& input,
+                         std::uint64_t limit)
+{
+    return TfCreateRefPtr(new SceneInstancerSplit(input, limit));
+}
+
+void
+SceneInstancerSplit::registerForStorm()
+{
+    static std::once_flag once;
+    std::call_once(once, []() {
+        HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
+            "GL",
+            [](const std::string& renderInstanceId, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
+                const TfRefPtr<SceneInstancerSplit> split = New(input);
+                std::lock_guard<std::mutex> lock(splitsMutex);
+                for (auto it = splitsByInstance.begin(); it != splitsByInstance.end();) {
+                    it = it->second ? std::next(it) : splitsByInstance.erase(it);
+                }
+                splitsByInstance[renderInstanceId] = TfWeakPtr<SceneInstancerSplit>(split);
+
+                return split;
+            },
+            HdContainerDataSourceHandle(),
+            kSplitPhase,
+            HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+    });
+}
+
+TfWeakPtr<SceneInstancerSplit>
+SceneInstancerSplit::find(const std::string& renderInstanceId)
+{
+    std::lock_guard<std::mutex> lock(splitsMutex);
+    const auto it = splitsByInstance.find(renderInstanceId);
+
+    return (it != splitsByInstance.end()) ? it->second : TfWeakPtr<SceneInstancerSplit>();
+}
+
+SceneInstancerSplit::SceneInstancerSplit(const HdSceneIndexBaseRefPtr& input,
+                                         std::uint64_t limit)
+    : HdSingleInputFilteringSceneIndexBase(input)
+    , _limit((std::max)(std::uint64_t(1), limit))
+{
+    HdSceneIndexObserver::AddedPrimEntries added;
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    for (const SdfPath& path : HdSceneIndexPrimView(input)) {
+        if (input->GetPrim(path).primType == HdPrimTypeTokens->instancer) {
+            replan(path, &added, &removed, &dirtied);
+        }
+    }
+}
+
+SceneInstancerSplit::Plan
+SceneInstancerSplit::plan(const SdfPath& instancer) const
+{
+    Plan result;
+    const HdSceneIndexBaseRefPtr& input = _GetInputSceneIndex();
+    const InstancerRead read = readInstancer(input->GetPrim(instancer));
+    if (!read.valid) {
+        return result;
+    }
+    for (std::size_t p = 0; p < read.prototypes.size(); ++p) {
+        const VtIntArray& ids = read.ids[p];
+        if (ids.size() < 2) {
+            continue;
+        }
+        const PrototypeRead prototype = readPrototype(input, instancer, read.prototypes, p);
+        if (!prototype.splittable || prototype.gprims.empty()) {
+            continue;
+        }
+        const std::vector<Run> chunks = runs(ids.size(), prototype.largest, _limit);
+        if (chunks.size() < 2) {
+            continue;
+        }
+        SplitPrototype split;
+        split.index = p;
+        split.root = read.prototypes.cdata()[p];
+        split.kept = slice(ids, chunks.front());
+        result.split.prototypes.push_back(split);
+        for (std::size_t r = 1; r < chunks.size(); ++r) {
+            const std::string run = std::to_string(r);
+            Made child;
+            child.kind = Kind::child;
+            child.source = instancer;
+            child.instancer = instancer;
+            child.prototype = split.root;
+            child.prototypeIndex = p;
+            child.ids = slice(ids, chunks[r]);
+            child.type = HdPrimTypeTokens->instancer;
+            const SdfPath childPath = instancer.AppendChild(TfToken(kSplitPrefix + std::to_string(p) + "_" + run));
+            result.made[childPath] = child;
+            for (const PrototypeGprim& gprim : prototype.gprims) {
+                Made copy;
+                copy.kind = Kind::copy;
+                copy.source = gprim.path;
+                copy.instancer = childPath;
+                copy.prototype = split.root;
+                copy.prototypeIndex = p;
+                copy.type = gprim.type;
+                const SdfPath copyPath = gprim.path.AppendChild(TfToken(kSplitPrefix + run));
+                result.made[copyPath] = copy;
+                for (const SdfPath& subset : gprim.subsets) {
+                    Made subsetCopy;
+                    subsetCopy.kind = Kind::subset;
+                    subsetCopy.source = subset;
+                    subsetCopy.instancer = childPath;
+                    subsetCopy.prototype = split.root;
+                    subsetCopy.prototypeIndex = p;
+                    subsetCopy.type = HdPrimTypeTokens->geomSubset;
+                    result.made[copyPath.AppendChild(subset.GetNameToken())] = subsetCopy;
+                }
+            }
+        }
+        for (const PrototypeGprim& gprim : prototype.gprims) {
+            result.split.gprims.push_back(gprim.path);
+        }
+    }
+    for (const auto& made : result.made) {
+        result.split.made.push_back(made.first);
+    }
+
+    return result;
+} // SceneInstancerSplit::plan
+
+void
+SceneInstancerSplit::drop(const SdfPath& instancer)
+{
+    const auto it = _splits.find(instancer);
+    if (it == _splits.end()) {
+        return;
+    }
+    for (const SdfPath& path : it->second.made) {
+        const auto made = _made.find(path);
+        if (made != _made.end()) {
+            eraseFrom(_copies, made->second.source, path);
+            _made.erase(made);
+        }
+        eraseFrom(_madeBelow, path.GetParentPath(), path);
+    }
+    for (const SdfPath& gprim : it->second.gprims) {
+        const auto owner = _gprimInstancer.find(gprim);
+        if ((owner != _gprimInstancer.end()) && (owner->second == instancer)) {
+            _gprimInstancer.erase(owner);
+        }
+    }
+    _splits.erase(it);
+}
+
+void
+SceneInstancerSplit::replan(const SdfPath& instancer,
+                            HdSceneIndexObserver::AddedPrimEntries* added,
+                            HdSceneIndexObserver::RemovedPrimEntries* removed,
+                            HdSceneIndexObserver::DirtiedPrimEntries* dirtied)
+{
+    Plan next = plan(instancer);
+    const auto previous = _splits.find(instancer);
+    bool keptChanged = false;
+    if (previous == _splits.end()) {
+        keptChanged = !next.split.prototypes.empty();
+    } else {
+        const std::vector<SplitPrototype>& before = previous->second.prototypes;
+        const std::vector<SplitPrototype>& after = next.split.prototypes;
+        keptChanged = before.size() != after.size();
+        for (std::size_t i = 0; !keptChanged && (i < before.size()); ++i) {
+            keptChanged = (before[i].index != after[i].index) || (before[i].root != after[i].root) || (before[i].kept != after[i].kept);
+        }
+        for (const SdfPath& path : previous->second.made) {
+            if (next.made.find(path) == next.made.end()) {
+                removed->push_back(HdSceneIndexObserver::RemovedPrimEntry(path));
+            }
+        }
+    }
+    for (const auto& made : next.made) {
+        const auto now = _made.find(made.first);
+        const bool same = (now != _made.end()) && (now->second.kind == made.second.kind) && (now->second.source == made.second.source)
+            && (now->second.instancer == made.second.instancer) && (now->second.prototype == made.second.prototype)
+            && (now->second.type == made.second.type) && (now->second.ids == made.second.ids);
+        if (!same) {
+            added->push_back(HdSceneIndexObserver::AddedPrimEntry(made.first, made.second.type));
+        }
+    }
+    drop(instancer);
+    if (!next.split.prototypes.empty()) {
+        for (const auto& made : next.made) {
+            _madeBelow[made.first.GetParentPath()].push_back(made.first);
+            _copies[made.second.source].push_back(made.first);
+            _made[made.first] = made.second;
+        }
+        for (const SdfPath& gprim : next.split.gprims) {
+            _gprimInstancer[gprim] = instancer;
+        }
+        _splits[instancer] = std::move(next.split);
+    }
+    if (keptChanged) {
+        dirtied->push_back(HdSceneIndexObserver::DirtiedPrimEntry(instancer, HdDataSourceLocatorSet { HdInstancerTopologySchema::GetDefaultLocator() }));
+    }
+} // SceneInstancerSplit::replan
+
+HdContainerDataSourceHandle
+SceneInstancerSplit::madeData(const Made& made) const
+{
+    const HdContainerDataSourceHandle input = _GetInputSceneIndex()->GetPrim(made.source).dataSource;
+    if (!input || (made.kind == Kind::subset)) {
+        return input;
+    }
+    if (made.kind == Kind::copy) {
+        const HdContainerDataSourceHandle instancedBy = HdInstancedBySchema::Builder()
+                                                            .SetPaths(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { made.instancer }))
+                                                            .SetPrototypeRoots(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { made.prototype }))
+                                                            .Build();
+
+        return HdOverlayContainerDataSource::New(HdRetainedContainerDataSource::New(HdInstancedBySchema::GetSchemaToken(), instancedBy), input);
+    }
+
+    const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(input);
+    VtIntArray local(made.ids.size());
+    for (std::size_t i = 0; i < local.size(); ++i) {
+        local[i] = int(i);
+    }
+    const HdDataSourceBaseHandle indices = HdRetainedTypedSampledDataSource<VtIntArray>::New(local);
+    HdInstancerTopologySchema::Builder builder;
+    builder.SetPrototypes(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { made.prototype }));
+    builder.SetInstanceIndices(HdRetainedSmallVectorDataSource::New(1, &indices));
+    if (const HdBoolArrayDataSourceHandle maskSource = topology.GetMask()) {
+        const VtArray<bool> mask = maskSource->GetTypedValue(0.f);
+        if (!mask.empty()) {
+            VtArray<bool> gathered(made.ids.size());
+            for (std::size_t i = 0; i < gathered.size(); ++i) {
+                const int id = made.ids.cdata()[i];
+                gathered[i] = (id < 0) || (std::size_t(id) >= mask.size()) || mask.cdata()[id];
+            }
+            builder.SetMask(HdRetainedTypedSampledDataSource<VtArray<bool>>::New(gathered));
+        }
+    }
+    if (const HdPathArrayDataSourceHandle locationsSource = topology.GetInstanceLocations()) {
+        const VtArray<SdfPath> locations = locationsSource->GetTypedValue(0.f);
+        if (!locations.empty()) {
+            VtArray<SdfPath> gathered(made.ids.size());
+            for (std::size_t i = 0; i < gathered.size(); ++i) {
+                const int id = made.ids.cdata()[i];
+                if ((id >= 0) && (std::size_t(id) < locations.size())) {
+                    gathered[i] = locations.cdata()[id];
+                }
+            }
+            builder.SetInstanceLocations(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(gathered));
+        }
+    }
+
+    TfToken names[4];
+    HdDataSourceBaseHandle values[4];
+    std::size_t count = 0;
+    names[count] = HdInstancerTopologySchema::GetSchemaToken();
+    values[count++] = builder.Build();
+    if (const HdContainerDataSourceHandle primvars = HdPrimvarsSchema::GetFromParent(input).GetContainer()) {
+        names[count] = HdPrimvarsSchema::GetSchemaToken();
+        values[count++] = GatheredPrimvarsDataSource::New(primvars, made.ids);
+    }
+    if (const HdVectorDataSourceHandle categories = HdInstanceCategoriesSchema::GetFromParent(input).GetCategoriesValues()) {
+        std::vector<HdDataSourceBaseHandle> gathered(made.ids.size());
+        const std::size_t available = categories->GetNumElements();
+        for (std::size_t i = 0; i < gathered.size(); ++i) {
+            const int id = made.ids.cdata()[i];
+            if ((id >= 0) && (std::size_t(id) < available)) {
+                gathered[i] = categories->GetElement(std::size_t(id));
+            }
+        }
+        names[count] = HdInstanceCategoriesSchema::GetSchemaToken();
+        values[count++] = HdRetainedContainerDataSource::New(HdInstanceCategoriesSchemaTokens->categoriesValues,
+                                                             HdRetainedSmallVectorDataSource::New(gathered.size(), gathered.data()));
+    }
+    names[count] = splitSourceToken();
+    values[count++] = HdRetainedContainerDataSource::New(splitInstancerToken(), HdRetainedTypedSampledDataSource<SdfPath>::New(made.instancer),
+                                                         splitInstancesToken(), HdRetainedTypedSampledDataSource<VtIntArray>::New(made.ids));
+
+    return HdOverlayContainerDataSource::New(HdRetainedContainerDataSource::New(count, names, values), input);
+} // SceneInstancerSplit::madeData
+
+HdContainerDataSourceHandle
+SceneInstancerSplit::keptData(const Split& split,
+                              const HdContainerDataSourceHandle& input) const
+{
+    if (!input) {
+        return input;
+    }
+    const HdIntArrayVectorSchema indices = HdInstancerTopologySchema::GetFromParent(input).GetInstanceIndices();
+    const std::size_t count = indices.GetNumElements();
+    std::vector<HdDataSourceBaseHandle> elements(count);
+    for (std::size_t p = 0; p < count; ++p) {
+        elements[p] = indices.GetElement(p);
+    }
+    for (const SplitPrototype& prototype : split.prototypes) {
+        if (prototype.index < count) {
+            elements[prototype.index] = HdRetainedTypedSampledDataSource<VtIntArray>::New(prototype.kept);
+        }
+    }
+    const HdContainerDataSourceHandle topology = HdRetainedContainerDataSource::New(HdInstancerTopologySchemaTokens->instanceIndices,
+                                                                                    HdRetainedSmallVectorDataSource::New(count, elements.data()));
+
+    return HdOverlayContainerDataSource::New(HdRetainedContainerDataSource::New(HdInstancerTopologySchema::GetSchemaToken(), topology), input);
+}
+
+HdSceneIndexPrim
+SceneInstancerSplit::GetPrim(const SdfPath& primPath) const
+{
+    if (_splits.empty()) {
+        return _GetInputSceneIndex()->GetPrim(primPath);
+    }
+    const auto made = _made.find(primPath);
+    if (made != _made.end()) {
+        return HdSceneIndexPrim { made->second.type, madeData(made->second) };
+    }
+    HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
+    const auto split = _splits.find(primPath);
+    if (split != _splits.end()) {
+        prim.dataSource = keptData(split->second, prim.dataSource);
+    }
+
+    return prim;
+}
+
+SdfPathVector
+SceneInstancerSplit::GetChildPrimPaths(const SdfPath& primPath) const
+{
+    SdfPathVector result = _GetInputSceneIndex()->GetChildPrimPaths(primPath);
+    const auto below = _madeBelow.find(primPath);
+    if (below != _madeBelow.end()) {
+        result.insert(result.end(), below->second.begin(), below->second.end());
+    }
+
+    return result;
+}
+
+void
+SceneInstancerSplit::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                                 const HdSceneIndexObserver::AddedPrimEntries& entries)
+{
+    std::set<SdfPath> replans;
+    const HdSceneIndexBaseRefPtr& input = _GetInputSceneIndex();
+    for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
+        if ((entry.primType == HdPrimTypeTokens->instancer) || (_splits.find(entry.primPath) != _splits.end())) {
+            replans.insert(entry.primPath);
+        }
+        if (!_gprimInstancer.empty()) {
+            const SdfPath& owner = (entry.primType == HdPrimTypeTokens->geomSubset) ? entry.primPath.GetParentPath() : entry.primPath;
+            const auto gprim = _gprimInstancer.find(owner);
+            if (gprim != _gprimInstancer.end()) {
+                replans.insert(gprim->second);
+            }
+        }
+        if (HdPrimTypeIsGprim(entry.primType)) {
+            const SdfPath instancer = firstInstancer(input->GetPrim(entry.primPath).dataSource);
+            if (!instancer.IsEmpty()) {
+                replans.insert(instancer);
+            }
+        }
+    }
+    if (replans.empty() && _copies.empty()) {
+        _SendPrimsAdded(entries);
+        return;
+    }
+    HdSceneIndexObserver::AddedPrimEntries added(entries);
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    for (const SdfPath& instancer : replans) {
+        replan(instancer, &added, &removed, &dirtied);
+    }
+    // A source added again was resynced, and so must be every prim made from it.
+    std::unordered_set<SdfPath, SdfPath::Hash> announced;
+    for (std::size_t i = entries.size(); i < added.size(); ++i) {
+        announced.insert(added[i].primPath);
+    }
+    for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
+        const auto copies = _copies.find(entry.primPath);
+        if (copies == _copies.end()) {
+            continue;
+        }
+        for (const SdfPath& copy : copies->second) {
+            if (announced.insert(copy).second) {
+                added.push_back(HdSceneIndexObserver::AddedPrimEntry(copy, _made.at(copy).type));
+            }
+        }
+    }
+    if (!removed.empty()) {
+        _SendPrimsRemoved(removed);
+    }
+    _SendPrimsAdded(added);
+    if (!dirtied.empty()) {
+        _SendPrimsDirtied(dirtied);
+    }
+} // SceneInstancerSplit::_PrimsAdded
+
+void
+SceneInstancerSplit::_PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                                   const HdSceneIndexObserver::RemovedPrimEntries& entries)
+{
+    if (_splits.empty()) {
+        _SendPrimsRemoved(entries);
+        return;
+    }
+    std::set<SdfPath> dropped;
+    std::set<SdfPath> replans;
+    for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
+        const auto subsetOwner = _gprimInstancer.find(entry.primPath.GetParentPath());
+        if (subsetOwner != _gprimInstancer.end()) {
+            replans.insert(subsetOwner->second);
+        }
+        for (const auto& split : _splits) {
+            if (split.first.HasPrefix(entry.primPath)) {
+                dropped.insert(split.first);
+                continue;
+            }
+            for (const SdfPath& gprim : split.second.gprims) {
+                if (gprim.HasPrefix(entry.primPath)) {
+                    replans.insert(split.first);
+                    break;
+                }
+            }
+        }
+    }
+    HdSceneIndexObserver::AddedPrimEntries added;
+    HdSceneIndexObserver::RemovedPrimEntries removed(entries);
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    for (const SdfPath& instancer : dropped) {
+        // Prims made under a prototype outside the instancer go with no removal of the input's.
+        for (const SdfPath& path : _splits.at(instancer).made) {
+            if (!path.HasPrefix(instancer)) {
+                removed.push_back(HdSceneIndexObserver::RemovedPrimEntry(path));
+            }
+        }
+        drop(instancer);
+        replans.erase(instancer);
+    }
+    for (const SdfPath& instancer : replans) {
+        replan(instancer, &added, &removed, &dirtied);
+    }
+    _SendPrimsRemoved(removed);
+    if (!added.empty()) {
+        _SendPrimsAdded(added);
+    }
+    if (!dirtied.empty()) {
+        _SendPrimsDirtied(dirtied);
+    }
+} // SceneInstancerSplit::_PrimsRemoved
+
+void
+SceneInstancerSplit::_PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                                   const HdSceneIndexObserver::DirtiedPrimEntries& entries)
+{
+    static const HdDataSourceLocatorSet planned { HdMeshSchema::GetTopologyLocator(), HdInstancedBySchema::GetDefaultLocator() };
+    std::set<SdfPath> replans;
+    const HdSceneIndexBaseRefPtr& input = _GetInputSceneIndex();
+    for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
+        if (reachesTopologyBeyondMask(entry.dirtyLocators)
+            && ((_splits.find(entry.primPath) != _splits.end()) || (input->GetPrim(entry.primPath).primType == HdPrimTypeTokens->instancer))) {
+            replans.insert(entry.primPath);
+        }
+        if (entry.dirtyLocators.Intersects(planned)) {
+            const auto gprim = _gprimInstancer.find(entry.primPath);
+            if (gprim != _gprimInstancer.end()) {
+                replans.insert(gprim->second);
+            }
+            const SdfPath instancer = firstInstancer(input->GetPrim(entry.primPath).dataSource);
+            if (!instancer.IsEmpty()) {
+                replans.insert(instancer);
+            }
+        }
+    }
+    if (replans.empty() && _copies.empty()) {
+        _SendPrimsDirtied(entries);
+        return;
+    }
+    HdSceneIndexObserver::AddedPrimEntries added;
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied(entries);
+    for (const SdfPath& instancer : replans) {
+        replan(instancer, &added, &removed, &dirtied);
+    }
+    for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
+        const auto copies = _copies.find(entry.primPath);
+        if (copies == _copies.end()) {
+            continue;
+        }
+        for (const SdfPath& copy : copies->second) {
+            dirtied.push_back(HdSceneIndexObserver::DirtiedPrimEntry(copy, entry.dirtyLocators));
+        }
+    }
+    if (!removed.empty()) {
+        _SendPrimsRemoved(removed);
+    }
+    if (!added.empty()) {
+        _SendPrimsAdded(added);
+    }
+    _SendPrimsDirtied(dirtied);
+} // SceneInstancerSplit::_PrimsDirtied
 
 NATRON_NAMESPACE_EXIT

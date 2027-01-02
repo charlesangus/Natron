@@ -25,6 +25,8 @@
 
 #include "SelectionEngine.h"
 
+#include "Engine/Nodes/Scene/SceneDrawFilter.h"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -40,6 +42,7 @@
 #include <pxr/imaging/hd/renderBufferSchema.h>
 #include <pxr/imaging/hd/renderer.h>
 #include <pxr/imaging/hdSt/tokens.h>
+#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/selectionTracker.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
 #ifdef NATRON_SELECTIONENGINE_CPP_RESTORE_EMIT
@@ -259,12 +262,133 @@ SelectionEngine::testComponentIntersection(const TfToken& pickTarget,
     return !hits->empty();
 }
 
-void
-SelectionEngine::setComponentSelection(const HdSelectionSharedPtr& selection)
+bool
+SelectionEngine::testIntersection(const PickParams& pickParams,
+                                  const GfMatrix4d& viewMatrix,
+                                  const GfMatrix4d& projectionMatrix,
+                                  const UsdPrim& root,
+                                  const UsdImagingGLRenderParams& params,
+                                  const HdSceneIndexBaseRefPtr& split,
+                                  IntersectionResultVector* results)
 {
-    if (_selTracker) {
-        _selTracker->SetSelection(selection);
+    if (!split) {
+        return TestIntersection(pickParams, viewMatrix, projectionMatrix, root, params, results);
     }
+    if (!_renderer || !_taskControllerSceneIndex) {
+        return false;
+    }
+    HdLegacyRenderControlInterface* const renderControl = _renderer->GetLegacyRenderControl();
+    if (!renderControl) {
+        return false;
+    }
+    PrepareBatch(root, params);
+    _UpdateHydraCollection(&_intersectCollection, { root.GetPath().ReplacePrefix(SdfPath::AbsoluteRootPath(), _sceneDelegateId) }, params);
+    _PrepareRender(params);
+    HdxPickHitVector hits;
+    HdxPickTaskContextParams context;
+    context.resolveMode = pickParams.resolveMode;
+    context.viewMatrix = viewMatrix;
+    context.projectionMatrix = projectionMatrix;
+    context.clipPlanes = params.clipPlanes;
+    context.collection = _intersectCollection;
+    context.outHits = &hits;
+    renderControl->SetTaskContextData(HdxPickTokens->pickParams, VtValue(context));
+    _Execute(params, _taskControllerSceneIndex->GetPickingTaskPaths());
+    if (hits.empty()) {
+        return false;
+    }
+    // Resolved against split rather than the terminal scene index the engine keeps to itself: none
+    // of Storm's filters after it add gprims or change the origins, instancing and topology read here.
+    std::vector<HdxPrimOriginInfo> infos = HdxPrimOriginInfo::FromPickHits(split, hits);
+    for (std::size_t i = 0; i < hits.size(); ++i) {
+        HdxPrimOriginInfo& info = infos[i];
+        for (HdxInstancerContext& instancer : info.instancerContexts) {
+            SdfPath source;
+            int id = -1;
+            if (SceneInstancerSplit::sourceInstance(*split, instancer.instancerSceneIndexPath, instancer.instanceId, &source, &id)) {
+                instancer.instancerSceneIndexPath = source;
+                instancer.instanceId = id;
+            }
+        }
+        IntersectionResult result;
+        result.hitPrimPath = info.GetFullPath();
+        result.instancerContext = info.ComputeInstancerContext();
+        if (!result.instancerContext.empty()) {
+            result.hitInstancerPath = result.instancerContext.back().first;
+        }
+        result.hitPoint = hits[i].worldSpaceHitPoint;
+        result.hitNormal = hits[i].worldSpaceHitNormal;
+        result.hitInstanceIndex = hits[i].instanceIndex;
+        if (results) {
+            results->push_back(result);
+        }
+    }
+
+    return true;
+}
+
+namespace {
+// HdSelection holds a highlight by the exact rprim path, so the copies a gprim is split into need
+// entries of their own.
+void
+addCopies(const HdSceneIndexBase& split,
+          const HdSelection& from,
+          HdSelection* to)
+{
+    const std::vector<GfVec4f>& colors = from.GetSelectedPointColors();
+    for (const SdfPath& path : from.GetAllSelectedPrimPaths()) {
+        const SdfPathVector copies = SceneInstancerSplit::copiesOf(split, path);
+        if (copies.empty()) {
+            continue;
+        }
+        for (int m = 0; m < HdSelection::HighlightModeCount; ++m) {
+            const HdSelection::HighlightMode mode = static_cast<HdSelection::HighlightMode>(m);
+            const HdSelection::PrimSelectionState* const state = from.GetPrimSelectionState(mode, path);
+            if (!state) {
+                continue;
+            }
+            for (const SdfPath& copy : copies) {
+                if (state->fullySelected) {
+                    to->AddRprim(mode, copy);
+                }
+                for (const VtIntArray& instances : state->instanceIndices) {
+                    to->AddInstance(mode, copy, instances);
+                }
+                for (const VtIntArray& elements : state->elementIndices) {
+                    to->AddElements(mode, copy, elements);
+                }
+                for (const VtIntArray& edges : state->edgeIndices) {
+                    to->AddEdges(mode, copy, edges);
+                }
+                for (std::size_t k = 0; k < state->pointIndices.size(); ++k) {
+                    const int color = (k < state->pointColorIndices.size()) ? state->pointColorIndices[k] : -1;
+                    if ((color >= 0) && (static_cast<std::size_t>(color) < colors.size())) {
+                        to->AddPoints(mode, copy, state->pointIndices[k], colors[color]);
+                    } else {
+                        to->AddPoints(mode, copy, state->pointIndices[k]);
+                    }
+                }
+            }
+        }
+    }
+}
+} // anonymous namespace
+
+void
+SelectionEngine::setComponentSelection(const HdSelectionSharedPtr& selection,
+                                       const HdSceneIndexBaseRefPtr& split)
+{
+    if (!_selTracker) {
+        return;
+    }
+    if (split && selection && !selection->IsEmpty()) {
+        const HdSelectionSharedPtr expanded = std::make_shared<HdSelection>(*selection);
+        addCopies(*split, *selection, expanded.get());
+        _selTracker->SetSelection(expanded);
+
+        return;
+    }
+    _selTracker->SetSelection(selection);
 }
 
 void

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -104,14 +105,17 @@ struct GeoAttribInterpolateParams {
  * @brief Interpolates the Source's attributes onto the elements of @p destination of the
  * Interpolate To class, at the places their number and weight attributes name. Elements whose
  * numbers fall outside the source, whose attributes are missing or whose arrays differ in length
- * keep their values, counted in @p warningMessage. False with @p errorMessage set for number or
- * weight attributes of the wrong kind, or an attribute whose kind differs between the inputs.
+ * keep their values, counted in @p warningMessage, as do elements whose weights sum to zero or
+ * less under Normalize Weights. False with @p errorMessage set for number or weight attributes of
+ * the wrong kind, an attribute whose kind differs between the inputs, or when @p aborted returns
+ * true.
  **/
 bool geoAttribInterpolate(GeoDetailBuilder& destination,
                           const GeoDetail& source,
                           const GeoAttribInterpolateParams& params,
                           std::string* errorMessage,
-                          std::string* warningMessage);
+                          std::string* warningMessage,
+                          const std::function<bool()>& aborted = std::function<bool()>());
 
 class GeoAttribInterpolate
     : public NativeEffectBase {

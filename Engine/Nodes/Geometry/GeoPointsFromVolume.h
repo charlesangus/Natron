@@ -117,13 +117,16 @@ struct GeoPointsFromVolumeParams {
 /**
  * @brief Appends to @p output points filling the inside of @p source: closed polygons, a fog
  * volume or an SDF volume. False with @p error set for a source of the wrong kind, polygons that
- * are not closed, a separation that is not positive, or when @p aborted returns true.
+ * are not closed, a separation that is not positive, or when @p aborted returns true. A Source
+ * with no live primitives gives no points. @p warning, when set, receives the surface scatter's
+ * warnings, or is cleared.
  **/
 bool geoPointsFromVolume(const GeoDetail& source,
                          const GeoPointsFromVolumeParams& params,
                          GeoDetailBuilder& output,
                          std::string* error,
-                         const std::function<bool()>& aborted = std::function<bool()>());
+                         const std::function<bool()>& aborted = std::function<bool()>(),
+                         std::string* warning = nullptr);
 
 class GeoPointsFromVolume
     : public NativeEffectBase {

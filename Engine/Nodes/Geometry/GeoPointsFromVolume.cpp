@@ -32,9 +32,9 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -79,21 +79,6 @@ latticeKey(std::int64_t i,
     return mix64((std::uint64_t)i ^ mix64((std::uint64_t)j ^ mix64((std::uint64_t)k)));
 }
 
-struct LatticePlace {
-    std::int64_t i;
-    std::int64_t j;
-    std::int64_t k;
-
-    bool operator==(const LatticePlace&) const = default;
-};
-
-struct LatticePlaceHash {
-    std::size_t operator()(const LatticePlace& place) const
-    {
-        return (std::size_t)latticeKey(place.i, place.j, place.k);
-    }
-};
-
 // A uniform number in [0, 1) that depends only on the lattice place, the seed and the stream, so
 // a point keeps its jitter and dither when the rest of the volume changes.
 double
@@ -132,11 +117,14 @@ private:
     std::unique_ptr<GeoVDBReader> _reader;
 };
 
-// Inside by the parity of ray crossings, distance to the closest polygon.
+// Inside by the parity of ray crossings, distance to the closest polygon. Without distances the
+// value is only its sign, -1 inside and 1 outside.
 class MeshField final : public Field {
 public:
-    explicit MeshField(const GeoDetail& mesh)
+    MeshField(const GeoDetail& mesh,
+              bool distances)
         : _bvh(mesh.bvh())
+        , _distances(distances)
     {
     }
 
@@ -145,17 +133,78 @@ public:
         // A direction off every axis and diagonal, so rays rarely graze a shared edge or corner.
         static const Vec3 direction = { 0.8506508083520399, 0.4253254041760200, 0.3090169943749474 };
         _hits.clear();
-        _bvh->intersectAll(p, direction, std::numeric_limits<double>::infinity(), _hits);
+        _bvh->intersectTriangles(p, direction, std::numeric_limits<double>::infinity(), _hits);
+        std::sort(_hits.begin(), _hits.end(), [](const GeoBVH::Hit& a, const GeoBVH::Hit& b) {
+            return a.primitive < b.primitive || (a.primitive == b.primitive && a.distance < b.distance);
+        });
+        // A non-planar polygon can be crossed twice, at different distances; two of its triangles
+        // met at the edge between them give one crossing at one distance.
+        std::size_t crossings = 0;
+        for (std::size_t n = 0; n < _hits.size(); ++n) {
+            if ((n == 0) || (_hits[n].primitive != _hits[n - 1].primitive)
+                || (_hits[n].distance - _hits[n - 1].distance > 1e-9 * std::max(1., _hits[n].distance))) {
+                ++crossings;
+            }
+        }
+        const bool inside = (crossings % 2) == 1;
+        if (!_distances) {
+            return inside ? -1. : 1.;
+        }
         const GeoBVH::Hit closest = _bvh->closest(p);
         const double distance = closest.primitive < 0 ? std::numeric_limits<double>::infinity() : closest.distance;
 
-        return (_hits.size() % 2 == 1) ? -distance : distance;
+        return inside ? -distance : distance;
     }
 
 private:
     std::shared_ptr<const GeoBVH> _bvh;
+    bool _distances;
     std::vector<GeoBVH::Hit> _hits;
 };
+
+// Whether a world position lies in an active voxel or tile of a float or double grid.
+class ActiveVoxels {
+public:
+    explicit ActiveVoxels(const openvdb::GridBase& grid)
+        : _transform(grid.transform())
+    {
+        if (const openvdb::FloatGrid* g = dynamic_cast<const openvdb::FloatGrid*>(&grid)) {
+            _float.emplace(g->getConstAccessor());
+        } else if (const openvdb::DoubleGrid* g = dynamic_cast<const openvdb::DoubleGrid*>(&grid)) {
+            _double.emplace(g->getConstAccessor());
+        }
+    }
+
+    bool contains(const openvdb::Coord& voxel) const
+    {
+        if (_float) {
+            return _float->isValueOn(voxel);
+        }
+
+        return _double && _double->isValueOn(voxel);
+    }
+
+    const openvdb::math::Transform& transform() const
+    {
+        return _transform;
+    }
+
+private:
+    const openvdb::math::Transform& _transform;
+    std::optional<openvdb::FloatGrid::ConstAccessor> _float;
+    std::optional<openvdb::DoubleGrid::ConstAccessor> _double;
+};
+
+// The voxel whose cell holds a world position, voxel centres at whole index coordinates.
+openvdb::Coord
+voxelOf(const openvdb::math::Transform& transform,
+        const Vec3& p)
+{
+    const openvdb::Vec3d index = transform.worldToIndex(openvdb::Vec3d(p[0], p[1], p[2]));
+
+    return openvdb::Coord((openvdb::Int32)std::floor(index[0] + 0.5), (openvdb::Int32)std::floor(index[1] + 0.5),
+                          (openvdb::Int32)std::floor(index[2] + 0.5));
+}
 
 bool
 hasBoundaryEdges(const GeoDetail& mesh,
@@ -293,7 +342,8 @@ geoPointsFromVolume(const GeoDetail& source,
                     const GeoPointsFromVolumeParams& params,
                     GeoDetailBuilder& output,
                     std::string* error,
-                    const std::function<bool()>& aborted)
+                    const std::function<bool()>& aborted,
+                    std::string* warning)
 {
     auto fail = [error](const std::string& message) {
         if (error) {
@@ -302,9 +352,22 @@ geoPointsFromVolume(const GeoDetail& source,
 
         return false;
     };
+    auto stop = [&aborted]() {
+        return aborted && aborted();
+    };
+    if (warning) {
+        warning->clear();
+    }
     const double separation = params.pointSeparation;
     if (!(separation > 0.) || !std::isfinite(separation)) {
         return fail("Point Separation must be above 0.");
+    }
+    bool anyPrimitive = false;
+    source.primitiveMap().forEachLive([&](GeoIndex, GeoOffset) {
+        anyPrimitive = true;
+    });
+    if (!anyPrimitive) {
+        return true;
     }
 
     GeoPointsFromVolumeSourceEnum kind = params.sourceType;
@@ -320,6 +383,7 @@ geoPointsFromVolume(const GeoDetail& source,
         volume = firstVolume(source);
     }
     const bool sparse = params.constructionMethod == eGeoPointsFromVolumeConstructionSparseVolume;
+    const int extra = std::max(0, params.oversampling - 1);
 
     // The signed distance the inside test reads, and the grids whose active voxels Sparse Volume visits.
     GeoVDBGridBaseConstPtr sdf;
@@ -341,7 +405,7 @@ geoPointsFromVolume(const GeoDetail& source,
             convert.voxelSize = separation * 0.5;
             convert.fillInterior = sparse;
             GeoVDBConvertResult result;
-            if (!geoPolygonsToSdf(source, convert, &result, error)) {
+            if (!geoPolygonsToSdf(source, convert, &result, error, GeoVDBEstimateCallback(), aborted)) {
                 return false;
             }
             if (result.grids.empty() || !result.grids[0].grid) {
@@ -350,7 +414,7 @@ geoPointsFromVolume(const GeoDetail& source,
             sdf = result.grids[0].grid;
             regions.push_back(sdf);
         } else {
-            field = std::make_unique<MeshField>(source);
+            field = std::make_unique<MeshField>(source, params.ditherSurface || (extra > 0));
             bool first = true;
             source.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
                 const Vec3 p = source.pointPosition(point);
@@ -369,7 +433,7 @@ geoPointsFromVolume(const GeoDetail& source,
             return fail("The Source volume must hold float or double values.");
         }
         if (kind == eGeoPointsFromVolumeSourceFog) {
-            sdf = geoFogToSdf(*volume, 0.5, error);
+            sdf = geoFogToSdf(*volume, 0.5, error, aborted);
             if (!sdf) {
                 return false;
             }
@@ -386,6 +450,9 @@ geoPointsFromVolume(const GeoDetail& source,
             }
         }
     }
+    if (stop()) {
+        return fail(kAbortedMessage);
+    }
     if (sdf) {
         field = std::make_unique<VolumeField>(*sdf);
         const GeoBounds b = geoVDBGridBounds(*sdf);
@@ -397,8 +464,21 @@ geoPointsFromVolume(const GeoDetail& source,
     const bool useMin = sparse && params.useMinIsovalue;
     const double minIso = params.minIsovalue;
     const bool invert = params.invertVolume;
+    // The signed distance to the filled shape, negative inside: to the Isovalue surface, or with
+    // Use Min Isovalue to whichever of the shell's two surfaces is nearer. innerNearer is set when
+    // that is the Min Isovalue surface, which faces the other way.
+    auto fromSurface = [&](double v, bool* innerNearer) {
+        const double outer = v - iso;
+        const double inner = minIso - v;
+        const bool useInner = useMin && (inner > outer);
+        if (innerNearer) {
+            *innerNearer = useInner;
+        }
+
+        return useInner ? inner : outer;
+    };
     auto insideValue = [&](double v) {
-        const bool in = (v <= iso) && (!useMin || (v >= minIso));
+        const bool in = fromSurface(v, nullptr) <= 0.;
 
         return invert ? !in : in;
     };
@@ -413,7 +493,8 @@ geoPointsFromVolume(const GeoDetail& source,
         }
     }
     const double ditherCos = std::cos(std::clamp(params.ditherAngle, 0., 180.) * M_PI / 180.);
-    auto ditherEligible = [&](const Vec3& p) {
+    auto ditherEligible = [&](const Vec3& p,
+                              bool innerNearer) {
         if (params.ditherAngle >= 180.) {
             return true;
         }
@@ -430,48 +511,38 @@ geoPointsFromVolume(const GeoDetail& source,
         if (!(length > 0.)) {
             return false;
         }
+        const double facing = (g[0] * ditherAxis[0] + g[1] * ditherAxis[1] + g[2] * ditherAxis[2]) / length;
 
-        return (g[0] * ditherAxis[0] + g[1] * ditherAxis[1] + g[2] * ditherAxis[2]) / length >= ditherCos;
+        return (innerNearer ? -facing : facing) >= ditherCos;
     };
 
     const Lattice lattice(params);
     const double jitter = std::max(0., params.jitterScale) * separation;
-    const int extra = std::max(0, params.oversampling - 1);
     const double band = std::max(0., params.oversamplingBandwidth) * separation;
     std::vector<Vec3> points;
-    std::unordered_set<LatticePlace, LatticePlaceHash> visited;
     std::size_t sinceCheck = 0;
     bool stopped = false;
 
-    auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
-        if ((++sinceCheck & 0xfff) == 0 && aborted && aborted()) {
-            stopped = true;
-
-            return false;
-        }
+    auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t k, const Vec3& p) {
         const std::uint64_t key = latticeKey(i, j, k);
-        if (sparse && !visited.insert(LatticePlace { i, j, k }).second) {
-            return true;
-        }
-        const Vec3 p = lattice.position(i, j, k);
         const double v = field->value(p);
         bool keep = insideValue(v);
-        const double fromSurface = v - iso;
-        if (params.ditherSurface && (std::abs(fromSurface) < 0.5 * separation) && ditherEligible(p)) {
-            const double depth = invert ? fromSurface : -fromSurface;
+        bool innerNearer = false;
+        const double distance = fromSurface(v, &innerNearer);
+        if (params.ditherSurface && (std::abs(distance) < 0.5 * separation) && ditherEligible(p, innerNearer)) {
+            const double depth = invert ? distance : -distance;
             keep = hashUniform(key, params.jitterSeed, 1) < std::clamp(0.5 + depth / separation, 0., 1.);
         }
-        if (!keep) {
-            return true;
-        }
-        Vec3 q = p;
-        if (jitter > 0.) {
-            for (std::size_t c = 0; c < 3; ++c) {
-                q[c] += (hashUniform(key, params.jitterSeed, 2 + c) - 0.5) * jitter;
+        if (keep) {
+            Vec3 q = p;
+            if (jitter > 0.) {
+                for (std::size_t c = 0; c < 3; ++c) {
+                    q[c] += (hashUniform(key, params.jitterSeed, 2 + c) - 0.5) * jitter;
+                }
             }
+            points.push_back(q);
         }
-        points.push_back(q);
-        if ((extra > 0) && (std::abs(fromSurface) <= band)) {
+        if ((extra > 0) && (std::abs(distance) <= band)) {
             for (int n = 0; n < extra; ++n) {
                 Vec3 r = p;
                 for (std::size_t c = 0; c < 3; ++c) {
@@ -482,11 +553,17 @@ geoPointsFromVolume(const GeoDetail& source,
                 }
             }
         }
+    };
+    auto polled = [&]() {
+        if ((++sinceCheck & 0xfff) == 0 && stop()) {
+            stopped = true;
+        }
 
-        return true;
+        return !stopped;
     };
 
     if (sparse) {
+        std::vector<ActiveVoxels> earlier;
         for (const GeoVDBGridBaseConstPtr& region : regions) {
             const openvdb::math::Transform& transform = region->transform();
             geoVDBForEachActiveValue(*region, [&](const openvdb::CoordBBox& box, double) {
@@ -494,14 +571,41 @@ geoPointsFromVolume(const GeoDetail& source,
                 Vec3 hi;
                 worldBounds(transform, box, lo, hi);
 
-                return lattice.forEachIn(lo, hi, visit);
+                return lattice.forEachIn(lo, hi, [&](std::int64_t i, std::int64_t j, std::int64_t k) {
+                    if (!polled()) {
+                        return false;
+                    }
+                    // A place is searched from the one voxel whose cell holds it, and only in the
+                    // first region that holds it, so boxes sharing a border or regions overlapping
+                    // never give it twice.
+                    const Vec3 p = lattice.position(i, j, k);
+                    if (!box.isInside(voxelOf(transform, p))) {
+                        return true;
+                    }
+                    for (const ActiveVoxels& other : earlier) {
+                        if (other.contains(voxelOf(other.transform(), p))) {
+                            return true;
+                        }
+                    }
+                    visit(i, j, k, p);
+
+                    return true;
+                });
             });
             if (stopped) {
                 break;
             }
+            earlier.emplace_back(*region);
         }
     } else {
-        lattice.forEachIn(boundsLo, boundsHi, visit);
+        lattice.forEachIn(boundsLo, boundsHi, [&](std::int64_t i, std::int64_t j, std::int64_t k) {
+            if (!polled()) {
+                return false;
+            }
+            visit(i, j, k, lattice.position(i, j, k));
+
+            return true;
+        });
     }
     if (stopped) {
         return fail(kAbortedMessage);
@@ -511,7 +615,8 @@ geoPointsFromVolume(const GeoDetail& source,
         GeoDetailBuilder surface;
         const GeoDetail* scatterOn = &source;
         GeoDetail built;
-        if (kind != eGeoPointsFromVolumeSourceGeometry) {
+        // Surface points go on the surface the fill reaches, at Isovalue for every Source Type.
+        if ((kind != eGeoPointsFromVolumeSourceGeometry) || (sdf && (iso != 0.))) {
             GeoSdfToPolygonsParams mesh;
             mesh.isovalue = iso;
             if (!geoSdfToPolygons(*sdf, mesh, nullptr, surface, error)) {
@@ -519,6 +624,9 @@ geoPointsFromVolume(const GeoDetail& source,
             }
             built = surface.finish();
             scatterOn = &built;
+        }
+        if (stop()) {
+            return fail(kAbortedMessage);
         }
         GeoScatterParams scatter;
         scatter.forceTotalCount = false;
@@ -528,8 +636,7 @@ geoPointsFromVolume(const GeoDetail& source,
         scatter.relaxPoints = params.relaxIterations > 0;
         scatter.relaxIterations = std::max(0, params.relaxIterations);
         GeoDetailBuilder scattered;
-        std::string scatterWarning;
-        if (!scatterGeometry(*scatterOn, scatter, nullptr, scattered, error, &scatterWarning, aborted)) {
+        if (!scatterGeometry(*scatterOn, scatter, nullptr, scattered, error, warning, aborted)) {
             return false;
         }
         const GeoDetail& s = scattered.detail();
@@ -666,7 +773,8 @@ GeoPointsFromVolume::initializeKnobs()
                                        tr("Only the surface facing within this many degrees of Dither Normal is dithered. 180 dithers all of it."),
                                        1, 180., 0., 180.);
     _scatterDensity = geoOpsAddDoubleKnob(this, page, tr("Scatter Density"), kGeoPointsFromVolumeParamScatterDensity,
-                                          tr("Also scatter points on the surface, this many per Point Separation squared of area. 0 scatters none."),
+                                          tr("Also scatter points on the surface the fill reaches, at Isovalue, this many per Point Separation squared "
+                                             "of area. 0 scatters none."),
                                           1, 0., 0., 4.);
     if (const KnobDoublePtr knob = _scatterDensity.lock()) {
         knob->setMinimum(0.);
@@ -676,7 +784,7 @@ GeoPointsFromVolume::initializeKnobs()
                                         std::numeric_limits<int>::max(), 50);
     _oversampling = geoOpsAddIntKnob(this, page, tr("Oversampling"), kGeoPointsFromVolumeParamOversampling,
                                      tr("Points tried per lattice place near the surface: above 1, the extra points are placed at random in "
-                                        "the place's cell and kept when inside."),
+                                        "the place's cell and kept when inside, whether or not the place itself is."),
                                      1, 1, std::numeric_limits<int>::max(), 8);
     _oversamplingBandwidth = geoOpsAddDoubleKnob(this, page, tr("Oversampling Bandwidth"), kGeoPointsFromVolumeParamOversamplingBandwidth,
                                                  tr("How near the surface, in Point Separations, Oversampling applies."), 1, 1., 0., 4.);
@@ -816,10 +924,18 @@ GeoPointsFromVolume::renderGeometry(const GeoRenderActionArgs& args,
         };
     }
     GeoDetailBuilder builder;
-    if (!geoPointsFromVolume(*source, params, builder, errorMessage, aborted)) {
+    std::string warning;
+    if (!geoPointsFromVolume(*source, params, builder, errorMessage, aborted, &warning)) {
+        clearPersistentMessage(false);
+
         return eStatusFailed;
     }
     *outputDetail = std::make_shared<const GeoDetail>(builder.finish());
+    if (warning.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, warning);
+    }
 
     return eStatusOK;
 }

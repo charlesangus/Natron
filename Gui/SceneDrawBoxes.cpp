@@ -214,8 +214,7 @@ countsMightVary(const UsdPrim& prim)
     return false;
 }
 
-// Whether the viewer leaves the prim and everything below it out. A purpose it hides leaves out the
-// prim alone, as a prim below may author a purpose it shows.
+// Whether the viewer leaves the prim and everything below it out.
 bool
 notDrawn(const UsdPrim& prim,
          double time)
@@ -293,8 +292,8 @@ boundPurposes(const SceneDrawBoxes::Purposes& purposes)
  * (pxr/imaging/hd/flattenedPurposeDataSourceProvider.cpp, from the inheritable purpose
  * pxr/usdImaging/usdImaging/dataSourcePrim.cpp gives an authored value), so a default child of a
  * render parent draws as default. UsdGeomImageable::ComputePurposeInfo() differs, as an authored
- * ancestor purpose wins there, so it is not a substitute. A point instancer's prototype resolves
- * through its own ancestors on the stage.
+ * ancestor purpose wins there, so it is not a substitute. A point instancer's prototype is walked
+ * from its own root, so it resolves through its own ancestors on the stage.
  */
 class PurposeWalk {
 public:
@@ -446,7 +445,8 @@ unitForced(const ForcedPaths& forced,
 
 // What the units pass does at a prim whose ancestors the rules draw, purpose being the prim's as
 // PurposeWalk resolves it. A rule of the prim's own decides it; without one, a Children parent
-// makes it a box. An instancer is a unit whatever its purpose, as its prototypes resolve their own.
+// makes it a box. An unloaded prim or an instancer is a unit whatever its purpose, as what is below
+// it is unknown or resolves its own.
 UnitStepEnum
 unitStep(const SceneDrawFilter::Rules& rules,
          const SceneDrawBoxes::Purposes& purposes,
@@ -470,17 +470,17 @@ unitStep(const SceneDrawFilter::Rules& rules,
     if (notDrawn(prim, time)) {
         return eUnitStepPrune;
     }
-    const bool shown = purposeShown(purposes, purpose);
     if (!prim.IsLoaded()) {
-        return shown ? eUnitStepUnitPrune : eUnitStepPrune;
+        return eUnitStepUnitPrune;
     }
     if (prim.IsA<UsdGeomPointInstancer>()) {
         return eUnitStepUnitPrune;
     }
     if (prim.IsA<UsdGeomGprim>()) {
-        return shown ? eUnitStepUnit : eUnitStepWalk;
+        return purposeShown(purposes, purpose) ? eUnitStepUnit : eUnitStepWalk;
     }
 
+    // A prim below a hidden purpose may author one that is shown.
     return eUnitStepWalk;
 }
 

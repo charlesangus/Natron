@@ -4,7 +4,7 @@ Graph: USDRead of a generated stage into Viewer1, drawn Geometry under Storm, co
 scene. The stage is a PointInstancer of 40 trees of two prototypes, each a proxy-purpose Proxy of 48
 quads and a render-purpose Render (whose proxyPrim is the Proxy) holding Branches and Leaves of some
 two thousand triangles; a default-purpose Terrain; a guide-purpose Guide; a render-purpose RenderOnly
-with no proxy; and a render-purpose Mixed holding a guide-purpose GuideChild and an unauthored Plain.
+with no proxy; and a render-purpose Mixed holding a guide-purpose GuideChild, an unauthored Plain and a default-purpose DefaultChild.
 
 natronSceneBudget publishes the applied budget (counted, drawn, limit, and the demoted, culled and
 fractioned units while natronSceneRecordBudget is set, an instance as "instancer[index]");
@@ -103,6 +103,7 @@ try:
     mixed.CreatePurposeAttr(UsdGeom.Tokens.render)
     grid(stage, "/World/Mixed/GuideChild", 6, 6, 2.0, 2.0, purpose=UsdGeom.Tokens.guide, offset=(-4.0, 0.0, -8.0))
     grid(stage, "/World/Mixed/Plain", 8, 8, 2.0, 2.0, offset=(-7.0, 0.0, -8.0))
+    grid(stage, "/World/Mixed/DefaultChild", 5, 5, 2.0, 2.0, purpose=UsdGeom.Tokens.default_, offset=(-10.0, 0.0, -8.0))
     instancer = UsdGeom.PointInstancer.Define(stage, FOREST)
     UsdGeom.Scope.Define(stage, FOREST + "/Protos")
     prototype_paths = []
@@ -189,7 +190,7 @@ try:
         return faces, items, sum(kept)
 
     ALL = (True, True, True)
-    PURPOSE_BLIND = (sum(f for path, p, f in STANDALONE if p == UsdGeom.Tokens.default_ and not path.startswith("/World/Mixed"))
+    PURPOSE_BLIND = (sum(f for path, p, f in STANDALONE if p == UsdGeom.Tokens.default_)
                      + sum(sum(f for _, p, f in PROTOTYPE_MESHES[i] if p == UsdGeom.Tokens.proxy) for i in proto_indices))
 
     usd = app.createNode("USDRead")
@@ -210,7 +211,8 @@ try:
         if not views:
             return None
         v = views[0]
-        _held.append(v)
+        if not any(h is v for h in _held):
+            _held.append(v)
         if not v.property("natronSceneRecordBudget"):
             v.setProperty("natronSceneRecordBudget", True)
             v.update()

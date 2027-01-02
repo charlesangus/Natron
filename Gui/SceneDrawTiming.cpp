@@ -229,16 +229,15 @@ itemsDrawnCount(HdPerfLog& log)
 std::mutex s_counterHoldMutex;
 int s_counterHolds = 0;
 
-// A trace ending leaves HdPerfLog on for these, which read it without one.
-bool
-hydraCountersKept()
+// A trace ending leaves HdPerfLog on for these, which read it without one. The check and the
+// Disable() share the lock so a hold taken between them is not switched off.
+void
+disableUnlessKept()
 {
-    if (SceneDrawTiming::profileEnabled()) {
-        return true;
-    }
     std::lock_guard<std::mutex> lock(s_counterHoldMutex);
-
-    return s_counterHolds > 0;
+    if (!SceneDrawTiming::profileEnabled() && (s_counterHolds == 0)) {
+        HdPerfLog::GetInstance().Disable();
+    }
 }
 }
 
@@ -290,7 +289,7 @@ SceneDrawTiming::noteHydraFrame()
 
     HdPerfLog& log = HdPerfLog::GetInstance();
     for (const auto& entry : kFrameCounters) {
-        double value = (entry.counter == kItemsDrawnCounter) ? itemsDrawnCount(log) : log.GetCounter(TfToken(entry.counter));
+        double value = (std::strcmp(entry.counter, kItemsDrawnCounter) == 0) ? itemsDrawnCount(log) : log.GetCounter(TfToken(entry.counter));
         if (entry.cumulative) {
             std::lock_guard<std::mutex> lock(previousMutex);
             double& before = previous[entry.counter];
@@ -341,9 +340,7 @@ SceneDrawTiming::~SceneDrawTiming()
     }
     if (_tracing) {
         TraceCollector::GetInstance().SetEnabled(false);
-        if (!hydraCountersKept()) {
-            HdPerfLog::GetInstance().Disable();
-        }
+        disableUnlessKept();
         traceHeld = false;
     }
 }
@@ -453,9 +450,7 @@ SceneDrawTiming::stopTrace(Record* record)
 {
     TraceCollector::GetInstance().SetEnabled(false);
     record->counterValues = readCounters();
-    if (!hydraCountersKept()) {
-        HdPerfLog::GetInstance().Disable();
-    }
+    disableUnlessKept();
     for (const auto& value : record->counterValues) {
         record->counterDeltas[value.first] = value.second - _countersAtStart[value.first];
     }

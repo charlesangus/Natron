@@ -25099,6 +25099,8 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("culledPaths")] = pathList(stats.culledPaths);
     published[QString::fromUtf8("fractionedPaths")] = pathList(stats.fractionedPaths);
     setProperty("natronSceneBudget", published);
+    // Storm resets itemsDrawn per command buffer and runs one per material tag, and the counters are
+    // process-wide, so these hold a scene of default materials in a single viewer.
     if (property("natronSceneRecordBudget").toBool()) {
         const SceneViewportRenderer::StormCounts storm = _imp->renderer.getStormCounts();
         QVariantMap counts;

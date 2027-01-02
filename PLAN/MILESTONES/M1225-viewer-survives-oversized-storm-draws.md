@@ -32,7 +32,7 @@ Member of F60 - 3D Viewer Performance Follow-ups: branches off and merges into `
 
 ## Phase 1225.1: Measure
 
-- [ ] M1225.P1.T1 — Run the threshold sweep on a cloud RTX 3090
+- [x] M1225.P1.T1 — Run the threshold sweep on a cloud RTX 3090
   - files: none committed. Recipe and outputs go in `.local/tmp/m1225-sweep/` and `.local/vast/runs/m1225-*`.
   - approach: Use the cloud-gpu skill, one VM, queued. Run M798's bench scripts from `.worktrees/m798` pinned at `b09e59ebcf` against the current F60 release AppImage; the bench is not copied into M1225. For each point, run `make_forest.py` then `run_forest_bench.sh --host --modes full` in its own Natron process, followed by a separate `--modes bbox` process to see whether the damage outlasts the process. Points: `--instances` 1000, 10000 and 100000 at the default 1M triangles per tree; `1000000 --tris-per-tree 10000`; `10000 --tris-per-tree 1000000`; plus a pair between the first passing and first failing points. Capture the screenshot, guard record, `<result>.xid.txt`, and `nvidia-smi -q` before and after each point.
   - verify: every point has a jsonl record, a screenshot and an xid or "not readable" file; the run log shows one process per point.
@@ -93,3 +93,4 @@ Member of F60 - 3D Viewer Performance Follow-ups: branches off and merges into `
 
 ## Decisions
 - 2027-01-02 — User: the threshold sweep runs on the cloud RTX 3090 only (no N100 points). If the limit is per frame, Full may refuse an over-limit frame against a Preferences triangle limit defaulted from the sweep. A refused draw shows the rest of the scene plus bounding boxes for the refused prims, with an error naming them.
+- 2027-01-02 — P1.T1 sweep (RTX 3090, .local/vast/runs/m1225-20270102T061752Z): 1e9 triangles draw (1.7 fps, ~0.58 s/frame); 1e10 and 1e11 fail with NVIDIA Xid 109 CTX SWITCH TIMEOUT (channel reset, VRAM 0.6-0.8 GB), including a false pass at 1M x 10k; later processes unaffected. Storm submits all 30 tree items in one multi-draw-indirect batch, so this run cannot separate a per-item from a per-batch limit (splitting only helps per item). P1.T2 needs a follow-up sweep varying prototypes (.local/tmp/m1225-sweep/FINDINGS.md). P2 proceeds in parallel: detection must use robust-context reset status, not the bench's value guards.

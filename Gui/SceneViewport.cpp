@@ -159,6 +159,7 @@
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/StormBindless.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
 #include "Engine/Nodes/Scene/StormLiveTextures.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
@@ -1122,30 +1123,67 @@ const int kComponentPeakHandle = SceneGizmo::kNumAllHandles;
 const double kComponentPeakDistance = 1.3;
 const double kComponentPeakSize = 0.08;
 
-// A budget box is boxMin..boxMax mapped by its instance's rows, row vectors on the left as
-// SceneViewBudget::Instances::instanceTransform() has them; a marker sits at the box's centre.
+// One draw takes every row of a set, so a vertex a pass leaves out is sent beyond the right and
+// top planes, which clip its whole primitive even under depth clamping. Rasterising far boxes is
+// what the draw costs, so one under kDotPixels across collapses to a primitive of about a pixel,
+// as SceneDrawBoxes::budgetRowShow() decides alike.
 const char* const kBudgetBoxVertexShader = "#version 330 core\n"
                                            "uniform mat4 viewProjection;\n"
-                                           "uniform vec3 boxMin;\n"
-                                           "uniform vec3 boxMax;\n"
-                                           "uniform int markers;\n"
-                                           "uniform int shaded;\n"
+                                           "uniform int drawPass;\n"
                                            "uniform vec2 markerScale;\n"
+                                           "uniform vec2 viewPixels;\n"
                                            "layout(location = 0) in vec3 corner;\n"
                                            "layout(location = 1) in vec3 row0;\n"
                                            "layout(location = 2) in vec3 row1;\n"
                                            "layout(location = 3) in vec3 row2;\n"
                                            "layout(location = 4) in vec3 row3;\n"
                                            "out float shade;\n"
+                                           "const float kDotPixels = 1.5;\n"
                                            "const float kFaceShades[6] = float[6](0.55, 0.85, 0.65, 1.0, 0.7, 0.9);\n"
+                                           "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
+                                           "const vec2 kDot[3] = vec2[3](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(0.0, 1.0));\n"
                                            "void main() {\n"
-                                           "    vec3 local = (markers != 0) ? mix(boxMin, boxMax, vec3(0.5)) : mix(boxMin, boxMax, corner);\n"
+                                           "    const vec4 kAway = vec4(2.0, 2.0, 2.0, 1.0);\n"
+                                           "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
+                                           "    bool marker = point || (drawPass == 3);\n"
+                                           "    shade = 1.0;\n"
+                                           "    if ((point && (drawPass == 1)) || (!point && (drawPass == 2)) || (marker && (gl_VertexID >= 4))) {\n"
+                                           "        gl_Position = kAway;\n"
+                                           "        return;\n"
+                                           "    }\n"
+                                           "    vec4 middle = viewProjection * vec4(0.5 * (row0 + row1 + row2) + row3, 1.0);\n"
+                                           "    vec4 reach = vec4(0.0);\n"
+                                           "    if (!marker) {\n"
+                                           "        reach = 0.5 * (abs(viewProjection * vec4(row0, 0.0)) + abs(viewProjection * vec4(row1, 0.0)) + abs(viewProjection * vec4(row2, 0.0)));\n"
+                                           "    }\n"
+                                           "    vec2 arms = marker ? markerScale * middle.w : vec2(0.0);\n"
+                                           "    if ((middle.w + reach.w <= 0.0) || any(greaterThan(abs(middle.xy) - middle.ww, reach.xy + reach.ww + arms))) {\n"
+                                           "        gl_Position = kAway;\n"
+                                           "        return;\n"
+                                           "    }\n"
+                                           "    float nearest = middle.w - reach.w;\n"
+                                           "    if (!marker && (nearest > 0.0)) {\n"
+                                           "        vec2 span = (reach.xy + abs(middle.xy) * reach.w / middle.w) / nearest * viewPixels;\n"
+                                           "        if (all(lessThan(span, vec2(kDotPixels)))) {\n"
+                                           "            int kept = (drawPass == 1) ? 3 : 2;\n"
+                                           "            if (gl_VertexID >= kept) {\n"
+                                           "                gl_Position = kAway;\n"
+                                           "                return;\n"
+                                           "            }\n"
+                                           "            vec2 offset = (drawPass == 1) ? kDot[gl_VertexID] : kArms[gl_VertexID] * 0.5;\n"
+                                           "            shade = (drawPass == 1) ? kFaceShades[0] : 1.0;\n"
+                                           "            gl_Position = middle + vec4(offset * 2.0 / viewPixels * middle.w, 0.0, 0.0);\n"
+                                           "            return;\n"
+                                           "        }\n"
+                                           "    }\n"
+                                           "    vec3 local = marker ? vec3(0.5) : corner;\n"
                                            "    vec3 world = local.x * row0 + local.y * row1 + local.z * row2 + row3;\n"
                                            "    vec4 clip = viewProjection * vec4(world, 1.0);\n"
-                                           "    if (markers != 0) {\n"
-                                           "        clip += vec4(corner.xy * markerScale * clip.w, 0.0, 0.0);\n"
+                                           "    if (marker) {\n"
+                                           "        clip += vec4(kArms[gl_VertexID] * markerScale * clip.w, 0.0, 0.0);\n"
+                                           "    } else if (drawPass == 1) {\n"
+                                           "        shade = kFaceShades[min(gl_VertexID / 6, 5)];\n"
                                            "    }\n"
-                                           "    shade = (shaded != 0) ? kFaceShades[min(gl_VertexID / 6, 5)] : 1.0;\n"
                                            "    gl_Position = clip;\n"
                                            "}\n";
 const char* const kBudgetBoxFragmentShader = "#version 330 core\n"
@@ -1153,6 +1191,177 @@ const char* const kBudgetBoxFragmentShader = "#version 330 core\n"
                                              "in float shade;\n"
                                              "out vec4 colour;\n"
                                              "void main() { colour = vec4(tint * shade, 1.0); }\n";
+// The line passes from one point per row: the view cull and the dot test then run once per box
+// rather than on each of its 24 edge vertices.
+const char* const kBudgetBoxPointVertexShader = "#version 330 core\n"
+                                                "layout(location = 1) in vec3 row0;\n"
+                                                "layout(location = 2) in vec3 row1;\n"
+                                                "layout(location = 3) in vec3 row2;\n"
+                                                "layout(location = 4) in vec3 row3;\n"
+                                                "out vec3 row0v;\n"
+                                                "out vec3 row1v;\n"
+                                                "out vec3 row2v;\n"
+                                                "out vec3 row3v;\n"
+                                                "void main() {\n"
+                                                "    row0v = row0;\n"
+                                                "    row1v = row1;\n"
+                                                "    row2v = row2;\n"
+                                                "    row3v = row3;\n"
+                                                "    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
+                                                "}\n";
+const char* const kBudgetBoxLineGeometryShader = "#version 330 core\n"
+                                                 "layout(points) in;\n"
+                                                 "layout(line_strip, max_vertices = 16) out;\n"
+                                                 "uniform mat4 viewProjection;\n"
+                                                 "uniform int drawPass;\n"
+                                                 "uniform vec2 markerScale;\n"
+                                                 "uniform vec2 viewPixels;\n"
+                                                 "in vec3 row0v[];\n"
+                                                 "in vec3 row1v[];\n"
+                                                 "in vec3 row2v[];\n"
+                                                 "in vec3 row3v[];\n"
+                                                 "out float shade;\n"
+                                                 "const float kDotPixels = 1.5;\n"
+                                                 "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
+                                                 "void line(vec4 from, vec4 to) {\n"
+                                                 "    gl_Position = from;\n"
+                                                 "    EmitVertex();\n"
+                                                 "    gl_Position = to;\n"
+                                                 "    EmitVertex();\n"
+                                                 "    EndPrimitive();\n"
+                                                 "}\n"
+                                                 "void main() {\n"
+                                                 "    vec3 row0 = row0v[0];\n"
+                                                 "    vec3 row1 = row1v[0];\n"
+                                                 "    vec3 row2 = row2v[0];\n"
+                                                 "    vec3 row3 = row3v[0];\n"
+                                                 "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
+                                                 "    bool marker = point || (drawPass == 3);\n"
+                                                 "    shade = 1.0;\n"
+                                                 "    if (!point && (drawPass == 2)) {\n"
+                                                 "        return;\n"
+                                                 "    }\n"
+                                                 "    vec4 origin = viewProjection * vec4(row3, 1.0);\n"
+                                                 "    vec4 axis0 = viewProjection * vec4(row0, 0.0);\n"
+                                                 "    vec4 axis1 = viewProjection * vec4(row1, 0.0);\n"
+                                                 "    vec4 axis2 = viewProjection * vec4(row2, 0.0);\n"
+                                                 "    vec4 middle = origin + 0.5 * (axis0 + axis1 + axis2);\n"
+                                                 "    vec4 reach = marker ? vec4(0.0) : 0.5 * (abs(axis0) + abs(axis1) + abs(axis2));\n"
+                                                 "    vec2 arms = marker ? markerScale * middle.w : vec2(0.0);\n"
+                                                 "    if ((middle.w + reach.w <= 0.0) || any(greaterThan(abs(middle.xy) - middle.ww, reach.xy + reach.ww + arms))) {\n"
+                                                 "        return;\n"
+                                                 "    }\n"
+                                                 "    if (marker) {\n"
+                                                 "        line(middle + vec4(kArms[0] * arms, 0.0, 0.0), middle + vec4(kArms[1] * arms, 0.0, 0.0));\n"
+                                                 "        line(middle + vec4(kArms[2] * arms, 0.0, 0.0), middle + vec4(kArms[3] * arms, 0.0, 0.0));\n"
+                                                 "        return;\n"
+                                                 "    }\n"
+                                                 "    float nearest = middle.w - reach.w;\n"
+                                                 "    if (nearest > 0.0) {\n"
+                                                 "        vec2 span = (reach.xy + abs(middle.xy) * reach.w / middle.w) / nearest * viewPixels;\n"
+                                                 "        if (all(lessThan(span, vec2(kDotPixels)))) {\n"
+                                                 "            vec2 pixel = vec2(middle.w / viewPixels.x, 0.0);\n"
+                                                 "            line(middle - vec4(pixel, 0.0, 0.0), middle + vec4(pixel, 0.0, 0.0));\n"
+                                                 "            return;\n"
+                                                 "        }\n"
+                                                 "    }\n"
+                                                 "    vec4 c000 = origin;\n"
+                                                 "    vec4 c100 = origin + axis0;\n"
+                                                 "    vec4 c010 = origin + axis1;\n"
+                                                 "    vec4 c110 = c100 + axis1;\n"
+                                                 "    vec4 c001 = origin + axis2;\n"
+                                                 "    vec4 c101 = c100 + axis2;\n"
+                                                 "    vec4 c011 = c010 + axis2;\n"
+                                                 "    vec4 c111 = c110 + axis2;\n"
+                                                 "    gl_Position = c000; EmitVertex();\n"
+                                                 "    gl_Position = c100; EmitVertex();\n"
+                                                 "    gl_Position = c110; EmitVertex();\n"
+                                                 "    gl_Position = c010; EmitVertex();\n"
+                                                 "    gl_Position = c000; EmitVertex();\n"
+                                                 "    gl_Position = c001; EmitVertex();\n"
+                                                 "    gl_Position = c101; EmitVertex();\n"
+                                                 "    gl_Position = c111; EmitVertex();\n"
+                                                 "    gl_Position = c011; EmitVertex();\n"
+                                                 "    gl_Position = c001; EmitVertex();\n"
+                                                 "    EndPrimitive();\n"
+                                                 "    line(c100, c101);\n"
+                                                 "    line(c110, c111);\n"
+                                                 "    line(c010, c011);\n"
+                                                 "}\n";
+// kBudgetBoxVertexShader without its view cull and dots, for NATRON_BUDGET_BOX_SHADER_CULL=0.
+const char* const kBudgetBoxVertexShaderUnculled = "#version 330 core\n"
+                                                   "uniform mat4 viewProjection;\n"
+                                                   "uniform int drawPass;\n"
+                                                   "uniform vec2 markerScale;\n"
+                                                   "layout(location = 0) in vec3 corner;\n"
+                                                   "layout(location = 1) in vec3 row0;\n"
+                                                   "layout(location = 2) in vec3 row1;\n"
+                                                   "layout(location = 3) in vec3 row2;\n"
+                                                   "layout(location = 4) in vec3 row3;\n"
+                                                   "out float shade;\n"
+                                                   "const float kFaceShades[6] = float[6](0.55, 0.85, 0.65, 1.0, 0.7, 0.9);\n"
+                                                   "const vec2 kArms[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));\n"
+                                                   "void main() {\n"
+                                                   "    bool point = (row0 == vec3(0.0)) && (row1 == vec3(0.0)) && (row2 == vec3(0.0));\n"
+                                                   "    bool marker = point || (drawPass == 3);\n"
+                                                   "    shade = 1.0;\n"
+                                                   "    if ((point && (drawPass == 1)) || (!point && (drawPass == 2)) || (marker && (gl_VertexID >= 4))) {\n"
+                                                   "        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+                                                   "        return;\n"
+                                                   "    }\n"
+                                                   "    vec3 local = marker ? vec3(0.5) : corner;\n"
+                                                   "    vec3 world = local.x * row0 + local.y * row1 + local.z * row2 + row3;\n"
+                                                   "    vec4 clip = viewProjection * vec4(world, 1.0);\n"
+                                                   "    if (marker) {\n"
+                                                   "        clip += vec4(kArms[gl_VertexID] * markerScale * clip.w, 0.0, 0.0);\n"
+                                                   "    } else if (drawPass == 1) {\n"
+                                                   "        shade = kFaceShades[min(gl_VertexID / 6, 5)];\n"
+                                                   "    }\n"
+                                                   "    gl_Position = clip;\n"
+                                                   "}\n";
+
+// Unset, or set to anything but 0 or 1, is fallback.
+bool
+envSwitch(const char* name,
+          bool fallback)
+{
+    const char* value = std::getenv(name);
+    if (!value) {
+        return fallback;
+    }
+    if (std::strcmp(value, "1") == 0) {
+        return true;
+    }
+    if (std::strcmp(value, "0") == 0) {
+        return false;
+    }
+
+    return fallback;
+}
+
+bool
+budgetBoxShaderCull()
+{
+    static const bool enabled = envSwitch("NATRON_BUDGET_BOX_SHADER_CULL", true);
+
+    return enabled;
+}
+
+bool
+budgetBoxRowCopies()
+{
+    static const bool enabled = envSwitch("NATRON_BUDGET_BOX_ROW_COPIES", true);
+
+    return enabled;
+}
+
+bool
+gpuTimerEager()
+{
+    static const bool eager = envSwitch("NATRON_GPU_TIMER_EAGER", false);
+
+    return eager;
+}
 // Two triangles per face, six vertices each, faces in the order of kFaceShades.
 const GLfloat kBoxFaces[] = {
     0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0,
@@ -1218,6 +1427,256 @@ struct SceneViewportRenderer::BudgetBoxesStamp {
     std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> held;
     unsigned long long heldCount = 0;
 };
+
+namespace {
+/**
+ * With NATRON_BUDGET_PROFILE=1: GL timestamp pairs around the viewer's draws. Pairs are read back
+ * once per frame, at the start of a later frame on the same context and only once the GPU has
+ * passed them: a readback between spans makes the driver flush, and the GPU then idles inside the
+ * open span until the CPU submits its next commands, which the span would count as GPU time.
+ **/
+class GpuSpanTimer {
+public:
+    using Sink = std::function<void(const char*, double)>;
+
+    explicit GpuSpanTimer(Sink sink)
+        : _sink(std::move(sink))
+    {
+    }
+
+    ~GpuSpanTimer()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (const std::pair<const QOpenGLContext* const, QMetaObject::Connection>& watched : _watched) {
+            QObject::disconnect(watched.second);
+        }
+    }
+
+    GpuSpanTimer(const GpuSpanTimer&) = delete;
+    GpuSpanTimer& operator=(const GpuSpanTimer&) = delete;
+
+    class Scope {
+    public:
+        Scope(GpuSpanTimer* timer,
+              const char* name)
+            : _timer(timer && GpuSpanTimer::available() ? timer : nullptr)
+            , _name(name)
+        {
+            if (_timer) {
+                _context = QOpenGLContext::currentContext();
+                if (gpuTimerEager()) {
+                    _timer->collect(_context);
+                } else {
+                    _timer->collectIfBacklogged(_context);
+                }
+                _first = _timer->acquire(_context);
+                _second = _timer->acquire(_context);
+                glQueryCounter(_first, GL_TIMESTAMP);
+            }
+        }
+
+        ~Scope()
+        {
+            if (_timer) {
+                glQueryCounter(_second, GL_TIMESTAMP);
+                _timer->submit(_context, _name, _first, _second);
+            }
+        }
+
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        GpuSpanTimer* _timer;
+        const char* _name;
+        QOpenGLContext* _context = nullptr;
+        GLuint _first = 0;
+        GLuint _second = 0;
+    };
+
+    // With the frame's context current, before the frame's first span: each context's finished
+    // spans are only read on that context.
+    void frameStarting()
+    {
+        if (available() && !gpuTimerEager()) {
+            collect(QOpenGLContext::currentContext());
+        }
+    }
+
+private:
+    static bool available()
+    {
+        return glGenQueries && glQueryCounter && glGetQueryObjectuiv && glGetQueryObjectui64v;
+    }
+
+    // Frames that draw spans without starting a Hydra frame would otherwise grow the list unread.
+    static constexpr std::size_t kBacklogCollected = 512;
+
+    void collectIfBacklogged(const void* context)
+    {
+        bool backlogged = false;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            backlogged = _pending.size() >= kBacklogCollected;
+        }
+        if (backlogged) {
+            collect(context);
+        }
+    }
+
+    struct Pending {
+        const void* context;
+        const char* name;
+        GLuint first;
+        GLuint second;
+    };
+
+    GLuint acquire(QOpenGLContext* context)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (context && (_watched.count(context) == 0)) {
+                // Query names die with their context, and a later context may reuse its address.
+                _watched[context] = QObject::connect(context, &QOpenGLContext::aboutToBeDestroyed, [this, context]() { forget(context); });
+            }
+            std::vector<GLuint>& spare = _free[context];
+            if (!spare.empty()) {
+                const GLuint id = spare.back();
+                spare.pop_back();
+
+                return id;
+            }
+        }
+        GLuint id = 0;
+        glGenQueries(1, &id);
+
+        return id;
+    }
+
+    void submit(const void* context,
+                const char* name,
+                GLuint first,
+                GLuint second)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pending.push_back(Pending { context, name, first, second });
+    }
+
+    void collect(const void* context)
+    {
+        std::vector<std::pair<const char*, double>> done;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (std::size_t i = 0; i < _pending.size();) {
+                const Pending& pending = _pending[i];
+                GLuint ready = 0;
+                if (pending.context != context) {
+                    ++i;
+                    continue;
+                }
+                glGetQueryObjectuiv(pending.second, GL_QUERY_RESULT_AVAILABLE, &ready);
+                if (!ready) {
+                    break;
+                }
+                GLuint64 begin = 0, end = 0;
+                glGetQueryObjectui64v(pending.first, GL_QUERY_RESULT, &begin);
+                glGetQueryObjectui64v(pending.second, GL_QUERY_RESULT, &end);
+                done.emplace_back(pending.name, double(end - begin) * 1e-6);
+                _free[context].push_back(pending.first);
+                _free[context].push_back(pending.second);
+                _pending.erase(_pending.begin() + std::ptrdiff_t(i));
+            }
+        }
+        for (const std::pair<const char*, double>& span : done) {
+            _sink(span.first, span.second);
+        }
+    }
+
+    void forget(const QOpenGLContext* context)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _free.erase(context);
+        _pending.erase(std::remove_if(_pending.begin(), _pending.end(), [context](const Pending& pending) { return pending.context == context; }), _pending.end());
+        const auto watched = _watched.find(context);
+        if (watched != _watched.end()) {
+            QObject::disconnect(watched->second);
+            _watched.erase(watched);
+        }
+    }
+
+    Sink _sink;
+    std::mutex _mutex;
+    std::vector<Pending> _pending;
+    std::map<const void*, std::vector<GLuint>> _free;
+    std::map<const QOpenGLContext*, QMetaObject::Connection> _watched;
+};
+
+/**
+ * With NATRON_BUDGET_PROFILE=1: the GPU time of Storm's frustum cull inside a render, as
+ * gpuStormCull spans. Storm has no hook between its cull and its draws, but HgiGL binds the cull's
+ * pipeline, which draws with the rasterizer off, by enabling GL_RASTERIZER_DISCARD, and the next
+ * drawing pipeline by disabling it; StormCullHook reports both, and a thread outside a Scope
+ * ignores them.
+ **/
+class StormCullTimer {
+public:
+    class Scope {
+    public:
+        explicit Scope(GpuSpanTimer* timer)
+        {
+            if (timer && StormCullHook::installed()) {
+                _timer = timer;
+                _previous = t_scope;
+                t_scope = this;
+            }
+        }
+
+        ~Scope()
+        {
+            if (_timer) {
+                _cull.reset();
+                t_scope = _previous;
+            }
+        }
+
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        friend class StormCullTimer;
+
+        GpuSpanTimer* _timer = nullptr;
+        Scope* _previous = nullptr;
+        std::optional<GpuSpanTimer::Scope> _cull;
+    };
+
+    static void install()
+    {
+        StormCullHook::install(&begin, &end);
+    }
+
+private:
+    static void begin()
+    {
+        Scope* scope = t_scope;
+        if (scope && !scope->_cull) {
+            scope->_cull.emplace(scope->_timer, "gpuStormCull");
+        }
+    }
+
+    static void end()
+    {
+        Scope* scope = t_scope;
+        if (scope && scope->_cull) {
+            scope->_cull.reset();
+        }
+    }
+
+    static thread_local Scope* t_scope;
+};
+
+thread_local StormCullTimer::Scope* StormCullTimer::t_scope = nullptr;
+}
 
 struct SceneViewportRenderer::Implementation {
     // The viewer lock: held while sync edits the stage, and while anything reads the stage or
@@ -1798,11 +2257,22 @@ struct SceneViewportRenderer::Implementation {
     // What the stats last recorded, on the render thread.
     bool recordedBudget = false;
     U64 budgetApplies = 0;
+    ScenePickPassState pickPass;
+    // Written by preparePickWarm() on the main thread before the job that reads it is posted.
+    struct PickWarm {
+        bool valid = false;
+        GfMatrix4d viewMatrix;
+        GfMatrix4d projection;
+        UsdImagingGLRenderParams params;
+    };
+    PickWarm pickWarm;
     // Of the budget the render thread last refused, so each is counted once.
     U64 refusedBudgetSerial = 0;
     // From the end of the last apply until a frame renders with it, on the render thread.
     bool budgetFrameOwed = false;
     std::chrono::steady_clock::time_point budgetAppliedAt;
+    // From that frame's renders until its image is ready to show, after the grade and selection.
+    bool budgetFinishOwed = false;
     U64 budgetFramesRendered = 0;
     mutable std::mutex budgetMutex;
     // Under budgetMutex.
@@ -1810,9 +2280,46 @@ struct SceneViewportRenderer::Implementation {
     // When frameCamera last changed, and how many frames had rendered by then.
     std::chrono::steady_clock::time_point frameCameraAt;
     U64 frameCameraFrames = 0;
+    // The limit the last budget request carried, and when it last changed. Under budgetMutex.
+    U64 requestedLimit = 0;
+    std::chrono::steady_clock::time_point limitChangedAt;
+    // The first camera stop after a limit change not yet applied; under budgetMutex.
+    bool firstStopArmed = false;
+    // Render thread: the first stop's split, held from its apply until its first frame draws.
+    bool firstStopOwed = false;
+    double firstStopToRequestMs = 0.;
+    double firstStopRequestToSolveMs = 0.;
+    double firstStopSolveMs = 0.;
+    double firstStopBoxesMs = 0.;
+    double firstStopApplyMs = 0.;
+    std::chrono::steady_clock::time_point firstStopCameraAt;
+    // Of the frame the render thread is preparing, under budgetMutex: when it began, when it held
+    // the stage, and its stage edits. Unset outside one, so that an apply from the main thread is
+    // not charged to a frame.
+    struct FrameMarks {
+        std::chrono::steady_clock::time_point entered;
+        std::chrono::steady_clock::time_point locked;
+        std::chrono::steady_clock::time_point editsStarted;
+        std::chrono::steady_clock::time_point editsEnded;
+    };
+    FrameMarks frameMarks;
+    // In ms, -1 for unknown: from the budget's boxes done to its apply starting, and of that, the
+    // wait for a frame to begin, the frame's wait for the stage, its stage edits, and what it did
+    // between those and the apply.
+    struct ApplySplit {
+        double publishToApply = -1.;
+        double publishToFrame = -1.;
+        double frameLock = -1.;
+        double stageEdits = -1.;
+        double editsToApply = -1.;
+    };
+    ApplySplit firstStopSplit;
     SceneViewportRenderer::BudgetStats budgetStats;
     std::atomic<unsigned long long> frameCameraSerial { 0 };
     GLuint budgetBoxProgram = 0;
+    // Zero where geometry shaders fail to build: the line passes then draw instanced.
+    GLuint budgetBoxLineProgram = 0;
+    GLuint budgetBoxPointVao = 0;
     // Edges, faces and marker arms.
     GLuint budgetBoxVaos[3] = { 0, 0, 0 };
     GLuint budgetBoxShapes[3] = { 0, 0, 0 };
@@ -1822,7 +2329,12 @@ struct SceneViewportRenderer::Implementation {
     SceneDrawBoxes::BudgetPtr uploadedBudgetBoxes;
     SceneDrawBoxes::BudgetPtr uploadingBudgetBoxes;
     std::size_t uploadingBytes = 0;
+    // Whether the upload under way took uploadingBudgetBoxes' row copies from the drawn buffer.
+    bool uploadingRowCopies = false;
     std::atomic<bool> budgetBoxesUploading { false };
+    // Copied into either set's buffers by the frame being drawn, from memory and on the GPU.
+    std::size_t budgetBoxBytesThisFrame = 0;
+    std::size_t budgetBoxBytesCopiedThisFrame = 0;
     // What loads brought in while the budget holds it back, boxed on the load thread by the path
     // each loaded, an empty list for one unloaded since. Under arrivalsMutex.
     std::mutex arrivalsMutex;
@@ -1866,14 +2378,22 @@ struct SceneViewportRenderer::Implementation {
     bool stageNoticesRegistered = false;
     UVStageWatcher uvStageWatcher;
     const std::unique_ptr<SceneDrawTiming> drawTiming { SceneDrawTiming::enabledByEnvironment() ? new SceneDrawTiming : nullptr };
+    // NATRON_BUDGET_PROFILE=1 keeps the spans and the GPU times without the draw state records.
+    const bool profiling { SceneDrawTiming::profileEnabled() || SceneDrawTiming::enabledByEnvironment() };
+    GpuSpanTimer gpuTimer { [this](const char* name, double ms) { noteSpan(name, ms); } };
 
-    // With drawTiming alone: from construction to destruction goes to the named span, in the
+    GpuSpanTimer* gpuSpanTimer()
+    {
+        return SceneDrawTiming::profileEnabled() ? &gpuTimer : nullptr;
+    }
+
+    // With profiling alone: from construction to destruction goes to the named span, in the
     // budget stats and the open timing record.
     class Span {
     public:
         Span(Implementation* imp,
              const char* name)
-            : _imp(imp->drawTiming ? imp : nullptr)
+            : _imp(imp->profiling ? imp : nullptr)
             , _name(name)
             , _start(_imp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point())
         {
@@ -1898,13 +2418,27 @@ struct SceneViewportRenderer::Implementation {
     void noteSpan(const char* name,
                   double ms)
     {
-        drawTiming->addSpan(name, ms);
+        if (drawTiming) {
+            drawTiming->addSpan(name, ms);
+        }
         std::lock_guard<std::mutex> lock(budgetMutex);
         SceneViewportRenderer::BudgetStats::Span& span = budgetStats.spans[name];
         span.lastMs = ms;
         span.maxMs = (std::max)(span.maxMs, ms);
         span.totalMs += ms;
         ++span.count;
+    }
+
+    // Around each engine Render() of a frame.
+    void noteExecute(quint64 executeNs)
+    {
+        // Only the long renders, which a stall needs to be read by.
+        const double kSlowRenderMs = 1000.;
+        const double executeMs = double(executeNs) * 1e-6;
+        if (executeMs > kSlowRenderMs) {
+            noteSpan("slowRender", executeMs);
+        }
+        frameNow.executeNs += executeNs;
     }
 
     std::atomic<bool> zUp;
@@ -2401,7 +2935,7 @@ struct SceneViewportRenderer::Implementation {
     {
         freeCamera.azimuth = 35.;
         freeCamera.elevation = 25.;
-        if (drawTiming) {
+        if (profiling) {
             geoSceneIndex->setTimingCallback([this](const char* phase, double ms) {
                 noteSpan(phase, ms);
             });
@@ -3361,11 +3895,27 @@ struct SceneViewportRenderer::Implementation {
         return (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
     }
 
+    void markFrame(std::chrono::steady_clock::time_point FrameMarks::* mark)
+    {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        frameMarks.*mark = now;
+    }
+
+    void clearFrameMarks()
+    {
+        std::lock_guard<std::mutex> lock(budgetMutex);
+        frameMarks = FrameMarks();
+    }
+
     // On the render thread, around a frame's renders.
     void frameStarting()
     {
         frameNow = SceneViewportRenderer::FrameTimes();
         frameNow.startNs = steadyNs();
+        if (GpuSpanTimer* timer = gpuSpanTimer()) {
+            timer->frameStarting();
+        }
     }
 
     void frameEnded(int passes)
@@ -3539,6 +4089,10 @@ struct SceneViewportRenderer::Implementation {
                     retiredEngines.clear();
                     retiredCount = 0;
                     EngineLifecycle::registerAllSceneIndices();
+                    StormBindless::configureForCurrentContext();
+                    if (SceneDrawTiming::profileEnabled()) {
+                        StormCullTimer::install();
+                    }
                     built = new SelectionEngine(parameters);
                 },
                                                              &engineWaiter);
@@ -3554,6 +4108,7 @@ struct SceneViewportRenderer::Implementation {
                 applySelection();
                 ++engineCount;
                 ++engineConstructionCount;
+                pickPass.changed();
                 if (engine->GetCurrentRendererId() != parameters.rendererPluginId) {
                     std::string reasons;
                     for (TfErrorMark::Iterator it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
@@ -6124,8 +6679,11 @@ struct SceneViewportRenderer::Implementation {
         budgetFrameOwed = true;
         budgetAppliedAt = now;
         double stopToSolveMs = 0.;
+        ApplySplit split;
         {
             std::lock_guard<std::mutex> lock(budgetMutex);
+            split = applySplit(budget, applyStart);
+            budgetStats.publishToApplyMs = split.publishToApply;
             // A camera that moved after the request makes it another stop's.
             const bool stopped = (frameCameraAt != std::chrono::steady_clock::time_point()) && (frameCameraAt <= budget.requestedAt);
             stopToSolveMs = stopped ? msBetween(frameCameraAt, budget.solveStartedAt) : -1.;
@@ -6135,13 +6693,68 @@ struct SceneViewportRenderer::Implementation {
             budgetStats.solveToApplyMs = msBetween(budget.solveStartedAt, now);
             budgetStats.firstFrameMs = -1.;
             budgetStats.stopToFrameMs = -1.;
+            // The camera moved after the limit changed and before this budget was asked for: the
+            // stop this budget answers is the first since the change.
+            if (profiling && firstStopArmed && (frameCameraAt > limitChangedAt) && (frameCameraAt <= budget.requestedAt)) {
+                firstStopArmed = false;
+                firstStopOwed = true;
+                firstStopCameraAt = frameCameraAt;
+                firstStopToRequestMs = msBetween(frameCameraAt, budget.requestedAt);
+                firstStopRequestToSolveMs = msBetween(budget.requestedAt, budget.solveStartedAt);
+                firstStopSolveMs = budget.solveMs;
+                firstStopBoxesMs = budget.boxesMs;
+                firstStopApplyMs = budgetStats.applyMs;
+                firstStopSplit = split;
+            }
         }
-        if (drawTiming) {
+        if (profiling) {
             if (stopToSolveMs >= 0.) {
                 noteSpan("budgetStopToSolve", stopToSolveMs);
             }
             noteSpan("budgetSolve", budget.solveMs);
             noteSpan("budgetBoxes", budget.boxesMs);
+            noteSpan("count_budgetBoxUnitsPlaced", double(budget.boxUnitsPlaced));
+            noteSpan("count_budgetBoxUnitsReused", double(budget.boxUnitsReused));
+            noteApplySplit(false, split);
+        }
+    }
+
+    // Needs budgetMutex.
+    ApplySplit applySplit(const SceneDrawBoxes::Budget& budget,
+                          std::chrono::steady_clock::time_point applyStart) const
+    {
+        ApplySplit split;
+        if (budget.publishedAt == std::chrono::steady_clock::time_point()) {
+            return split;
+        }
+        split.publishToApply = msBetween(budget.publishedAt, applyStart);
+        const FrameMarks& marks = frameMarks;
+        if (marks.entered == std::chrono::steady_clock::time_point()) {
+            return split;
+        }
+        // A frame already under way when the boxes were done waited for nothing.
+        split.publishToFrame = (std::max)(0., msBetween(budget.publishedAt, marks.entered));
+        if (marks.locked != std::chrono::steady_clock::time_point()) {
+            split.frameLock = msBetween(marks.entered, marks.locked);
+        }
+        if ((marks.editsStarted != std::chrono::steady_clock::time_point()) && (marks.editsEnded != std::chrono::steady_clock::time_point())) {
+            split.stageEdits = msBetween(marks.editsStarted, marks.editsEnded);
+            split.editsToApply = msBetween(marks.editsEnded, applyStart);
+        }
+
+        return split;
+    }
+
+    void noteApplySplit(bool firstStop,
+                        const ApplySplit& split)
+    {
+        const double parts[] = { split.publishToApply, split.publishToFrame, split.frameLock, split.stageEdits, split.editsToApply };
+        static const char* const budgetNames[] = { "budgetPublishToApply", "budgetPublishToFrame", "budgetFrameLock", "budgetFrameStageEdits", "budgetFrameEditsToApply" };
+        static const char* const firstStopNames[] = { "firstStopPublishToApply", "firstStopPublishToFrame", "firstStopFrameLock", "firstStopFrameStageEdits", "firstStopFrameEditsToApply" };
+        for (std::size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+            if (parts[i] >= 0.) {
+                noteSpan(firstStop ? firstStopNames[i] : budgetNames[i], parts[i]);
+            }
         }
     }
 
@@ -6155,6 +6768,18 @@ struct SceneViewportRenderer::Implementation {
     void noteBudgetFrameRendered()
     {
         ++budgetFramesRendered;
+        if (profiling) {
+            SceneDrawTiming::noteHydraFrame();
+            unsigned long long masked = 0;
+            unsigned long long maskedInstancerInstances = 0;
+            {
+                std::lock_guard<std::mutex> lock(budgetMutex);
+                masked = budgetStats.masked;
+                maskedInstancerInstances = budgetStats.maskedInstancerInstances;
+            }
+            SceneDrawTiming::noteProfileSpan("count_instancesMasked", double(masked));
+            SceneDrawTiming::noteProfileSpan("count_instancesResident", double(maskedInstancerInstances - (std::min)(masked, maskedInstancerInstances)));
+        }
         {
             std::lock_guard<std::mutex> lock(budgetMutex);
             const SceneViewportRenderer::BudgetBoxesStamp* last = renderedBudgetBoxes.get();
@@ -6170,6 +6795,7 @@ struct SceneViewportRenderer::Implementation {
             return;
         }
         budgetFrameOwed = false;
+        budgetFinishOwed = profiling;
         const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
         double firstFrameMs = 0.;
         double stopToFrameMs = 0.;
@@ -6181,12 +6807,38 @@ struct SceneViewportRenderer::Implementation {
             budgetStats.stopToFrameMs = stopToFrameMs;
             budgetStats.stopToFrameFrames = budgetFramesRendered - frameCameraFrames;
         }
-        if (drawTiming) {
+        if (profiling) {
+            // Hydra's sync of the applied masks, and the batches it rebuilds for them, fall in the
+            // renders of this frame.
+            const double renderMs = double(frameNow.executeNs) / 1e6;
+            noteSpan("budgetFirstFrameRender", renderMs);
             noteSpan("budgetFirstFrame", firstFrameMs);
             if (stopToFrameMs >= 0.) {
                 noteSpan("budgetStopToFrame", stopToFrameMs);
             }
+            if (firstStopOwed) {
+                firstStopOwed = false;
+                noteSpan("firstStopToRequest", firstStopToRequestMs);
+                noteSpan("firstStopRequestToSolve", firstStopRequestToSolveMs);
+                noteSpan("firstStopSolve", firstStopSolveMs);
+                noteSpan("firstStopBoxes", firstStopBoxesMs);
+                noteSpan("firstStopApply", firstStopApplyMs);
+                noteApplySplit(true, firstStopSplit);
+                noteSpan("firstStopFirstFrameRender", renderMs);
+                noteSpan("firstStopFirstFrame", firstFrameMs);
+                noteSpan("firstStopToFrame", msBetween(firstStopCameraAt, now));
+            }
         }
+    }
+
+    // On the render thread, once the frame noteBudgetFrameRendered() owed is ready to show.
+    void noteBudgetFrameFinished()
+    {
+        if (!budgetFinishOwed) {
+            return;
+        }
+        budgetFinishOwed = false;
+        noteSpan("budgetFirstFrameFinished", msBetween(budgetAppliedAt, std::chrono::steady_clock::now()));
     }
 
     SceneDrawBoxes::BudgetPtr currentBudget() const
@@ -6563,6 +7215,14 @@ struct SceneViewportRenderer::Implementation {
                     const Span span(this, "budgetApply");
                     filter->applyBudget(budget ? budget->filter : SceneDrawFilter::Budget());
                 }
+                if (profiling) {
+                    const SceneDrawFilter::BudgetApplyTimes& times = filter->getBudgetApplyTimes();
+                    noteSpan("budgetApplyResolve", times.resolve);
+                    noteSpan("budgetApplyMasks", times.masks);
+                    noteSpan("budgetApplyDiff", times.diff);
+                    noteSpan("budgetApplySend", times.send);
+                    SceneDrawTiming::noteProfileSpan("count_budgetApplyDirtied", double(times.dirtied));
+                }
                 setAppliedBudget(budget);
                 ++budgetApplies;
                 changed = true;
@@ -6572,6 +7232,9 @@ struct SceneViewportRenderer::Implementation {
             }
             const Span span(this, "budgetHolds");
             changed = serviceBudgetHolds(filter) || changed;
+        }
+        if (changed) {
+            pickPass.changed();
         }
         const bool record = recordBudget;
         // The filter forgets the holds of prims Hydra lost after a render, which none of the above sees.
@@ -6598,6 +7261,7 @@ struct SceneViewportRenderer::Implementation {
         stats.aloneOverLimitInstance = result.aloneOverLimitIsInstance ? (long long)result.aloneOverLimitInstance : -1;
         stats.hidden = filter ? filter->getBudgetHiddenCount() : 0;
         stats.masked = filter ? filter->getBudgetMaskedInstanceCount() : 0;
+        stats.maskedInstancerInstances = filter ? filter->getBudgetMaskedInstancerInstanceCount() : 0;
         stats.facedMeshes = filter ? filter->getBudgetFacedMeshCount() : 0;
         stats.held = held;
         stats.applies = budgetApplies;
@@ -6858,6 +7522,36 @@ struct SceneViewportRenderer::Implementation {
         markersDrawn = int(boxBuffers.markerInstances);
     } // drawBoxes
 
+    static GLuint linkBudgetBoxLineProgram()
+    {
+        const GLuint vertex = glCreateShader(GL_VERTEX_SHADER);
+        const GLuint geometry = glCreateShader(GL_GEOMETRY_SHADER);
+        const GLuint fragment = glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(vertex, 1, &kBudgetBoxPointVertexShader, nullptr);
+        glShaderSource(geometry, 1, &kBudgetBoxLineGeometryShader, nullptr);
+        glShaderSource(fragment, 1, &kBudgetBoxFragmentShader, nullptr);
+        glCompileShader(vertex);
+        glCompileShader(geometry);
+        glCompileShader(fragment);
+        const GLuint program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, geometry);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+        glDeleteShader(vertex);
+        glDeleteShader(geometry);
+        glDeleteShader(fragment);
+        GLint linked = GL_FALSE;
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            glDeleteProgram(program);
+
+            return 0;
+        }
+
+        return program;
+    }
+
     bool ensureBudgetBoxesProgram()
     {
         if (budgetBoxProgram) {
@@ -6865,7 +7559,8 @@ struct SceneViewportRenderer::Implementation {
         }
         const GLuint vertex = glCreateShader(GL_VERTEX_SHADER);
         const GLuint fragment = glCreateShader(GL_FRAGMENT_SHADER);
-        glShaderSource(vertex, 1, &kBudgetBoxVertexShader, nullptr);
+        const char* const vertexSource = budgetBoxShaderCull() ? kBudgetBoxVertexShader : kBudgetBoxVertexShaderUnculled;
+        glShaderSource(vertex, 1, &vertexSource, nullptr);
         glShaderSource(fragment, 1, &kBudgetBoxFragmentShader, nullptr);
         glCompileShader(vertex);
         glCompileShader(fragment);
@@ -6883,6 +7578,9 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         budgetBoxProgram = program;
+        if (budgetBoxShaderCull()) {
+            budgetBoxLineProgram = linkBudgetBoxLineProgram();
+        }
         const GLfloat* shapes[3] = { kBoxEdges, kBoxFaces, kMarkerArms };
         const GLsizeiptr sizes[3] = { sizeof(kBoxEdges), sizeof(kBoxFaces), sizeof(kMarkerArms) };
         glGenVertexArrays(3, budgetBoxVaos);
@@ -6901,6 +7599,14 @@ struct SceneViewportRenderer::Implementation {
                 glVertexAttribDivisor(attribute, 1);
             }
         }
+        if (budgetBoxLineProgram) {
+            glGenVertexArrays(1, &budgetBoxPointVao);
+            glBindVertexArray(budgetBoxPointVao);
+            glBindBuffer(GL_ARRAY_BUFFER, budgetBoxRows[0]);
+            for (GLuint attribute = 1; attribute <= 4; ++attribute) {
+                glEnableVertexAttribArray(attribute);
+            }
+        }
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         uploadedBudgetBoxes.reset();
@@ -6915,22 +7621,48 @@ struct SceneViewportRenderer::Implementation {
     // Main thread. The worker built the rows ready to upload; a frame copies at most
     // kBudgetBoxUploadBytes of them into the one of buffers not drawn from, and the frames
     // meanwhile draw the last rows all in. True once rows are, drawn then flipping to them.
+    // With copies, the drawn buffer holds the rows they come from: those rows are copied on the
+    // GPU as the upload starts, and only the rest cross from memory.
     bool uploadBoxRows(const std::vector<float>& rows,
+                       const std::vector<SceneDrawBoxes::BudgetBoxRowCopy>* copies,
                        bool restart,
                        const GLuint buffers[2],
                        int* drawn,
                        std::size_t* uploaded)
     {
+        const std::size_t rowBytes = kBudgetBoxRowFloats * sizeof(GLfloat);
         const std::size_t bytes = rows.size() * sizeof(GLfloat);
         glBindBuffer(GL_ARRAY_BUFFER, buffers[1 - *drawn]);
         if (restart) {
             *uploaded = 0;
             glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(bytes), nullptr, GL_STATIC_DRAW);
+            if (copies && !copies->empty()) {
+                glBindBuffer(GL_COPY_READ_BUFFER, buffers[*drawn]);
+                for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : *copies) {
+                    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, GLintptr(copy.from * rowBytes), GLintptr(copy.to * rowBytes),
+                                        GLsizeiptr(copy.count * rowBytes));
+                    budgetBoxBytesCopiedThisFrame += copy.count * rowBytes;
+                }
+                glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            }
         }
-        const std::size_t slice = (std::min)(bytes - *uploaded, kBudgetBoxUploadBytes);
-        if (slice > 0) {
+        std::size_t room = kBudgetBoxUploadBytes;
+        while ((*uploaded < bytes) && (room > 0)) {
+            std::size_t end = bytes;
+            if (copies && !copies->empty()) {
+                std::size_t first = 0, last = 0;
+                SceneDrawBoxes::nextRowsToUpload(*copies, *uploaded / rowBytes, bytes / rowBytes, &first, &last);
+                if (first * rowBytes > *uploaded) {
+                    *uploaded = (std::min)(bytes, first * rowBytes);
+                    continue;
+                }
+                end = (std::min)(bytes, last * rowBytes);
+            }
+            const std::size_t slice = (std::min)(end - *uploaded, room);
             glBufferSubData(GL_ARRAY_BUFFER, GLintptr(*uploaded), GLsizeiptr(slice), reinterpret_cast<const char*>(rows.data()) + *uploaded);
             *uploaded += slice;
+            room -= slice;
+            budgetBoxBytesThisFrame += slice;
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         if (*uploaded < bytes) {
@@ -6945,11 +7677,16 @@ struct SceneViewportRenderer::Implementation {
     {
         const bool restart = (uploadingBudgetBoxes != budget);
         uploadingBudgetBoxes = budget;
-        if (!uploadBoxRows(budget->budgetBoxSet.rows, restart, budgetBoxRows, &drawnRows, &uploadingBytes)) {
+        if (restart) {
+            uploadingRowCopies = budgetBoxRowCopies() && uploadedBudgetBoxes && SceneDrawBoxes::rowCopiesFrom(budget->budgetBoxSet, &uploadedBudgetBoxes->budgetBoxSet);
+        }
+        if (!uploadBoxRows(budget->budgetBoxSet.rows, uploadingRowCopies ? &budget->budgetBoxSet.rowCopies : nullptr, restart, budgetBoxRows, &drawnRows,
+                           &uploadingBytes)) {
             return false;
         }
         uploadedBudgetBoxes = budget;
         uploadingBudgetBoxes.reset();
+        uploadingRowCopies = false;
 
         return true;
     }
@@ -6958,7 +7695,7 @@ struct SceneViewportRenderer::Implementation {
     {
         const bool restart = (uploadingHeldBoxes != set);
         uploadingHeldBoxes = set;
-        if (!uploadBoxRows(set->rows, restart, heldBoxRows, &drawnHeldRows, &uploadingHeldBytes)) {
+        if (!uploadBoxRows(set->rows, nullptr, restart, heldBoxRows, &drawnHeldRows, &uploadingHeldBytes)) {
             return false;
         }
         uploadedHeldBoxes = set;
@@ -7037,8 +7774,6 @@ struct SceneViewportRenderer::Implementation {
         }
     } // recordDrawnBudgetBoxes
 
-    // In the budget's tint, depth-tested against the frame's depth like the boxes: one instanced
-    // draw for the gprims' boxes, one for their markers, and one per prototype of each instancer.
     // The budget whose boxes the overlays draw: the one the render under them had, when known.
     SceneDrawBoxes::BudgetPtr shownBudget(const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes) const
     {
@@ -7064,12 +7799,25 @@ struct SceneViewportRenderer::Implementation {
         return shown ? set : std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet>();
     }
 
+    // In the budget's tint, depth-tested against the frame's depth like the boxes: one instanced
+    // draw per set of rows, and a second for the markers among shaded boxes.
     // Shaded boxes write depth, so they hide one another.
     void drawBudgetBoxes(const GfFrustum& frustum,
                          int width,
                          int height,
                          const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes)
     {
+        {
+            // Back to back: GPU time between them is other contexts' work the GPU switched to,
+            // which the spans below take in too.
+            const GpuSpanTimer::Scope idle(gpuSpanTimer(), "gpuBudgetBoxIdle");
+        }
+        const GpuSpanTimer::Scope gpu(gpuSpanTimer(), "gpuBudgetBoxes");
+        std::optional<GpuSpanTimer::Scope> uploadGpu;
+        uploadGpu.emplace(gpuSpanTimer(), "gpuBudgetBoxUpload");
+        budgetBoxBytesThisFrame = 0;
+        budgetBoxBytesCopiedThisFrame = 0;
+        unsigned long long rowsDrawn = 0;
         drawnBudgetBoxes.reset();
         unsigned long long boxesShown = 0, instancesShown = 0, markersShown = 0;
         const int mode = budgetBoxes;
@@ -7098,8 +7846,10 @@ struct SceneViewportRenderer::Implementation {
             uploadedHeldBoxes.reset();
         }
         budgetBoxesUploading = bool(uploadingBudgetBoxes) || bool(uploadingHeldBoxes);
+        uploadGpu.reset();
         unsigned long long heldShown = 0;
         if ((budget && !budget->budgetBoxSet.empty()) || (held && !held->empty())) {
+            const GpuSpanTimer::Scope drawsGpu(gpuSpanTimer(), "gpuBudgetBoxDraws");
             if (budget && !budget->budgetBoxSet.empty()) {
                 drawnBudgetBoxes = budget;
                 if (recordDrawnBoxes) {
@@ -7107,40 +7857,63 @@ struct SceneViewportRenderer::Implementation {
                 }
             }
             const GfMatrix4f viewProjection(frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix());
-            glUseProgram(budgetBoxProgram);
-            glUniformMatrix4fv(glGetUniformLocation(budgetBoxProgram, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
-            glUniform3fv(glGetUniformLocation(budgetBoxProgram, "tint"), 1, kBudgetBoxTint);
-            glUniform2f(glGetUniformLocation(budgetBoxProgram, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
-            const GLint boxMinAt = glGetUniformLocation(budgetBoxProgram, "boxMin");
-            const GLint boxMaxAt = glGetUniformLocation(budgetBoxProgram, "boxMax");
-            const GLint markersAt = glGetUniformLocation(budgetBoxProgram, "markers");
-            const GLint shadedAt = glGetUniformLocation(budgetBoxProgram, "shaded");
+            for (const GLuint program : { budgetBoxProgram, budgetBoxLineProgram }) {
+                if (!program) {
+                    continue;
+                }
+                glUseProgram(program);
+                glUniformMatrix4fv(glGetUniformLocation(program, "viewProjection"), 1, GL_FALSE, viewProjection.GetArray());
+                glUniform3fv(glGetUniformLocation(program, "tint"), 1, kBudgetBoxTint);
+                glUniform2f(glGetUniformLocation(program, "markerScale"), 2.f * kMarkerPixels / float(width), 2.f * kMarkerPixels / float(height));
+                if (budgetBoxShaderCull()) {
+                    glUniform2f(glGetUniformLocation(program, "viewPixels"), float(width), float(height));
+                }
+            }
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDisable(GL_BLEND);
             glDisable(GL_CULL_FACE);
             glLineWidth(1.f);
+            const auto drawRows = [&](GLuint buffer, std::size_t count, int pass, int shape) {
+                const bool points = budgetBoxLineProgram && (shape != 1);
+                const GLuint program = points ? budgetBoxLineProgram : budgetBoxProgram;
+                glUseProgram(program);
+                glUniform1i(glGetUniformLocation(program, "drawPass"), pass);
+                glDepthMask((pass == 1) ? GL_TRUE : GL_FALSE);
+                glBindVertexArray(points ? budgetBoxPointVao : budgetBoxVaos[shape]);
+                glBindBuffer(GL_ARRAY_BUFFER, buffer);
+                for (GLuint attribute = 1; attribute <= 4; ++attribute) {
+                    const std::size_t offset = (attribute - 1) * 3 * sizeof(GLfloat);
+                    glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, kBudgetBoxRowFloats * sizeof(GLfloat), reinterpret_cast<const void*>(offset));
+                }
+                if (points) {
+                    glDrawArrays(GL_POINTS, 0, GLsizei(count));
+                } else {
+                    const GLenum primitive = (shape == 1) ? GL_TRIANGLES : GL_LINES;
+                    glDrawArraysInstanced(primitive, 0, (shape == 2) ? 4 : ((shape == 1) ? 36 : 24), GLsizei(count));
+                }
+                rowsDrawn += count;
+            };
             const auto drawRanges = [&](const SceneDrawBoxes::BudgetBoxSet& set, GLuint buffer, unsigned long long* gprimsShown) {
+                bool anyMarker = false;
                 for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
                     const bool marker = (mode == SceneViewportRenderer::eBudgetBoxesMarker) || !range.bounded;
-                    const bool shaded = !marker && (mode == SceneViewportRenderer::eBudgetBoxesBoxShaded);
-                    const int shape = marker ? 2 : (shaded ? 1 : 0);
-                    glDepthMask(shaded ? GL_TRUE : GL_FALSE);
-                    glUniform3f(boxMinAt, range.min[0], range.min[1], range.min[2]);
-                    glUniform3f(boxMaxAt, range.max[0], range.max[1], range.max[2]);
-                    glUniform1i(markersAt, marker ? 1 : 0);
-                    glUniform1i(shadedAt, shaded ? 1 : 0);
-                    glBindVertexArray(budgetBoxVaos[shape]);
-                    glBindBuffer(GL_ARRAY_BUFFER, buffer);
-                    for (GLuint attribute = 1; attribute <= 4; ++attribute) {
-                        const std::size_t offset = (std::size_t(range.first) * kBudgetBoxRowFloats + (attribute - 1) * 3) * sizeof(GLfloat);
-                        glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, kBudgetBoxRowFloats * sizeof(GLfloat), reinterpret_cast<const void*>(offset));
-                    }
-                    glDrawArraysInstanced(shaded ? GL_TRIANGLES : GL_LINES, 0, marker ? 4 : (shaded ? 36 : 24), GLsizei(range.count));
+                    anyMarker = anyMarker || !range.bounded;
                     (range.kind == SceneDrawBoxes::eBudgetBoxRangeGprims ? *gprimsShown : instancesShown) += range.count;
                     if (marker) {
                         markersShown += range.count;
                     }
+                }
+                const std::size_t count = set.rows.size() / kBudgetBoxRowFloats;
+                if (mode == SceneViewportRenderer::eBudgetBoxesMarker) {
+                    drawRows(buffer, count, 3, 2);
+                } else if (mode == SceneViewportRenderer::eBudgetBoxesBoxShaded) {
+                    drawRows(buffer, count, 1, 1);
+                    if (anyMarker) {
+                        drawRows(buffer, count, 2, 2);
+                    }
+                } else {
+                    drawRows(buffer, count, 0, 0);
                 }
             };
             if (budget && !budget->budgetBoxSet.empty()) {
@@ -7155,6 +7928,12 @@ struct SceneViewportRenderer::Implementation {
             glDepthMask(GL_TRUE);
             glDepthFunc(GL_LESS);
             glDisable(GL_DEPTH_TEST);
+        }
+        if (profiling) {
+            // Instances of the draws, a row drawn once per pass it takes part in.
+            SceneDrawTiming::noteProfileSpan("count_budgetBoxRowsDrawn", double(rowsDrawn));
+            SceneDrawTiming::noteProfileSpan("count_budgetBoxKBUploaded", double(budgetBoxBytesThisFrame) / 1024.);
+            SceneDrawTiming::noteProfileSpan("count_budgetBoxKBCopied", double(budgetBoxBytesCopiedThisFrame) / 1024.);
         }
         std::lock_guard<std::mutex> lock(budgetMutex);
         const bool shown = (boxesShown + instancesShown + heldShown) != 0;
@@ -7247,6 +8026,12 @@ struct SceneViewportRenderer::Implementation {
     {
         if (budgetBoxProgram) {
             glDeleteProgram(budgetBoxProgram);
+            if (budgetBoxLineProgram) {
+                glDeleteProgram(budgetBoxLineProgram);
+                glDeleteVertexArrays(1, &budgetBoxPointVao);
+                budgetBoxLineProgram = 0;
+                budgetBoxPointVao = 0;
+            }
             glDeleteVertexArrays(3, budgetBoxVaos);
             glDeleteBuffers(3, budgetBoxShapes);
             glDeleteBuffers(2, budgetBoxRows);
@@ -7291,6 +8076,7 @@ struct SceneViewportRenderer::Implementation {
                          bool standIn,
                          const SceneViewportRenderer::BudgetBoxesStamp* frameBoxes = nullptr)
     {
+        const GpuSpanTimer::Scope gpuOverlay(gpuSpanTimer(), "gpuOverlayPass");
         drawnGuides.clear();
         boxesDrawn = 0;
         markersDrawn = 0;
@@ -8452,6 +9238,11 @@ SceneViewportRenderer::requestBudget(const BudgetSettings& settings)
     const U64 serial = _imp->boxes->requestBudget(camera, solved);
     std::lock_guard<std::mutex> lock(_imp->budgetMutex);
     _imp->budgetStats.requested = serial;
+    if (_imp->requestedLimit != U64(settings.limit)) {
+        _imp->requestedLimit = settings.limit;
+        _imp->limitChangedAt = std::chrono::steady_clock::now();
+        _imp->firstStopArmed = true;
+    }
 
     return true;
 }
@@ -8512,6 +9303,15 @@ SceneViewportRenderer::getBudgetStats() const
     stats.solvesDiscarded = solvesDiscarded;
     stats.solveMs = solved ? solved->solveMs : 0.;
     stats.boxesMs = solved ? solved->boxesMs : 0.;
+    if (SceneDrawTiming::profileEnabled()) {
+        for (const std::pair<const std::string, SceneDrawTiming::ProfileSpan>& shared : SceneDrawTiming::profileSpans()) {
+            BudgetStats::Span& span = stats.spans[shared.first];
+            span.lastMs = shared.second.lastMs;
+            span.maxMs = shared.second.maxMs;
+            span.totalMs = shared.second.totalMs;
+            span.count = shared.second.count;
+        }
+    }
 
     return stats;
 }
@@ -8736,10 +9536,13 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         *finished = false;
     }
     Implementation::BackgroundFrame& frame = _imp->backgroundFrame;
+    _imp->clearFrameMarks();
+    _imp->markFrame(&Implementation::FrameMarks::entered);
     // Before the viewer lock, the order every reader takes them in.
     SceneWriteBarrier::ReadScope read;
 
     std::shared_lock<std::shared_mutex> lock = _imp->lockSharedWaiting(wait);
+    _imp->markFrame(&Implementation::FrameMarks::locked);
     StormGLStateGuard guard;
     StormGLSection section;
     {
@@ -8830,10 +9633,15 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
         return true;
     }
     _imp->noteFillView(frame.camera.frustum, frame.width, frame.height);
+    _imp->markFrame(&Implementation::FrameMarks::editsStarted);
     if (!_imp->applyStageEdits(section, frame.params)) {
+        _imp->clearFrameMarks();
+
         return false;
     }
+    _imp->markFrame(&Implementation::FrameMarks::editsEnded);
     _imp->serviceDrawFilter(true);
+    _imp->clearFrameMarks();
     // A batch of the fill is shown by its first pass, so the next batch follows that image.
     const bool fillStep = _imp->drawFillStep;
     frame.params.enableSceneLights = _imp->usesSceneLights(frame.lightingMode);
@@ -8858,8 +9666,12 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
                 StormTextureBudget::sampleFreeVideoMemory();
             }
             const quint64 executeStart = Implementation::steadyNs();
-            _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
-            _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
+            {
+                const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
+                const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
+                _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
+            }
+            _imp->noteExecute(Implementation::steadyNs() - executeStart);
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
             _imp->refreshLightsHidden();
@@ -8917,6 +9729,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     if (finished) {
         *finished = converged;
     }
+    _imp->noteBudgetFrameFinished();
 
     return true;
 }
@@ -11163,10 +11976,17 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         return eRenderStatusDone;
     }
     section.collectWith(_imp->engine->GetHgi());
+    _imp->clearFrameMarks();
+    _imp->markFrame(&Implementation::FrameMarks::entered);
+    _imp->markFrame(&Implementation::FrameMarks::editsStarted);
     if (!_imp->stageHeld && !_imp->applyStageEdits(section, _imp->renderParams())) {
+        _imp->clearFrameMarks();
+
         return eRenderStatusDone;
     }
+    _imp->markFrame(&Implementation::FrameMarks::editsEnded);
     _imp->serviceDrawFilter(!_imp->backgroundFramesUsed);
+    _imp->clearFrameMarks();
     {
         std::string what;
         bool failed = false;
@@ -11248,8 +12068,10 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                     StormTextureBudget::sampleFreeVideoMemory();
                 }
                 const quint64 executeStart = Implementation::steadyNs();
+                const GpuSpanTimer::Scope gpu(_imp->gpuSpanTimer(), "gpuHydraRender");
+                const StormCullTimer::Scope cull(_imp->gpuSpanTimer());
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
-                _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
+                _imp->noteExecute(Implementation::steadyNs() - executeStart);
             } catch (const std::exception& e) {
                 failed = true;
                 what = e.what();
@@ -11277,6 +12099,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         _imp->lastFramePasses = passes;
         if (passes != 0) {
             _imp->noteBudgetFrameRendered();
+            _imp->noteBudgetFrameFinished();
         }
         _imp->paceTextures();
         _imp->texturesOwed = StormTextureBudget::texturesPending(_imp->engineInstanceId);
@@ -11327,6 +12150,9 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
 
     if ((width <= 0) || (height <= 0) || !appPTR->isOpenGLLoaded()) {
         return;
+    }
+    if (GpuSpanTimer* timer = imp.gpuSpanTimer()) {
+        timer->frameStarting();
     }
     bool readable = false;
     {
@@ -11711,9 +12537,11 @@ SceneViewportRenderer::pick(int x,
     UsdImagingGLEngine::PickParams pickParams;
     pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
     UsdImagingGLEngine::IntersectionResultVector results;
+    const unsigned long long pickEpoch = _imp->pickPass.epoch();
     const bool hitPrim = _imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
                                                         stage->GetPseudoRoot(), _imp->renderParams(), &results)
         && !results.empty();
+    _imp->pickPass.built(pickEpoch);
 
     // The nearer wins: depth is -z in the camera's space, for either projection. A guide wins a
     // tie, then a box.
@@ -11766,6 +12594,63 @@ SceneViewportRenderer::pick(int x,
     }
 
     return path;
+}
+
+bool
+SceneViewportRenderer::isPickPassCold() const
+{
+    return (getActiveRendererId() == kRenderDelegateStormId) && _imp->pickPass.isCold();
+}
+
+bool
+SceneViewportRenderer::preparePickWarm(int width,
+                                       int height)
+{
+    _imp->pickWarm.valid = false;
+    if ((width <= 0) || (height <= 0) || !AppManager::instance()->isOpenGLLoaded() || (getActiveRendererId() != kRenderDelegateStormId)) {
+        return false;
+    }
+    std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !_imp->currentStage()) {
+        return false;
+    }
+    const GfFrustum frustum = _imp->computeFrustum(width, height);
+    const GfFrustum pickFrustum = frustum.ComputeNarrowedFrustum(GfVec2d(0., 0.), GfVec2d(1. / width, 1. / height));
+    _imp->pickWarm.viewMatrix = pickFrustum.ComputeViewMatrix();
+    _imp->pickWarm.projection = pickFrustum.ComputeProjectionMatrix();
+    _imp->pickWarm.params = _imp->renderParams();
+    _imp->pickWarm.valid = true;
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::warmPickPass(const StageLockWait& wait)
+{
+    if (!_imp->pickWarm.valid) {
+        return false;
+    }
+    // Before the viewer lock, the order every reader takes them in.
+    SceneWriteBarrier::ReadScope read;
+    std::shared_lock<std::shared_mutex> lock = _imp->lockSharedWaiting(wait);
+    if ((_imp->rendererId != kRenderDelegateStormId) || !_imp->currentStage()) {
+        return false;
+    }
+    StormGLStateGuard guard;
+    StormGLSection section;
+    if (!_imp->ensureEngine()) {
+        return false;
+    }
+    section.collectWith(_imp->engine->GetHgi());
+    UsdImagingGLEngine::PickParams pickParams;
+    pickParams.resolveMode = HdxPickTokens->resolveNearestToCenter;
+    UsdImagingGLEngine::IntersectionResultVector results;
+    const unsigned long long pickEpoch = _imp->pickPass.epoch();
+    (void)_imp->engine->TestIntersection(pickParams, _imp->pickWarm.viewMatrix, _imp->pickWarm.projection, _imp->currentStage()->GetPseudoRoot(),
+                                         _imp->pickWarm.params, &results);
+    _imp->pickPass.built(pickEpoch);
+
+    return true;
 }
 
 std::vector<std::string>
@@ -11822,10 +12707,12 @@ SceneViewportRenderer::pickRect(int x0,
     UsdImagingGLEngine::PickParams pickParams;
     pickParams.resolveMode = HdxPickTokens->resolveUnique;
     UsdImagingGLEngine::IntersectionResultVector results;
+    const unsigned long long pickEpoch = _imp->pickPass.epoch();
     if (!_imp->engine->TestIntersection(pickParams, pickFrustum.ComputeViewMatrix(), pickFrustum.ComputeProjectionMatrix(),
                                         stage->GetPseudoRoot(), _imp->renderParams(), &results)) {
         results.clear();
     }
+    _imp->pickPass.built(pickEpoch);
     for (const UsdImagingGLEngine::IntersectionResult& result : results) {
         const std::string path = result.hitPrimPath.GetString();
         if (!path.empty() && (std::find(paths.begin(), paths.end(), path) == paths.end())) {
@@ -16388,6 +17275,9 @@ struct SceneViewport::Implementation {
     // Restarted by each frame from a new camera; the budget is solved when it runs out.
     QTimer* cameraIdleTimer = nullptr;
     unsigned long long seenFrameCamera = 0;
+    // Between frames from new cameras while the camera moves, smoothed; 0 until there are two.
+    QElapsedTimer cameraFrameClock;
+    double cameraFrameGapMs = 0.;
     SceneViewport::SelectionActions selectionActions;
     std::function<NodePtr(const std::string&)> cameraNodeProvider;
     QPointer<UndoHistory> undoHistory;
@@ -17692,6 +18582,8 @@ struct SceneViewport::Implementation {
     std::atomic<U64> rendererSwitchLatest { 0 };
     // A followSceneRenderer() posted to the render thread has not come back.
     bool followSceneRunning = false;
+    // A warmPickPass() posted to the render thread has not come back.
+    bool pickWarmRunning = false;
 
     // Whether the render thread is on work the main thread does not wait for, and must not queue
     // behind.
@@ -17710,7 +18602,7 @@ struct SceneViewport::Implementation {
 
     bool renderThreadBusyBesideFrames() const
     {
-        return rendererSwitchRunning || followSceneRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning;
+        return rendererSwitchRunning || followSceneRunning || pickWarmRunning || (drawJobsQueued > 0) || (renderContextRebuilds > 0) || engineReleaseRunning;
     }
 
     bool engineReleasePending() const
@@ -21742,7 +22634,7 @@ SceneViewport::publishFrameHolds()
     if (_imp->drawJobsQueued > 0) {
         holds.push_back(QString::fromUtf8("drawJobsQueued:%1").arg(_imp->drawJobsQueued));
     }
-    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
+    if (_imp->rendererSwitchRunning || _imp->followSceneRunning || _imp->pickWarmRunning || (_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning) {
         holds.push_back(QString::fromUtf8("renderThreadBusy"));
     }
     if (_imp->presentPacer.pending()) {
@@ -22328,7 +23220,54 @@ SceneViewport::pickMustWait()
     const bool busy = tintRunning ? _imp->renderThreadBusyBesideFrames() : _imp->renderThreadBusy();
     const bool onGpu = _imp->presentPacer.inFlight() && !_imp->submittedTintOnly;
 
-    return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
+    if (busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways))) {
+        return true;
+    }
+    // Storm builds a cold pick pass inside the pick, for seconds on a large scene: a pick nobody
+    // waits for builds it, and the pick asked for is tried again once it has.
+    switch (scenePickPassAction(_imp->usesRenderThread, _imp->renderer.isPickPassCold(), _imp->pickWarmRunning)) {
+    case eScenePickPassPick:
+        return false;
+    case eScenePickPassWait:
+        return true;
+    case eScenePickPassWarm:
+        break;
+    }
+    const qreal dpr = devicePixelRatio();
+    if (!_imp->renderer.preparePickWarm(int(width() * dpr), int(height() * dpr))) {
+        _imp->renderer.wakeWhenStageFree();
+
+        return true;
+    }
+    _imp->pickWarmRunning = true;
+    Implementation* imp = _imp.get();
+    Implementation::RenderLoop* loop = _imp->renderLoop.get();
+    _imp->postToRenderThread([this, imp, loop]() {
+        bool built = false;
+        runLogged("building the pick pass", [imp, loop, &built]() { built = imp->renderer.warmPickPass(Implementation::stageLockWait(loop)); });
+        // Dropped by Qt if the widget is gone by then.
+        imp->postToView([this, built]() { onPickPassWarmed(built); });
+    });
+    publishState();
+
+    return true;
+}
+
+void
+SceneViewport::onPickPassWarmed(bool built)
+{
+    _imp->pickWarmRunning = false;
+    if (built) {
+        onFrameHoldCleared();
+
+        return;
+    }
+    // The deferred clicks wait for the engine's retry, which would otherwise warm again at once.
+    _imp->retryIfEngineHeldUp();
+    startBackgroundFrame();
+    publishState();
+    refreshPaintHold();
+    update();
 }
 
 namespace {
@@ -23992,6 +24931,21 @@ SceneViewport::publishBudget()
 
     if (cameraSerial != _imp->seenFrameCamera) {
         _imp->seenFrameCamera = cameraSerial;
+        // The camera rests once it has missed two of the frames it moved at, so a fast drag
+        // solves soon after it stops and wheel steps far apart still read as one move.
+        const int kIdleMinMs = 60;
+        const int kIdleMaxMs = 250;
+        if (_imp->cameraFrameClock.isValid()) {
+            const double gap = double(_imp->cameraFrameClock.restart());
+            if (gap < kIdleMaxMs) {
+                _imp->cameraFrameGapMs = (_imp->cameraFrameGapMs > 0.) ? (0.75 * _imp->cameraFrameGapMs + 0.25 * gap) : gap;
+            }
+        } else {
+            _imp->cameraFrameClock.start();
+        }
+        if (_imp->cameraFrameGapMs > 0.) {
+            _imp->cameraIdleTimer->setInterval(std::clamp(int(std::ceil(2. * _imp->cameraFrameGapMs)), kIdleMinMs, kIdleMaxMs));
+        }
         if (on) {
             _imp->cameraIdleTimer->start();
         }
@@ -24029,6 +24983,7 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("aloneOverLimitInstance")] = QVariant::fromValue<qlonglong>(stats.aloneOverLimitInstance);
     published[QString::fromUtf8("hidden")] = QVariant::fromValue<qulonglong>(stats.hidden);
     published[QString::fromUtf8("masked")] = QVariant::fromValue<qulonglong>(stats.masked);
+    published[QString::fromUtf8("maskedInstancerInstances")] = QVariant::fromValue<qulonglong>(stats.maskedInstancerInstances);
     published[QString::fromUtf8("facedMeshes")] = QVariant::fromValue<qulonglong>(stats.facedMeshes);
     published[QString::fromUtf8("held")] = QVariant::fromValue<qulonglong>(stats.held);
     published[QString::fromUtf8("applies")] = QVariant::fromValue<qulonglong>(stats.applies);
@@ -24056,6 +25011,7 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("stopToSolveMs")] = stats.stopToSolveMs;
     published[QString::fromUtf8("requestToSolveMs")] = stats.requestToSolveMs;
     published[QString::fromUtf8("solveToApplyMs")] = stats.solveToApplyMs;
+    published[QString::fromUtf8("publishToApplyMs")] = stats.publishToApplyMs;
     published[QString::fromUtf8("applyMs")] = stats.applyMs;
     published[QString::fromUtf8("firstFrameMs")] = stats.firstFrameMs;
     published[QString::fromUtf8("stopToFrameMs")] = stats.stopToFrameMs;

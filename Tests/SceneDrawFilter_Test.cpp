@@ -1735,6 +1735,47 @@ TEST_F(SceneDrawFilterTest, TheBudgetMasksPointInstancerInstancesByIndexOverWhat
     EXPECT_EQ(1u, recorder.dirtied.count("/World/pi"));
 }
 
+TEST_F(SceneDrawFilterTest, ReapplyingALargeUnchangedBudgetSendsNothingAndAChangeSendsOnlyItsPrims)
+{
+    // Several chunks of paths, so the budget's visibility diff is taken in parallel.
+    const int kMeshes = 5000;
+    HdRetainedSceneIndex::AddedPrimEntries entries;
+    SceneDrawFilter::Budget budget;
+    for (int index = 0; index < kMeshes; ++index) {
+        const SdfPath path("/World/b/many" + std::to_string(index));
+        entries.push_back({ path, HdPrimTypeTokens->mesh, someData() });
+        budget.hidden.insert(path);
+    }
+    scene->AddPrims(entries);
+    filter->setBudgetBound(true);
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_EQ(std::size_t(kMeshes), recorder.invisible.size());
+    EXPECT_EQ(std::size_t(kMeshes), filter->getBudgetHiddenCount());
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+    EXPECT_EQ(0u, recorder.addedEntries);
+
+    budget.hidden.erase(SdfPath("/World/b/many7"));
+    budget.hidden.insert(SdfPath("/World/c"));
+    filter->applyBudget(budget);
+
+    EXPECT_EQ((PathSet { "/World/b/many7" }), recorder.shows);
+    EXPECT_EQ((PathSet { "/World/c" }), recorder.invisible);
+    EXPECT_TRUE(recorder.dirtied.empty());
+    EXPECT_TRUE(recorder.removed.empty());
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+}
+
 TEST_F(SceneDrawFilterTest, AResultTurnsDemotedCulledAndFractionedOutInstancesOff)
 {
     SceneViewBudget::Result result;
@@ -1754,6 +1795,42 @@ TEST_F(SceneDrawFilterTest, AResultTurnsDemotedCulledAndFractionedOutInstancesOf
     ASSERT_EQ(1u, budget.instances.count(SdfPath("/World/pi")));
     EXPECT_EQ((std::vector<bool> { false, true, true, true, false }), budget.instances.at(SdfPath("/World/pi")));
     EXPECT_TRUE(SceneDrawFilter::budgetFrom(SceneViewBudget::Result(), std::vector<SceneViewBudget::Unit>()).empty());
+}
+
+TEST_F(SceneDrawFilterTest, AResultOfManyInstancersTurnsOffEachOnesInstancesAlone)
+{
+    SceneViewBudget::Result result;
+    result.valid = true;
+    const std::size_t large = 70000;
+    SceneViewBudget::InstancerResult& wide = result.instancers[SdfPath("/World/wide")];
+    wide.demoted.assign(large, false);
+    wide.demoted[3] = true;
+    wide.demoted[large - 1] = true;
+    SceneViewBudget::InstancerResult& kept = result.instancers[SdfPath("/World/kept")];
+    kept.kept.assign(10, true);
+    for (int at = 0; at < 50; ++at) {
+        SceneViewBudget::InstancerResult& small = result.instancers[SdfPath("/World/s" + std::to_string(at))];
+        small.culled.assign(5, false);
+        small.culled[std::size_t(at % 5)] = true;
+    }
+
+    const SceneDrawFilter::Budget budget = SceneDrawFilter::budgetFrom(result, std::vector<SceneViewBudget::Unit>());
+
+    EXPECT_EQ(51u, budget.instances.size());
+    EXPECT_EQ(0u, budget.instances.count(SdfPath("/World/kept")));
+    ASSERT_EQ(1u, budget.instances.count(SdfPath("/World/wide")));
+    const std::vector<bool>& off = budget.instances.at(SdfPath("/World/wide"));
+    ASSERT_EQ(large, off.size());
+    EXPECT_EQ(2, std::count(off.begin(), off.end(), true));
+    EXPECT_TRUE(off[3]);
+    EXPECT_TRUE(off[large - 1]);
+    for (int at = 0; at < 50; ++at) {
+        std::vector<bool> expected(5, false);
+        expected[std::size_t(at % 5)] = true;
+        const SdfPath path("/World/s" + std::to_string(at));
+        ASSERT_EQ(1u, budget.instances.count(path)) << at;
+        EXPECT_EQ(expected, budget.instances.at(path)) << at;
+    }
 }
 
 TEST_F(SceneDrawFilterTest, AFractionedMeshOmitsItsHashedFacesThroughAnInvisibleSubset)
@@ -4086,4 +4163,100 @@ TEST(SceneDisplayOverrideChecker, TheCheckerCopyReadsThreeComponentAndDoubleCoor
     EXPECT_EQ(VtVec2fArray { GfVec2f(0.125f, 0.375f) }, indexedValue.UncheckedGet<VtVec2fArray>());
     ASSERT_TRUE(indexed.GetIndices() != nullptr);
     EXPECT_EQ(indices, indexed.GetIndices()->GetTypedValue(0.f));
+}
+
+TEST_F(SceneDrawFilterTest, AnInstancersMaskIsComposedOncePerChangeAndTheBudgetCountFollowsEachApply)
+{
+    addPointInstancer(scene, { true, true, false, true });
+    scene->AddPrims({ { SdfPath("/World/other"), HdPrimTypeTokens->instancer, HdRetainedContainerDataSource::New(HdInstancerTopologySchema::GetSchemaToken(), HdInstancerTopologySchema::Builder().Build()) } });
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.instances[SdfPath("/World/pi")] = { false, true, false, true };
+    filter->applyBudget(budget);
+    EXPECT_EQ(2u, filter->getBudgetMaskedInstanceCount());
+
+    EXPECT_EQ((std::vector<bool> { true, false, false, false }), maskOf(*filter, "/World/pi"));
+    const unsigned long long composed = filter->getMasksComposed();
+    EXPECT_EQ((std::vector<bool> { true, false, false, false }), maskOf(*filter, "/World/pi"));
+    EXPECT_EQ(composed, filter->getMasksComposed());
+
+    budget.instances[SdfPath("/World/pi")] = { true, false, false, false };
+    filter->applyBudget(budget);
+    EXPECT_EQ(1u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ((std::vector<bool> { false, true, false, true }), maskOf(*filter, "/World/pi"));
+    EXPECT_GT(filter->getMasksComposed(), composed);
+
+    budget.instances[SdfPath("/World/other")] = { true, true, true };
+    filter->applyBudget(budget);
+    EXPECT_EQ(4u, filter->getBudgetMaskedInstanceCount());
+
+    budget.instances.erase(SdfPath("/World/pi"));
+    filter->applyBudget(budget);
+    EXPECT_EQ(3u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ((std::vector<bool> { true, true, false, true }), maskOf(*filter, "/World/pi"));
+
+    filter->clearBudget();
+    EXPECT_EQ(0u, filter->getBudgetMaskedInstanceCount());
+}
+
+namespace {
+class DirtyLocatorLog
+    : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        for (const DirtiedPrimEntry& entry : entries) {
+            locators[entry.primPath.GetString()].insert(entry.dirtyLocators);
+        }
+    }
+
+    void PrimsRenamed(const HdSceneIndexBase& /*sender*/,
+                      const RenamedPrimEntries& /*entries*/) override
+    {
+    }
+
+    std::map<std::string, HdDataSourceLocatorSet> locators;
+};
+} // anon namespace
+
+// Storm re-syncs an rprim's material only for material, binding or primvar dirties, so a budget that
+// stays within visibility and the instancer's mask leaves every material as it was.
+TEST_F(SceneDrawFilterTest, ABudgetDirtiesOnlyVisibilityAndTheInstanceMask)
+{
+    addPointInstancer(scene, { true, true, false, true });
+    filter->setBudgetBound(true);
+    DirtyLocatorLog log;
+    filter->AddObserver(HdSceneIndexObserverPtr(&log));
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/c"));
+    budget.instances[SdfPath("/World/pi")] = { false, true, false, true };
+
+    filter->applyBudget(budget);
+    filter->clearBudget();
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&log));
+
+    const HdDataSourceLocatorSet allowed {
+        HdVisibilitySchema::GetDefaultLocator(),
+        HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->mask),
+    };
+    EXPECT_EQ(1u, log.locators.count("/World/c"));
+    EXPECT_EQ(1u, log.locators.count("/World/pi"));
+    for (const auto& prim : log.locators) {
+        for (const HdDataSourceLocator& locator : prim.second) {
+            EXPECT_TRUE(allowed.Contains(locator)) << prim.first << " " << locator.GetString();
+        }
+        EXPECT_FALSE(prim.second.Intersects(HdMaterialBindingsSchema::GetDefaultLocator())) << prim.first;
+        EXPECT_FALSE(prim.second.Intersects(HdPrimvarsSchema::GetDefaultLocator())) << prim.first;
+    }
 }

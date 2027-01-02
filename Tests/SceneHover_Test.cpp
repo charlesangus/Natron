@@ -234,3 +234,49 @@ TEST(SceneHoverThrottle, ABusyPickIsTriedAgainAfterAnInterval)
     EXPECT_EQ(throttle.retryDelay(0), 50);
     EXPECT_TRUE(throttle.isOwed()) << "the pick stays owed until it runs";
 }
+
+TEST(ScenePickPass, AColdPassIsBuiltOffTheMainThreadFirst)
+{
+    ScenePickPassState pass;
+
+    EXPECT_FALSE(pass.isCold()) << "with no engine there is no pass to build";
+    pass.changed();
+    ASSERT_TRUE(pass.isCold()) << "a new engine has built no pick pass";
+    EXPECT_EQ(scenePickPassAction(true, pass.isCold(), false), eScenePickPassWarm) << "the first hover or click starts a pick nobody waits for";
+    EXPECT_EQ(scenePickPassAction(true, pass.isCold(), true), eScenePickPassWait) << "picks while it runs come back busy, not queued behind it";
+
+    pass.built(pass.epoch());
+    EXPECT_FALSE(pass.isCold());
+    EXPECT_EQ(scenePickPassAction(true, pass.isCold(), false), eScenePickPassPick) << "once built, a pick runs and is waited for";
+}
+
+TEST(ScenePickPass, ABudgetAppliedMakesThePassColdAgain)
+{
+    ScenePickPassState pass;
+
+    pass.changed();
+    pass.built(pass.epoch());
+    pass.changed();
+    EXPECT_TRUE(pass.isCold()) << "a budget changes what draws, and the batches with it";
+    EXPECT_EQ(scenePickPassAction(true, pass.isCold(), false), eScenePickPassWarm);
+}
+
+TEST(ScenePickPass, APickFromBeforeAChangeLeavesThePassCold)
+{
+    ScenePickPassState pass;
+
+    pass.changed();
+    const unsigned long long before = pass.epoch();
+    pass.changed();
+    pass.built(before);
+    EXPECT_TRUE(pass.isCold());
+
+    pass.built(pass.epoch());
+    pass.built(before);
+    EXPECT_FALSE(pass.isCold()) << "a late report of an older pick does not undo a newer one";
+}
+
+TEST(ScenePickPass, WithoutARenderThreadThePickRuns)
+{
+    EXPECT_EQ(scenePickPassAction(false, true, false), eScenePickPassPick) << "the engine is the widget's: nothing else can build the pass";
+}

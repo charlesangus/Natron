@@ -196,6 +196,83 @@ SceneDrawTiming::enabledByEnvironment()
     return value && (std::strcmp(value, "1") == 0);
 }
 
+bool
+SceneDrawTiming::profileEnabled()
+{
+    static const bool enabled = []() {
+        const char* value = std::getenv("NATRON_BUDGET_PROFILE");
+
+        return value && (std::strcmp(value, "1") == 0);
+    }();
+
+    return enabled;
+}
+
+namespace {
+std::mutex s_profileMutex;
+std::map<std::string, SceneDrawTiming::ProfileSpan> s_profileSpans;
+}
+
+void
+SceneDrawTiming::noteProfileSpan(const char* name,
+                                 double ms)
+{
+    std::lock_guard<std::mutex> lock(s_profileMutex);
+    ProfileSpan& span = s_profileSpans[name];
+    span.lastMs = ms;
+    span.maxMs = (std::max)(span.maxMs, ms);
+    span.totalMs += ms;
+    ++span.count;
+}
+
+std::map<std::string, SceneDrawTiming::ProfileSpan>
+SceneDrawTiming::profileSpans()
+{
+    std::lock_guard<std::mutex> lock(s_profileMutex);
+
+    return s_profileSpans;
+}
+
+void
+SceneDrawTiming::noteHydraFrame()
+{
+    if (!profileEnabled()) {
+        return;
+    }
+    // HdPerfLog counters only accumulate while enabled; stopTrace leaves it on under profiling.
+    static std::once_flag enabled;
+    std::call_once(enabled, []() { HdPerfLog::GetInstance().Enable(); });
+
+    static const struct {
+        const char* counter;
+        const char* span;
+        bool cumulative;
+    } kFrameCounters[] = {
+        { "totalItemCount", "count_hydraDrawItems", false },
+        { "itemsDrawn", "count_hydraItemsDrawn", false },
+        { "drawBatches", "count_hydraDrawBatches", false },
+        { "drawCalls", "count_hydraDrawCalls", false },
+        { "drawItemsFetched", "count_hydraDrawItemsFetched", true },
+        { "rebuildBatches", "count_hydraRebuildBatches", true },
+        { "gpuMemoryUsed", "count_hydraGpuMemoryBytes", false },
+    };
+    static std::mutex previousMutex;
+    static std::map<std::string, double> previous;
+
+    HdPerfLog& log = HdPerfLog::GetInstance();
+    for (const auto& entry : kFrameCounters) {
+        double value = log.GetCounter(TfToken(entry.counter));
+        if (entry.cumulative) {
+            std::lock_guard<std::mutex> lock(previousMutex);
+            double& before = previous[entry.counter];
+            const double now = value;
+            value = now - before;
+            before = now;
+        }
+        noteProfileSpan(entry.span, value);
+    }
+}
+
 struct SceneDrawTiming::TraceResult {
     bool threadFound = false;
     std::map<std::string, double> stagesMs;
@@ -211,7 +288,9 @@ SceneDrawTiming::~SceneDrawTiming()
     }
     if (_tracing) {
         TraceCollector::GetInstance().SetEnabled(false);
-        HdPerfLog::GetInstance().Disable();
+        if (!profileEnabled()) {
+            HdPerfLog::GetInstance().Disable();
+        }
         traceHeld = false;
     }
 }
@@ -321,7 +400,9 @@ SceneDrawTiming::stopTrace(Record* record)
 {
     TraceCollector::GetInstance().SetEnabled(false);
     record->counterValues = readCounters();
-    HdPerfLog::GetInstance().Disable();
+    if (!profileEnabled()) {
+        HdPerfLog::GetInstance().Disable();
+    }
     for (const auto& value : record->counterValues) {
         record->counterDeltas[value.first] = value.second - _countersAtStart[value.first];
     }

@@ -25,12 +25,17 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1225,6 +1230,131 @@ TEST(SceneDrawBoxes, DemotedInstancesTooSmallToSeeApartShareABudgetBox)
     EXPECT_EQ(hit.instance, 0u);
 }
 
+// One draw takes every range, so each maps the unit cube: an instance's rows carry its
+// prototype's box, a flat one keeping a sliver of thickness for picking.
+TEST(SceneDrawBoxes, BudgetBoxRowsFoldThePrototypeBoxSoEveryRangeIsTheUnitCube)
+{
+    std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+    SceneDrawBoxes::Prototype flat;
+    flat.path = SdfPath("/World/Instancer/Prototypes/Card");
+    flat.min = GfVec3f(-2, -1, 0);
+    flat.max = GfVec3f(2, 3, 0);
+    flat.bounded = true;
+    flat.faces = 2;
+    SceneDrawBoxes::Prototype offset;
+    offset.path = SdfPath("/World/Instancer/Prototypes/Crate");
+    offset.min = GfVec3f(0, 0, 0);
+    offset.max = GfVec3f(1, 2, 3);
+    offset.bounded = true;
+    offset.faces = 6;
+    instances->prototypes.push_back(flat);
+    instances->prototypes.push_back(offset);
+    instances->protoIndices.push_back(0);
+    instances->positions.push_back(GfVec3f(0, 0, -1));
+    instances->scales.push_back(GfVec3f(2, 2, 2));
+    instances->protoIndices.push_back(1);
+    instances->positions.push_back(GfVec3f(5, 0, -2));
+    instances->scales.push_back(GfVec3f(1, 1, 1));
+    SceneDrawBoxes::Unit unit;
+    unit.path = SdfPath("/World/Instancer");
+    unit.bounded = true;
+    unit.faces = 8;
+    unit.instances = instances;
+    const std::vector<SceneDrawBoxes::Unit> units { unit };
+    SceneViewBudget::Result result;
+    result.valid = true;
+    SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+    record.demoted.assign(2, true);
+    record.demotedCount = 2;
+
+    SceneDrawBoxes::BudgetBoxSet set;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &set));
+    ASSERT_TRUE(set.clusters.empty());
+    ASSERT_EQ(set.groups.size(), 2u);
+    std::size_t groupRanges = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        EXPECT_TRUE(range.bounded);
+        EXPECT_EQ(range.min, GfVec3f(0.f));
+        EXPECT_EQ(range.max, GfVec3f(1.f));
+        if (range.kind != SceneDrawBoxes::eBudgetBoxRangeGroup) {
+            continue;
+        }
+        ++groupRanges;
+        ASSERT_EQ(range.count, 1u);
+        const float* r = &set.rows[range.first * 12];
+        const GfVec3d low(r[9], r[10], r[11]);
+        const GfVec3d high = low + GfVec3d(r[0], r[1], r[2]) + GfVec3d(r[3], r[4], r[5]) + GfVec3d(r[6], r[7], r[8]);
+        const SceneDrawBoxes::BudgetBoxGroup& group = set.groups[range.at];
+        if (group.prototype == flat.path) {
+            EXPECT_TRUE(GfIsClose(low, GfVec3d(-4, -2, -1), 1e-4)) << low;
+            EXPECT_TRUE(GfIsClose(high, GfVec3d(4, 6, -1), 1e-4)) << high;
+            EXPECT_GT(GfVec3d(r[6], r[7], r[8]).GetLength(), 0.);
+        } else {
+            EXPECT_EQ(group.prototype, offset.path);
+            EXPECT_TRUE(GfIsClose(low, GfVec3d(5, 0, -2), 1e-5)) << low;
+            EXPECT_TRUE(GfIsClose(high, GfVec3d(6, 2, 1), 1e-5)) << high;
+        }
+    }
+    EXPECT_EQ(groupRanges, 2u);
+
+    // The flat box still picks, where it lies.
+    SceneDrawBoxes::BudgetBoxHit hit;
+    ASSERT_TRUE(SceneDrawBoxes::pickBudgetBox(set, viewProjection(), 100, 100, GfVec2d(50, 50), 4., false, &hit));
+    EXPECT_TRUE(hit.isInstance);
+    EXPECT_EQ(hit.path, flat.path);
+    EXPECT_EQ(hit.instance, 0u);
+    EXPECT_NEAR(hit.point[2], -1., 1e-3);
+}
+
+// A bounded prototype of no extent stays a box, as zero rows would make it a marker.
+TEST(SceneDrawBoxes, ABudgetBoxFlatOnEveryAxisKeepsRowsThatAreNoMarker)
+{
+    std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+    SceneDrawBoxes::Prototype point;
+    point.path = SdfPath("/World/Instancer/Prototypes/Point");
+    point.min = GfVec3f(1, 2, 3);
+    point.max = GfVec3f(1, 2, 3);
+    point.bounded = true;
+    point.faces = 1;
+    instances->prototypes.push_back(point);
+    instances->protoIndices.push_back(0);
+    instances->positions.push_back(GfVec3f(0, 0, -1));
+    instances->scales.push_back(GfVec3f(1, 1, 1));
+    SceneDrawBoxes::Unit unit;
+    unit.path = SdfPath("/World/Instancer");
+    unit.bounded = true;
+    unit.faces = 1;
+    unit.instances = instances;
+    const std::vector<SceneDrawBoxes::Unit> units { unit };
+    SceneViewBudget::Result result;
+    result.valid = true;
+    SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+    record.demoted.assign(1, true);
+    record.demotedCount = 1;
+
+    // Without a camera nothing clusters, which a box of no extent otherwise always would.
+    SceneDrawBoxes::Camera camera;
+    SceneDrawBoxes::BudgetBoxSet set;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, []() { return false; }, &set));
+    ASSERT_TRUE(set.clusters.empty());
+    ASSERT_EQ(set.groups.size(), 1u);
+    std::size_t groupRanges = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        if (range.kind != SceneDrawBoxes::eBudgetBoxRangeGroup) {
+            continue;
+        }
+        ++groupRanges;
+        EXPECT_TRUE(range.bounded);
+        ASSERT_EQ(range.count, 1u);
+        const float* r = &set.rows[range.first * 12];
+        for (int axis = 0; axis < 3; ++axis) {
+            EXPECT_GT(GfVec3d(r[axis * 3], r[axis * 3 + 1], r[axis * 3 + 2]).GetLength(), 0.) << axis;
+        }
+        EXPECT_TRUE(GfIsClose(GfVec3d(r[9], r[10], r[11]), GfVec3d(1, 2, 2), 1e-4));
+    }
+    EXPECT_EQ(groupRanges, 1u);
+}
+
 TEST(SceneDrawBoxes, TheOrderPutsWhatCoversMoreOfTheViewFirstAndTheNearerOfTwoThatCoverNothing)
 {
     SceneDrawBoxes::List list;
@@ -1614,4 +1744,553 @@ TEST(SceneDrawBoxes, TheUnitsCountTheNativeGeometryWithoutAStage)
     EXPECT_EQ(units->units.size(), 2u);
     EXPECT_NE(unitOf(units, "/geo/a"), nullptr);
     EXPECT_NE(unitOf(units, "/geo/b"), nullptr);
+}
+
+namespace {
+// count instancers of perInstancer instances, from just in front of the eye out past where an
+// instance is too small to draw apart, each with two prototypes.
+std::vector<SceneDrawBoxes::Unit>
+budgetCrowd(int count,
+            int perInstancer)
+{
+    std::vector<SceneDrawBoxes::Unit> units;
+    for (int at = 0; at < count; ++at) {
+        std::shared_ptr<SceneDrawBoxes::Instances> instances = std::make_shared<SceneDrawBoxes::Instances>();
+        for (int kind = 0; kind < 2; ++kind) {
+            SceneDrawBoxes::Prototype prototype;
+            prototype.path = SdfPath("/World/I" + std::to_string(at) + "/Prototypes/P" + std::to_string(kind));
+            prototype.min = GfVec3f(-0.1f);
+            prototype.max = GfVec3f(0.1f);
+            prototype.bounded = (kind == 0);
+            prototype.faces = 6;
+            instances->prototypes.push_back(prototype);
+        }
+        const float depth = 95.f * float(at) / float(count);
+        for (int index = 0; index < perInstancer; ++index) {
+            instances->protoIndices.push_back(index % 3 == 0 ? 1 : 0);
+            instances->positions.push_back(GfVec3f(float(index % 40) * 0.3f - 6.f, float(index / 40 % 20) * 0.3f - 3.f, -depth));
+        }
+        SceneDrawBoxes::Unit unit;
+        unit.path = SdfPath("/World/I" + std::to_string(at));
+        unit.bounded = true;
+        unit.faces = 6 * U64(perInstancer);
+        unit.instances = instances;
+        units.push_back(unit);
+        if (at % 7 == 0) {
+            SceneDrawBoxes::Unit gprim;
+            gprim.path = SdfPath("/World/G" + std::to_string(at));
+            gprim.min = GfVec3f(0.f, 0.f, -depth);
+            gprim.max = GfVec3f(1.f, 1.f, 1.f - depth);
+            gprim.bounded = true;
+            gprim.faces = 12;
+            gprim.mesh = true;
+            units.push_back(gprim);
+        }
+    }
+
+    return units;
+}
+
+// Every instance and gprim demoted.
+SceneViewBudget::Result
+allDemoted(const std::vector<SceneDrawBoxes::Unit>& units)
+{
+    SceneViewBudget::Result result;
+    result.valid = true;
+    for (const SceneDrawBoxes::Unit& unit : units) {
+        if (!unit.instances) {
+            result.demoted.insert(unit.path);
+            continue;
+        }
+        SceneViewBudget::InstancerResult& record = result.instancers[unit.path];
+        record.demoted.assign(unit.instances->size(), true);
+        record.demotedCount = unit.instances->size();
+    }
+
+    return result;
+}
+
+void
+expectSameBoxes(const SceneDrawBoxes::BudgetBoxSet& a,
+                const SceneDrawBoxes::BudgetBoxSet& b,
+                const std::string& build)
+{
+    EXPECT_EQ(a.instanceCount, b.instanceCount) << build;
+    ASSERT_EQ(a.boxes.size(), b.boxes.size()) << build;
+    for (std::size_t at = 0; at < a.boxes.size(); ++at) {
+        EXPECT_EQ(a.boxes[at].path, b.boxes[at].path) << build;
+        EXPECT_EQ(a.boxes[at].min, b.boxes[at].min) << build;
+        EXPECT_EQ(a.boxes[at].max, b.boxes[at].max) << build;
+        EXPECT_EQ(a.boxes[at].kind, b.boxes[at].kind) << build;
+    }
+    ASSERT_EQ(a.groups.size(), b.groups.size()) << build;
+    for (std::size_t at = 0; at < a.groups.size(); ++at) {
+        EXPECT_EQ(a.groups[at].instancer, b.groups[at].instancer) << build;
+        EXPECT_EQ(a.groups[at].prototype, b.groups[at].prototype) << build;
+        EXPECT_EQ(a.groups[at].indices, b.groups[at].indices) << build << " group " << at;
+    }
+    ASSERT_EQ(a.clusters.size(), b.clusters.size()) << build;
+    for (std::size_t at = 0; at < a.clusters.size(); ++at) {
+        EXPECT_EQ(a.clusters[at].instancer, b.clusters[at].instancer) << build;
+        EXPECT_EQ(a.clusters[at].prototype, b.clusters[at].prototype) << build;
+        EXPECT_EQ(a.clusters[at].instance, b.clusters[at].instance) << build;
+        EXPECT_EQ(a.clusters[at].count, b.clusters[at].count) << build;
+        EXPECT_EQ(a.clusters[at].row, b.clusters[at].row) << build;
+    }
+    ASSERT_EQ(a.ranges.size(), b.ranges.size()) << build;
+    for (std::size_t at = 0; at < a.ranges.size(); ++at) {
+        EXPECT_EQ(a.ranges[at].kind, b.ranges[at].kind) << build;
+        EXPECT_EQ(a.ranges[at].first, b.ranges[at].first) << build;
+        EXPECT_EQ(a.ranges[at].count, b.ranges[at].count) << build;
+        EXPECT_EQ(a.ranges[at].min, b.ranges[at].min) << build;
+        EXPECT_EQ(a.ranges[at].max, b.ranges[at].max) << build;
+        EXPECT_EQ(a.ranges[at].bounded, b.ranges[at].bounded) << build;
+        EXPECT_EQ(a.ranges[at].at, b.ranges[at].at) << build;
+    }
+    EXPECT_TRUE(a.rows == b.rows) << build;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, BudgetBoxesFromTheCacheAreThoseOfAFullBuildOverASequenceOfStops)
+{
+    std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(30, 800);
+    SceneViewBudget::Settings settings;
+    settings.limit = 40000;
+    settings.cullDistance = 90.;
+    settings.fractionDistance = 30.;
+    settings.fractionPercent = 50.;
+    SceneDrawBoxes::Camera moved = budgetCamera();
+    GfFrustum frustum;
+    frustum.SetPosition(GfVec3d(1, 0.5, 12));
+    frustum.SetPerspective(60., 1., 1., 100.);
+    moved.eye = GfVec3d(1, 0.5, 12);
+    moved.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
+    const std::vector<SceneDrawBoxes::Camera> cameras { budgetCamera(), budgetCamera(), budgetCamera(), moved, moved, budgetCamera() };
+    const auto never = []() { return false; };
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet last;
+    SceneViewBudget::Result solved;
+    bool clustered = false;
+    for (std::size_t stop = 0; stop < cameras.size(); ++stop) {
+        if (stop == 2) {
+            units[4] = budgetCrowd(30, 500)[4];
+        }
+        solved = SceneViewBudget::solve(units, cameras[stop], settings, solved);
+        ASSERT_TRUE(solved.valid);
+        SceneDrawBoxes::BudgetBoxSet full;
+        ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(solved, units, cameras[stop], never, &full));
+        SceneDrawBoxes::BudgetBoxSet next;
+        ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(solved, units, cameras[stop], never, &next, &cache, &last));
+        expectSameBoxes(full, next, "stop " + std::to_string(stop));
+        EXPECT_FALSE(next.groups.empty()) << stop;
+        clustered = clustered || !next.clusters.empty();
+        if (stop == 1) {
+            EXPECT_EQ(cache.evaluated(), 0u);
+        }
+        last = std::move(next);
+    }
+    EXPECT_TRUE(clustered);
+}
+
+TEST(SceneDrawBoxes, ABuildWithOnePercentOfTheInstancesChangedPlacesOnlyThose)
+{
+    std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(100, 1000);
+    const auto never = []() { return false; };
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet first;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCamera(), never, &first, &cache, nullptr));
+    EXPECT_EQ(cache.evaluated(), 100000u);
+    EXPECT_EQ(cache.reused(), 0u);
+    EXPECT_EQ(first.instanceCount, 100000u);
+
+    units[37] = budgetCrowd(100, 1000)[37];
+    const SceneViewBudget::Result result = allDemoted(units);
+    SceneDrawBoxes::BudgetBoxSet second;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), never, &second, &cache, &first));
+    EXPECT_EQ(cache.evaluated(), 1000u);
+    EXPECT_EQ(cache.reused(), 99000u);
+    SceneDrawBoxes::BudgetBoxSet full;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), never, &full));
+    expectSameBoxes(full, second, "second");
+
+    // Against a set the cache was not made for, everything is placed again.
+    SceneDrawBoxes::BudgetBoxSet third;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), never, &third, &cache, &first));
+    EXPECT_EQ(cache.evaluated(), 100000u);
+    expectSameBoxes(full, third, "third");
+}
+
+TEST(SceneDrawBoxes, TheRowsOfReusedInstancersAreCopiesOfThePreviousSetsRows)
+{
+    std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(100, 1000);
+    const auto never = []() { return false; };
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet first;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCamera(), never, &first, &cache, nullptr));
+    EXPECT_TRUE(first.rowCopies.empty());
+    EXPECT_EQ(first.copiedFrom, 0u);
+
+    units[37] = budgetCrowd(100, 1000)[37];
+    SceneDrawBoxes::BudgetBoxSet second;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCamera(), never, &second, &cache, &first));
+    EXPECT_EQ(second.copiedFrom, first.build);
+    ASSERT_FALSE(second.rowCopies.empty());
+    const std::size_t rowFloats = 12;
+    const std::size_t firstRows = first.rows.size() / rowFloats;
+    const std::size_t secondRows = second.rows.size() / rowFloats;
+    std::size_t copied = 0;
+    std::size_t lastEnd = 0;
+    for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : second.rowCopies) {
+        EXPECT_GE(copy.to, lastEnd);
+        ASSERT_LE(copy.from + copy.count, firstRows);
+        ASSERT_LE(copy.to + copy.count, secondRows);
+        EXPECT_TRUE(std::equal(first.rows.begin() + copy.from * rowFloats, first.rows.begin() + (copy.from + copy.count) * rowFloats,
+                               second.rows.begin() + copy.to * rowFloats));
+        lastEnd = copy.to + copy.count;
+        copied += copy.count;
+    }
+    // Every group row but those of the one instancer changed is a copy.
+    std::size_t reusedGroupRows = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : second.ranges) {
+        if ((range.kind == SceneDrawBoxes::eBudgetBoxRangeGroup) && (second.groups[range.at].instancer != units[37].path)) {
+            reusedGroupRows += range.count;
+        }
+    }
+    EXPECT_GT(reusedGroupRows, 0u);
+    EXPECT_GE(copied, reusedGroupRows);
+    // The instancer placed again has the same instances, so its rows have twins too.
+    EXPECT_EQ(copied, secondRows);
+    // Reused instancers next to one another in both sets take one copy between them.
+    EXPECT_LE(second.rowCopies.size(), 2u);
+}
+
+TEST(SceneDrawBoxes, AStaleBuildStopsAndLeavesTheCacheToTheSetItWasMadeFor)
+{
+    const std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(20, 1000);
+    const SceneViewBudget::Result result = allDemoted(units);
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet first;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &first, &cache, nullptr));
+    std::atomic<int> asked { 0 };
+    SceneDrawBoxes::BudgetBoxSet stale;
+    EXPECT_FALSE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), [&asked]() { return ++asked > 2; }, &stale, &cache, &first));
+
+    SceneDrawBoxes::BudgetBoxSet next;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCamera(), []() { return false; }, &next, &cache, &first));
+    expectSameBoxes(first, next, "after a stale build");
+    EXPECT_GT(cache.reused(), 0u);
+}
+
+namespace {
+SceneDrawBoxes::Camera
+budgetCameraAt(const GfVec3d& eye)
+{
+    GfFrustum frustum;
+    frustum.SetPosition(eye);
+    frustum.SetPerspective(60., 1., 1., 200.);
+    SceneDrawBoxes::Camera camera;
+    camera.eye = eye;
+    camera.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
+    camera.valid = true;
+
+    return camera;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, AMovedCameraReusesTheInstancersItClustersAlikeAndMatchesAFullBuild)
+{
+    const std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(30, 800);
+    const SceneViewBudget::Result result = allDemoted(units);
+    const auto never = []() { return false; };
+    const std::size_t instancers = 30;
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet first;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, budgetCameraAt(GfVec3d(0, 0, 10)), never, &first, &cache, nullptr));
+    EXPECT_EQ(cache.unitsEvaluated(), instancers);
+    EXPECT_EQ(cache.unitsReused(), 0u);
+    EXPECT_FALSE(first.clusters.empty());
+
+    // A small move leaves each prototype of the farther instancers clustered as it was, the bounded
+    // ones apart and the unbounded ones at one level; the nearest spans two levels and is placed again.
+    const SceneDrawBoxes::Camera nudged = budgetCameraAt(GfVec3d(0.05, 0, 10));
+    SceneDrawBoxes::BudgetBoxSet second;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, nudged, never, &second, &cache, &first));
+    EXPECT_EQ(cache.unitsEvaluated() + cache.unitsReused(), instancers);
+    EXPECT_GT(cache.unitsReused(), 0u);
+    EXPECT_GT(cache.unitsEvaluated(), 0u);
+    SceneDrawBoxes::BudgetBoxSet full;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, nudged, never, &full));
+    expectSameBoxes(full, second, "nudged");
+
+    // Twice as far, the far instancers' cells are a level up and are placed again.
+    const SceneDrawBoxes::Camera away = budgetCameraAt(GfVec3d(0, 0, 100));
+    SceneDrawBoxes::BudgetBoxSet third;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, away, never, &third, &cache, &second));
+    EXPECT_GT(cache.unitsEvaluated(), 0u);
+    EXPECT_EQ(cache.unitsEvaluated() + cache.unitsReused(), instancers);
+    SceneDrawBoxes::BudgetBoxSet fullAway;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, away, never, &fullAway));
+    expectSameBoxes(fullAway, third, "away");
+}
+
+namespace {
+typedef std::array<std::uint32_t, 12> BudgetRowBits;
+
+BudgetRowBits
+budgetRowBits(const std::vector<float>& rows,
+              std::size_t row)
+{
+    BudgetRowBits bits;
+    std::memcpy(bits.data(), rows.data() + row * 12, sizeof(bits));
+
+    return bits;
+}
+
+// Fills a buffer as the viewport's upload does, set's row copies taken from drawn's rows and the
+// rest from set's, and checks it ends up as set's rows: the rows uploaded.
+std::size_t
+uploadAsTheViewportDoes(const SceneDrawBoxes::BudgetBoxSet& set,
+                        const SceneDrawBoxes::BudgetBoxSet& drawn,
+                        const std::string& stop)
+{
+    const std::size_t rowFloats = 12;
+    const std::size_t rows = set.rows.size() / rowFloats;
+    std::vector<float> buffer(set.rows.size(), -1.f);
+    const bool copies = SceneDrawBoxes::rowCopiesFrom(set, &drawn);
+    if (copies) {
+        for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : set.rowCopies) {
+            std::copy(drawn.rows.begin() + copy.from * rowFloats, drawn.rows.begin() + (copy.from + copy.count) * rowFloats,
+                      buffer.begin() + copy.to * rowFloats);
+        }
+    }
+    const std::vector<SceneDrawBoxes::BudgetBoxRowCopy> none;
+    std::size_t uploaded = 0;
+    std::size_t row = 0;
+    for (;;) {
+        std::size_t first = 0, end = 0;
+        SceneDrawBoxes::nextRowsToUpload(copies ? set.rowCopies : none, row, rows, &first, &end);
+        if (first >= rows) {
+            break;
+        }
+        EXPECT_GT(end, first) << stop;
+        if (end <= first) {
+            break;
+        }
+        std::copy(set.rows.begin() + first * rowFloats, set.rows.begin() + end * rowFloats, buffer.begin() + first * rowFloats);
+        uploaded += end - first;
+        row = end;
+    }
+    EXPECT_TRUE(buffer == set.rows) << stop;
+
+    return uploaded;
+}
+
+// The rows of set with no twin, bit for bit, among drawn's.
+std::size_t
+rowsWithoutTwins(const SceneDrawBoxes::BudgetBoxSet& set,
+                 const SceneDrawBoxes::BudgetBoxSet& drawn)
+{
+    std::set<BudgetRowBits> known;
+    for (std::size_t row = 0; row < drawn.rows.size() / 12; ++row) {
+        known.insert(budgetRowBits(drawn.rows, row));
+    }
+    std::size_t without = 0;
+    for (std::size_t row = 0; row < set.rows.size() / 12; ++row) {
+        without += known.count(budgetRowBits(set.rows, row)) ? 0 : 1;
+    }
+
+    return without;
+}
+
+std::size_t
+clusterRows(const SceneDrawBoxes::BudgetBoxSet& set)
+{
+    std::size_t rows = 0;
+    for (const SceneDrawBoxes::BudgetBoxRange& range : set.ranges) {
+        rows += (range.kind == SceneDrawBoxes::eBudgetBoxRangeClusters) ? range.count : 0;
+    }
+
+    return rows;
+}
+} // anon namespace
+
+// Each stop builds against the set of the stop before it with the one cache, as the worker does,
+// and uploads against the set drawn, as the viewport does.
+TEST(SceneDrawBoxes, AStopUploadsOnlyTheRowsWithoutATwinInTheDrawnSetClustersIncluded)
+{
+    std::vector<SceneDrawBoxes::Unit> units = budgetCrowd(30, 800);
+    const auto never = []() { return false; };
+    SceneDrawBoxes::BudgetBoxCache cache;
+    SceneDrawBoxes::BudgetBoxSet drawn;
+    ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(allDemoted(units), units, budgetCameraAt(GfVec3d(0, 0, 10)), never, &drawn, &cache, nullptr));
+    ASSERT_GT(clusterRows(drawn), 0u);
+    EXPECT_TRUE(drawn.rowCopies.empty());
+    EXPECT_EQ(uploadAsTheViewportDoes(drawn, SceneDrawBoxes::BudgetBoxSet(), "first"), drawn.rows.size() / 12);
+
+    struct Stop {
+        GfVec3d eye;
+        int changed;
+    };
+    const std::vector<Stop> stops { { GfVec3d(0.05, 0, 10), -1 }, { GfVec3d(0.05, 0, 10), 3 }, { GfVec3d(0.05, 0, 10), -1 }, { GfVec3d(0.1, 0, 10), -1 } };
+    for (std::size_t at = 0; at < stops.size(); ++at) {
+        const std::string name = "stop " + std::to_string(at + 1);
+        if (stops[at].changed >= 0) {
+            // A depth no other instancer of the crowd has (20 would land on one), so that none of its rows has a twin.
+            units[stops[at].changed] = budgetCrowd(23, 800)[stops[at].changed];
+        }
+        const SceneViewBudget::Result result = allDemoted(units);
+        const SceneDrawBoxes::Camera camera = budgetCameraAt(stops[at].eye);
+        SceneDrawBoxes::BudgetBoxSet next;
+        ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, never, &next, &cache, &drawn));
+        SceneDrawBoxes::BudgetBoxSet full;
+        ASSERT_TRUE(SceneDrawBoxes::buildBudgetBoxes(result, units, camera, never, &full));
+        expectSameBoxes(full, next, name);
+        ASSERT_GT(clusterRows(next), 0u) << name;
+        EXPECT_EQ(next.copiedFrom, drawn.build) << name;
+        EXPECT_TRUE(SceneDrawBoxes::rowCopiesFrom(next, &drawn)) << name;
+        // A set other than the one drawn is no source.
+        EXPECT_FALSE(SceneDrawBoxes::rowCopiesFrom(next, &full)) << name;
+        const std::size_t total = next.rows.size() / 12;
+        const std::size_t uploaded = uploadAsTheViewportDoes(next, drawn, name);
+        EXPECT_EQ(uploaded, rowsWithoutTwins(next, drawn)) << name;
+        EXPECT_LT(uploaded, total) << name;
+        if (at == 0) {
+            EXPECT_GT(cache.unitsReused(), 0u) << name;
+        }
+        if (at == 1) {
+            EXPECT_NE(next.rows, drawn.rows) << name;
+            EXPECT_GT(uploaded, 0u) << name;
+        }
+        if (at == 2) {
+            // Nothing changed since the set drawn.
+            EXPECT_EQ(uploaded, 0u) << name;
+        }
+        std::size_t clusterCopied = 0;
+        for (const SceneDrawBoxes::BudgetBoxRange& range : next.ranges) {
+            if (range.kind != SceneDrawBoxes::eBudgetBoxRangeClusters) {
+                continue;
+            }
+            for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : next.rowCopies) {
+                const std::size_t low = (std::max)(copy.to, range.first);
+                const std::size_t high = (std::min)(copy.to + copy.count, range.first + range.count);
+                clusterCopied += (high > low) ? high - low : 0;
+            }
+        }
+        EXPECT_GT(clusterCopied, 0u) << name;
+        drawn = std::move(next);
+    }
+}
+
+namespace {
+// A box from min to min + size, as BudgetBoxSet::rows has it.
+std::vector<float>
+budgetRow(const GfVec3f& min,
+          float size)
+{
+    return { size, 0.f, 0.f, 0.f, size, 0.f, 0.f, 0.f, size, min[0], min[1], min[2] };
+}
+
+SceneDrawBoxes::BudgetRowShowEnum
+rowShow(const std::vector<float>& row,
+        bool asMarker = false)
+{
+    return SceneDrawBoxes::budgetRowShow(row.data(), viewProjection(), 100, 100, 6., asMarker);
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, ABudgetRowOutOfTheViewIsNotDrawnAndOneUnderAPixelOrTwoIsADot)
+{
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(-1.f), 2.f)), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(100.f, 0.f, 0.f), 1.f)), SceneDrawBoxes::eBudgetRowOffView);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f, -100.f, 0.f), 1.f)), SceneDrawBoxes::eBudgetRowOffView);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f, 0.f, 20.f), 1.f)), SceneDrawBoxes::eBudgetRowOffView);
+    // The view's right plane is at x = 5.77 at z = 0: a box across it is drawn.
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(5.5f, 0.f, -1.f), 2.f)), SceneDrawBoxes::eBudgetRowWhole);
+
+    // At 10 from the eye, a pixel of the 100-pixel view is about 0.115 across.
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.1f)), SceneDrawBoxes::eBudgetRowDot);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.001f)), SceneDrawBoxes::eBudgetRowDot);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.2f)), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(0.f), 0.001f), true), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(budgetRow(GfVec3f(100.f, 0.f, 0.f), 0.001f)), SceneDrawBoxes::eBudgetRowOffView);
+
+    // A marker's arms reach 6 pixels, about 0.69 at z = 0, past the right plane.
+    const std::vector<float> nearEdge { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 6.f, 0.f, 0.f };
+    const std::vector<float> beyond { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 8.f, 0.f, 0.f };
+    EXPECT_EQ(rowShow(nearEdge), SceneDrawBoxes::eBudgetRowWhole);
+    EXPECT_EQ(rowShow(beyond), SceneDrawBoxes::eBudgetRowOffView);
+}
+
+TEST(SceneDrawBoxes, ARequestedBudgetIsSolvedOffTheCallingThreadAndOnlyTheLatestIsPublished)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath("/World/Instancer")));
+    ASSERT_TRUE(bool(instancer));
+    const int count = 100000;
+    VtIntArray protoIndices(count, 0);
+    VtVec3fArray positions(count);
+    for (int index = 0; index < count; ++index) {
+        positions[index] = GfVec3f(float(index % 300) * 0.1f - 15.f, float(index / 300 % 300) * 0.1f - 15.f, -float(index / 90000) * 5.f);
+    }
+    instancer.GetProtoIndicesAttr().Set(protoIndices);
+    instancer.GetPositionsAttr().Set(positions);
+    std::mutex publishedMutex;
+    std::condition_variable publishedChanged;
+    std::vector<U64> published;
+    std::vector<std::thread::id> publishers;
+    SceneDrawBoxes* self = nullptr;
+    const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
+        [stage](const SceneDrawBoxes::StageRead& read) { read(stage, 0, 0); },
+        std::function<bool()>(),
+        [&]() {
+            const SceneDrawBoxes::BudgetPtr budget = self->getBudget();
+            {
+                std::lock_guard<std::mutex> lock(publishedMutex);
+                publishers.push_back(std::this_thread::get_id());
+                // Units and lists publish too, with the budget unchanged.
+                if (budget && (published.empty() || (published.back() != budget->serial))) {
+                    published.push_back(budget->serial);
+                }
+            }
+            publishedChanged.notify_all();
+        }));
+    self = boxes.get();
+    boxes->setCounting(true);
+    latestUnits(*boxes);
+    SceneViewBudget::Settings settings;
+    settings.limit = 100000;
+    settings.countWholeScene = true;
+
+    const U64 first = boxes->requestBudget(budgetCamera(), settings);
+    ASSERT_TRUE(boxes->waitForBudget(first, kWait));
+    ASSERT_GT(boxes->getBudget()->result.demotedCount, 0u);
+
+    // Each request moves the camera, superseding the one before it.
+    const int requests = 20;
+    U64 serial = 0;
+    for (int at = 0; at < requests; ++at) {
+        SceneDrawBoxes::Camera camera = budgetCamera();
+        GfFrustum frustum;
+        frustum.SetPosition(GfVec3d(0.01 * at, 0, 10));
+        frustum.SetPerspective(60., 1., 1., 100.);
+        camera.eye = frustum.GetPosition();
+        camera.viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
+        serial = boxes->requestBudget(camera, settings);
+        EXPECT_NE(boxes->getBudget(), nullptr);
+    }
+    ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
+    EXPECT_EQ(boxes->getBudget()->serial, serial);
+    // The callback runs after the budget becomes visible to waitForBudget, so wait for it as well.
+    std::unique_lock<std::mutex> lock(publishedMutex);
+    ASSERT_TRUE(publishedChanged.wait_for(lock, kWait, [&]() { return !published.empty() && (published.back() >= serial); }));
+    EXPECT_EQ(published.back(), serial);
+    EXPECT_LT(published.size(), std::size_t(requests) + 1u);
+    // Every solve publishes from the thread that ran it.
+    ASSERT_FALSE(publishers.empty());
+    for (const std::thread::id& publisher : publishers) {
+        EXPECT_NE(publisher, std::this_thread::get_id());
+    }
+    for (std::size_t at = 1; at < published.size(); ++at) {
+        EXPECT_LT(published[at - 1], published[at]);
+    }
 }

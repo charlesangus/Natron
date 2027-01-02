@@ -268,4 +268,28 @@ SceneHoverThrottle::invalidate(long long now)
     return delay(now);
 }
 
+void
+ScenePickPassState::built(unsigned long long epoch)
+{
+    // A pick from before a change that came while it ran leaves the pass cold.
+    unsigned long long seen = _built.load();
+    while ((seen < epoch) && !_built.compare_exchange_weak(seen, epoch)) {
+    }
+}
+
+ScenePickPassActionEnum
+scenePickPassAction(bool renderThread,
+                    bool cold,
+                    bool warming)
+{
+    if (!renderThread) {
+        return eScenePickPassPick;
+    }
+    if (warming) {
+        return eScenePickPassWait;
+    }
+
+    return cold ? eScenePickPassWarm : eScenePickPassPick;
+}
+
 NATRON_NAMESPACE_EXIT

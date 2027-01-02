@@ -194,7 +194,8 @@ public:
         eBudgetBoxRangeGroup
     };
 
-    // Rows drawn as one instanced box: the box min..max in each row's space.
+    // Consecutive rows of one kind: the box min..max in each row's space, the unit cube or, for
+    // markers, its origin.
     struct BudgetBoxRange {
         BudgetBoxRangeEnum kind = eBudgetBoxRangeGprims;
         std::size_t first = 0;
@@ -207,20 +208,61 @@ public:
         std::size_t at = 0;
     };
 
+    // Rows of a set the same, bit for bit, as rows of the set built before it, which a buffer
+    // holding that set's rows can copy on the GPU instead of uploading again.
+    struct BudgetBoxRowCopy {
+        std::size_t from = 0;
+        std::size_t to = 0;
+        std::size_t count = 0;
+    };
+
     struct BudgetBoxSet {
         // The gprims', world space; a marker for one without bounds.
         std::vector<Box> boxes;
         std::vector<BudgetBoxGroup> groups;
         std::vector<BudgetBoxCluster> clusters;
         // Twelve per box drawn, in the order of ranges, ready to upload: the rows of a linear map,
-        // then a translation, row vectors on the left as instanceTransform() has them. Gprims and
-        // clusters map the unit cube onto their world box.
+        // then a translation, row vectors on the left as instanceTransform() has them. Every row
+        // maps the unit cube onto its world box, an instance's with its prototype's box folded in,
+        // and a marker's linear rows are zero.
         std::vector<float> rows;
         std::vector<BudgetBoxRange> ranges;
         // The demoted and fractioned instances the groups and clusters stand for.
         std::size_t instanceCount = 0;
+        // Which build made the set, none for 0, so that a cache can tell it from any other.
+        U64 build = 0;
+        // In order of to, none overlapping: the rows that are copiedFrom's rows, of the set of that
+        // build.
+        std::vector<BudgetBoxRowCopy> rowCopies;
+        U64 copiedFrom = 0;
 
         bool empty() const { return ranges.empty(); }
+    };
+
+    /**
+     * @brief What a budget box build keeps of each instancer for the next one. With the same
+     * instances demoted and fractioned, and the same camera or one that clusters the instancer's
+     * instances alike (none of them, or all at one cell level), an instancer's clusters and groups
+     * are those of the last build, its rows copied from that build's set. One build at a time may
+     * use it.
+     */
+    class BudgetBoxCache {
+    public:
+        BudgetBoxCache();
+        ~BudgetBoxCache();
+        BudgetBoxCache(const BudgetBoxCache&) = delete;
+        BudgetBoxCache& operator=(const BudgetBoxCache&) = delete;
+
+        void clear();
+        // Instances the last build placed, and those whose place it took from here.
+        std::size_t evaluated() const;
+        std::size_t reused() const;
+        // The same, in instancers.
+        std::size_t unitsEvaluated() const;
+        std::size_t unitsReused() const;
+
+        struct Data;
+        std::unique_ptr<Data> data;
     };
 
     struct Budget {
@@ -238,9 +280,13 @@ public:
         // Of solve() with budgetFrom(), and of building budgetBoxSet.
         double solveMs = 0.;
         double boxesMs = 0.;
-        // Of the requestBudget() it answers, and of the start of its solve.
+        // Of the instancers building budgetBoxSet placed afresh, and of those it took from the cache.
+        std::size_t boxUnitsPlaced = 0;
+        std::size_t boxUnitsReused = 0;
+        // Of the requestBudget() it answers, of the start of its solve, and of its boxes done.
         std::chrono::steady_clock::time_point requestedAt;
         std::chrono::steady_clock::time_point solveStartedAt;
+        std::chrono::steady_clock::time_point publishedAt;
     };
 
     struct BudgetBoxHit {
@@ -394,14 +440,32 @@ public:
      * gprim of a native instance the budget hides some of, and each demoted or fractioned-out
      * instance. Culled ones get none. An instance whose bounding sphere spans under
      * kBudgetClusterNdc of the camera's view, as clip space measures it, joins a cluster instead.
-     * False, with budgetBoxSet partial, as soon as stale() is true.
+     * False, with budgetBoxSet partial, as soon as stale() is true. With a cache, the instancers
+     * unchanged since the build that made previous are copied from previous. Every row with a
+     * twin among previous's rows is in rowCopies, clusters and gprims' too: those are rebuilt each
+     * time, a cell merging the instances of all the instancers reaching it, yet most come out the
+     * same and stand for most of the rows of a far view.
      */
     static const double kBudgetClusterNdc;
     static bool buildBudgetBoxes(const SceneViewBudget::Result& result,
                                  const std::vector<Unit>& units,
                                  const Camera& camera,
                                  const std::function<bool()>& stale,
-                                 BudgetBoxSet* budgetBoxSet);
+                                 BudgetBoxSet* budgetBoxSet,
+                                 BudgetBoxCache* cache = nullptr,
+                                 const BudgetBoxSet* previous = nullptr);
+
+    // Whether set's row copies can come from drawn, the set whose rows the buffer copied from has.
+    static bool rowCopiesFrom(const BudgetBoxSet& set,
+                              const BudgetBoxSet* drawn);
+
+    // Of rows rows, from row on, the next ones not among copies to upload: [*first, *end), with
+    // *first == rows once none are left.
+    static void nextRowsToUpload(const std::vector<BudgetBoxRowCopy>& copies,
+                                 std::size_t row,
+                                 std::size_t rows,
+                                 std::size_t* first,
+                                 std::size_t* end);
 
     // The budget boxes standing for boxes, each as a demoted gprim's.
     static BudgetBoxSet gprimBudgetBoxes(std::vector<Box>&& boxes);
@@ -429,6 +493,28 @@ public:
                               double markerPixels,
                               bool markers,
                               BudgetBoxHit* hit);
+
+    enum BudgetRowShowEnum {
+        eBudgetRowOffView,
+        eBudgetRowDot,
+        eBudgetRowWhole
+    };
+
+    /**
+     * @brief How the viewer's budget box shader draws one of BudgetBoxSet::rows, at row: not at all
+     * when no part of it can be in the view, as a dot of about a pixel when its box spans under
+     * kBudgetBoxDotPixels of a width x height view, and whole otherwise. A row with a zero linear
+     * part, or any row with asMarker, is a marker at its box's centre, its arms reaching
+     * markerPixels, and never a dot. The shader makes the same decision per vertex; this is it for
+     * a caller without GL.
+     */
+    static const double kBudgetBoxDotPixels;
+    static BudgetRowShowEnum budgetRowShow(const float* row,
+                                           const PXR_NS::GfMatrix4d& viewProjection,
+                                           int width,
+                                           int height,
+                                           double markerPixels,
+                                           bool asMarker);
 
     // By path. A row the stage lacks, or one under a row that hides it, is left out.
     static std::vector<PXR_NS::SdfPath> boxedRows(const PXR_NS::UsdStageRefPtr& stage,
@@ -557,6 +643,9 @@ private:
     std::atomic<U64> _editGeneration { 0 };
     std::atomic<U64> _countsDiscarded { 0 };
     std::atomic<U64> _solvesDiscarded { 0 };
+    // The worker's alone.
+    SceneViewBudget::Cache _solveCache;
+    BudgetBoxCache _boxCache;
     std::atomic<U64> _unitsComputed { 0 };
     std::atomic<bool> _quit { false };
     ListPtr _list;

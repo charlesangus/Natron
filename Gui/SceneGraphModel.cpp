@@ -56,6 +56,7 @@
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Gui/SceneDrawTiming.h"
 
 #ifdef emit
 #define NATRON_SCENEGRAPHMODEL_RESTORE_EMIT
@@ -1989,6 +1990,7 @@ void
 SceneGraphModel::refresh()
 {
     NodeCreationStageLog::Scope creationStage("sceneGraphRefresh");
+    const SceneDrawTiming::ProfileScope profile("sceneGraphRefresh");
     if (_imp->deferred) {
         _imp->stale = true;
 

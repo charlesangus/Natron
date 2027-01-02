@@ -77,6 +77,9 @@ void setHydraGLContextFactory(const HydraGLContextFactory& factory);
  **/
 bool noteSoftwareGLRenderer(const std::string& renderer);
 
+// OSGLContext::isSoftwareRendererName(), for the same callers, without its side effects.
+bool isSoftwareGLRendererName(const std::string& renderer);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Scene_HydraGLContext_h

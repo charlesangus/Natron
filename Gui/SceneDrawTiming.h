@@ -64,6 +64,52 @@ public:
 
     static bool enabledByEnvironment();
 
+    // NATRON_BUDGET_PROFILE=1: the named spans of the budget's stop-to-screen path and the GPU
+    // time of the viewer's draws are kept, with none of the draw state records above. Read once.
+    static bool profileEnabled();
+
+    struct ProfileSpan {
+        double lastMs = 0.;
+        double maxMs = 0.;
+        double totalMs = 0.;
+        unsigned long long count = 0;
+    };
+
+    // Any thread: adds to a process-wide span, for work no viewer owns, such as the scene graph's.
+    static void noteProfileSpan(const char* name,
+                                double ms);
+    static std::map<std::string, ProfileSpan> profileSpans();
+
+    // Render thread, after a frame's render calls; nothing when profiling is off. Takes Hydra's
+    // draw item and batch counters into spans named count_*, whose values are counts rather than
+    // ms: the counters Storm sets are those of the frame's last command buffer, and the ones it
+    // only increments are given as the frame's difference.
+    static void noteHydraFrame();
+
+    // From construction to destruction goes to the process-wide span; costs a branch when off.
+    class ProfileScope {
+    public:
+        explicit ProfileScope(const char* name)
+            : _name(profileEnabled() ? name : nullptr)
+            , _start(_name ? Clock::now() : Clock::time_point())
+        {
+        }
+
+        ~ProfileScope()
+        {
+            if (_name) {
+                noteProfileSpan(_name, std::chrono::duration<double, std::milli>(Clock::now() - _start).count());
+            }
+        }
+
+        ProfileScope(const ProfileScope&) = delete;
+        ProfileScope& operator=(const ProfileScope&) = delete;
+
+    private:
+        const char* _name;
+        Clock::time_point _start;
+    };
+
     SceneDrawTiming();
     ~SceneDrawTiming();
 

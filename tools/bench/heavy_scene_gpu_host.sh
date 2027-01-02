@@ -49,6 +49,9 @@
 #             BENCH_PICK_LIMIT_S is raised for it (default 3600).
 #   polybudget  budget_orbit (the polygon budget at its defaults under an orbit, ten stops) on the loaded
 #             city and on Island under its RAM guard, with NATRON_DRAW_STATE_TIMING=1.
+#             POLYBUDGET_DRAW_TIMING=0 leaves NATRON_DRAW_STATE_TIMING off, POLYBUDGET_TAG is appended to the
+#             two labels (ONLY_LABELS then names them with it); the environment's BENCH_BUDGET_LIMIT
+#             (comma separated), BENCH_BUDGET_STOPS and NATRON_BUDGET_PROFILE reach the bench.
 #   fixtures Only makes the fixtures; needs neither a display nor an AppImage.
 #
 # A scenario that outlasts its limit gets a timed_out record and ends its process, so the run moves
@@ -87,7 +90,10 @@
 #                      (not while it picks rows, between scenarios or after the last: the sampler waits
 #                      while out/<label>/bench_progress says idle), with eu-stack every SAMPLE_INTERVAL_S
 #                      (default 0.1 s), or, without eu-stack, gdb every SAMPLE_GDB_INTERVAL_S (default 2 s),
-#                      into out/<label>.stacks (pid in .stacks.pid, sampler errors in .stacks.err). Each
+#                      into out/<label>.stacks (pid in .stacks.pid, sampler errors in .stacks.err).
+#                      SAMPLER_TOOL=gdb (or eu-stack) takes that sampler even when the other is installed;
+#                      the default, auto, prefers eu-stack. gdb walks every thread, which eu-stack's
+#                      whole-process sample cannot do on an AppImage it reads as the wrong format. Each
 #                      sample stops the process while it is taken, so the records say stack_sampled and
 #                      their timings are for diagnosis, not for judging.
 #                      Under kernel.yama.ptrace_scope 1 the run lets the sampler attach (BENCH_PTRACER_ANY=1);
@@ -347,14 +353,21 @@ if [ "${SAMPLE:-0}" = 1 ]; then
     # shellcheck source=ptrace_remedy.sh
     # shellcheck disable=SC1091
     . "$ROOT/tools/bench/ptrace_remedy.sh"
-    if command -v eu-stack > /dev/null 2>&1; then
+    case "${SAMPLER_TOOL:-auto}" in
+        auto | eu-stack | gdb) ;;
+        *)
+            echo "sample: SAMPLER_TOOL must be auto, eu-stack or gdb, not '$SAMPLER_TOOL'" >&2
+            exit 2
+            ;;
+    esac
+    if [ "${SAMPLER_TOOL:-auto}" != gdb ] && command -v eu-stack > /dev/null 2>&1; then
         SAMPLER="$ROOT/tools/bench/sample_stacks.sh"
         SAMPLE_PERIOD="${SAMPLE_INTERVAL_S:-0.1}"
-    elif command -v gdb > /dev/null 2>&1; then
+    elif [ "${SAMPLER_TOOL:-auto}" != eu-stack ] && command -v gdb > /dev/null 2>&1; then
         SAMPLER="$ROOT/tools/bench/sample_stacks_gdb.sh"
         SAMPLE_PERIOD="${SAMPLE_GDB_INTERVAL_S:-2}"
     else
-        echo "sample: neither eu-stack nor gdb is installed (sudo apt install elfutils); running without stack samples" >&2
+        echo "sample: no ${SAMPLER_TOOL:-eu-stack or gdb} installed (sudo apt install elfutils gdb); running without stack samples" >&2
     fi
     if [ -n "$SAMPLER" ]; then
         case "$(ptrace_scope)" in
@@ -693,13 +706,13 @@ budget_runs() {
 }
 
 polybudget_runs() {
-    local reason
-    launch polybudget-city city "$CITY" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 NATRON_DRAW_STATE_TIMING=1
+    local reason tag="${POLYBUDGET_TAG:-}" timing="${POLYBUDGET_DRAW_TIMING:-1}"
+    launch "polybudget-city$tag" city "$CITY" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 NATRON_DRAW_STATE_TIMING="$timing"
     reason="$(island_unfit)"
     if [ -z "$reason" ]; then
-        launch polybudget-island scene "$ISLAND" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 BENCH_PICK_LIMIT_S="${BENCH_PICK_LIMIT_S:-3600}" NATRON_DRAW_STATE_TIMING=1
+        launch "polybudget-island$tag" scene "$ISLAND" populate_full,load_all,budget_orbit BENCH_LOAD_ALL=1 BENCH_PICK_LIMIT_S="${BENCH_PICK_LIMIT_S:-3600}" NATRON_DRAW_STATE_TIMING="$timing"
     else
-        record_skip polybudget-island "$reason"
+        record_skip "polybudget-island$tag" "$reason"
     fi
 }
 

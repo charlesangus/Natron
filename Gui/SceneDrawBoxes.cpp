@@ -26,8 +26,11 @@
 #include "Gui/SceneDrawBoxes.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -88,6 +91,8 @@ const std::chrono::milliseconds kPassGap(1);
 // Instances settled between checks for a dropped pass, off the lock.
 const std::size_t kInstanceChunk = 1 << 16;
 const std::size_t kBudgetBoxRowFloats = 12;
+// In the prototype's units: a box flat on every axis has no extent to take a sliver of.
+const float kFlatBoxSliver = 1e-6f;
 
 // The scene graph's rows, so every row it lists can be boxed.
 Usd_PrimFlagsPredicate
@@ -943,26 +948,37 @@ SceneDrawBoxes::solveBudget()
         && (previous->settings.fractionPercent == budget->settings.fractionPercent);
     const std::chrono::steady_clock::time_point solveStart = std::chrono::steady_clock::now();
     budget->solveStartedAt = solveStart;
-    const std::vector<Unit>& solved = exemptUnits(budget->units, forced, budget->forcedGeneration);
-    budget->result = SceneViewBudget::solve(solved, budget->camera, budget->settings,
-                                            comparable ? previous->result : SceneViewBudget::Result());
-    budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
-    const std::chrono::steady_clock::time_point boxesStart = std::chrono::steady_clock::now();
-    budget->solveMs = std::chrono::duration<double, std::milli>(boxesStart - solveStart).count();
     const U64 serial = budget->serial;
-    const auto stale = [this, serial]() {
+    const std::function<bool()> stale = [this, serial]() {
         std::lock_guard<std::mutex> lock(_mutex);
 
         return (serial != _budgetSerial) || _quit;
     };
-    if (!buildBudgetBoxes(budget->result, budget->units->units, budget->camera, stale, &budget->budgetBoxSet)) {
+    const std::vector<Unit>& solved = exemptUnits(budget->units, forced, budget->forcedGeneration);
+    budget->result = SceneViewBudget::solve(solved, budget->camera, budget->settings,
+                                            comparable ? previous->result : SceneViewBudget::Result(), &_solveCache, stale);
+    if (!budget->result.valid && stale()) {
         if (!_quit) {
             ++_solvesDiscarded;
         }
 
         return;
     }
-    budget->boxesMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boxesStart).count();
+    budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
+    const std::chrono::steady_clock::time_point boxesStart = std::chrono::steady_clock::now();
+    budget->solveMs = std::chrono::duration<double, std::milli>(boxesStart - solveStart).count();
+    if (!buildBudgetBoxes(budget->result, budget->units->units, budget->camera, stale, &budget->budgetBoxSet, &_boxCache,
+                          previous ? &previous->budgetBoxSet : nullptr)) {
+        if (!_quit) {
+            ++_solvesDiscarded;
+        }
+
+        return;
+    }
+    budget->boxUnitsPlaced = _boxCache.unitsEvaluated();
+    budget->boxUnitsReused = _boxCache.unitsReused();
+    budget->publishedAt = std::chrono::steady_clock::now();
+    budget->boxesMs = std::chrono::duration<double, std::milli>(budget->publishedAt - boxesStart).count();
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if ((budget->serial != _budgetSerial) || _quit) {
@@ -1509,17 +1525,538 @@ pushGprimRanges(const std::vector<SceneDrawBoxes::Box>& boxes,
 // About five pixels of a 1080-pixel-tall view.
 const double SceneDrawBoxes::kBudgetClusterNdc = 0.01;
 
+namespace {
+// An instancer's clusters, in the order its instances first reach them, before they meet the
+// clusters of the instancers before it.
+struct InstancerCluster {
+    ClusterCell key;
+    GfVec3d low;
+    GfVec3d high;
+    std::size_t instance = 0;
+    std::size_t prototype = 0;
+    std::size_t count = 0;
+};
+
+// Of the spheres of the instances placed: the box of their centres and the range of their radii.
+struct PlacedExtent {
+    GfVec3d low { std::numeric_limits<double>::infinity() };
+    GfVec3d high { -std::numeric_limits<double>::infinity() };
+    double radiusLow = std::numeric_limits<double>::infinity();
+    double radiusHigh = 0.;
+
+    bool empty() const { return low[0] > high[0]; }
+
+    void add(const GfVec3d& centre,
+             double radius)
+    {
+        for (int axis = 0; axis < 3; ++axis) {
+            low[axis] = (std::min)(low[axis], centre[axis]);
+            high[axis] = (std::max)(high[axis], centre[axis]);
+        }
+        radiusLow = (std::min)(radiusLow, radius);
+        radiusHigh = (std::max)(radiusHigh, radius);
+    }
+
+    void add(const PlacedExtent& other)
+    {
+        if (other.empty()) {
+            return;
+        }
+        add(other.low, other.radiusLow);
+        add(other.high, other.radiusHigh);
+    }
+};
+
+/**
+ * How a camera clusters a placement's instances of one prototype when it treats them all alike:
+ * none clustered, or all clustered at one cell level. A placement made under one camera is then
+ * that of any other camera with the same scale for every prototype, as the cells depend on the
+ * camera through their level alone. It is kept per prototype because an instancer mixing sizes
+ * has some prototypes clustered and some not at most distances.
+ */
+struct ClusterScale {
+    bool uniform = false;
+    bool clustered = false;
+    int level = 0;
+
+    bool operator==(const ClusterScale& other) const
+    {
+        return uniform && other.uniform && (clustered == other.clustered) && (!clustered || (level == other.level));
+    }
+};
+
+struct PlacedChunk {
+    // Per prototype.
+    std::vector<PlacedExtent> extents;
+    std::vector<InstancerCluster> clusters;
+    // Of each prototype drawn apart in the chunk, in the order the chunk first reaches it.
+    std::vector<std::size_t> prototypes;
+    std::vector<std::vector<std::size_t>> members;
+    std::size_t instanceCount = 0;
+};
+
+struct PlacedGroup {
+    std::size_t prototype = 0;
+    std::size_t count = 0;
+};
+
+// What an instancer adds to a build: its clusters and its groups, the group of each prototype
+// first among them by its first instance.
+struct Placed {
+    SceneDrawBoxes::InstancesPtr instances;
+    std::vector<bool> demoted;
+    std::vector<bool> culled;
+    std::vector<bool> kept;
+    std::vector<InstancerCluster> clusters;
+    std::vector<PlacedGroup> groups;
+    std::size_t instanceCount = 0;
+    // Per prototype.
+    std::vector<PlacedExtent> extents;
+    std::vector<ClusterScale> scales;
+    bool fromCache = false;
+    // Of a placement taken from the cache, the indices of its groups in the set that made it.
+    std::vector<std::size_t> groupsAt;
+    // Of a fresh one, its chunks, and per chunk group the instancer group it joins and where.
+    std::vector<PlacedChunk> chunks;
+    std::vector<std::vector<std::pair<std::size_t, std::size_t>>> slots;
+};
+
+std::atomic<U64> budgetBoxBuilds { 0 };
+
+bool
+sameRow(const float* a,
+        const float* b)
+{
+    return std::memcmp(a, b, kBudgetBoxRowFloats * sizeof(float)) == 0;
+}
+
+std::size_t
+rowHash(const float* row)
+{
+    std::uint32_t words[kBudgetBoxRowFloats];
+    std::memcpy(words, row, sizeof(words));
+    U64 h = 0xcbf29ce484222325ull;
+    for (const std::uint32_t word : words) {
+        h = (h ^ word) * 0x100000001b3ull;
+    }
+
+    return std::size_t(h ^ (h >> 29));
+}
+
+void
+pushRowCopy(const SceneDrawBoxes::BudgetBoxRowCopy& copy,
+            std::vector<SceneDrawBoxes::BudgetBoxRowCopy>* copies)
+{
+    if (!copies->empty() && (copies->back().from + copies->back().count == copy.from) && (copies->back().to + copies->back().count == copy.to)) {
+        copies->back().count += copy.count;
+    } else {
+        copies->push_back(copy);
+    }
+}
+
+// Adds to known, in order of to and none overlapping, a copy of each other row of rows that has a
+// twin in previousRows. A row following a copied one is first compared with the row following
+// the one it came from, so that runs stay single copies.
+std::vector<SceneDrawBoxes::BudgetBoxRowCopy>
+rowCopiesByContent(const std::vector<float>& previousRows,
+                   const std::vector<float>& rows,
+                   const std::vector<SceneDrawBoxes::BudgetBoxRowCopy>& known)
+{
+    const std::size_t previousCount = previousRows.size() / kBudgetBoxRowFloats;
+    const std::size_t count = rows.size() / kBudgetBoxRowFloats;
+    std::size_t covered = 0;
+    for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : known) {
+        covered += copy.count;
+    }
+    if ((previousCount == 0) || (count == 0)) {
+        return known;
+    }
+    if (covered >= count) {
+        std::vector<SceneDrawBoxes::BudgetBoxRowCopy> copies;
+        for (const SceneDrawBoxes::BudgetBoxRowCopy& copy : known) {
+            pushRowCopy(copy, &copies);
+        }
+
+        return copies;
+    }
+    // Hashed at once, then inserted in order, so each content still maps to its first previous row.
+    std::vector<std::size_t> hashes(previousCount);
+    SceneViewBudget::forEachAtOnce((previousCount + kInstanceChunk - 1) / kInstanceChunk, [&](std::size_t chunk) {
+        const std::size_t end = (std::min)(previousCount, (chunk + 1) * kInstanceChunk);
+        for (std::size_t at = chunk * kInstanceChunk; at < end; ++at) {
+            hashes[at] = rowHash(previousRows.data() + at * kBudgetBoxRowFloats);
+        }
+    });
+    std::size_t capacity = 1;
+    while (capacity < previousCount * 2) {
+        capacity <<= 1;
+    }
+    const std::size_t mask = capacity - 1;
+    // A previous row's index plus one per slot, 0 for an empty slot.
+    std::vector<std::size_t> table(capacity, 0);
+    const float* previous = previousRows.data();
+    for (std::size_t at = 0; at < previousCount; ++at) {
+        const float* row = previous + at * kBudgetBoxRowFloats;
+        std::size_t slot = hashes[at] & mask;
+        while ((table[slot] != 0) && !sameRow(previous + (table[slot] - 1) * kBudgetBoxRowFloats, row)) {
+            slot = (slot + 1) & mask;
+        }
+        if (table[slot] == 0) {
+            table[slot] = at + 1;
+        }
+    }
+    const auto twin = [&](const float* row) -> std::size_t {
+        std::size_t slot = rowHash(row) & mask;
+        while (table[slot] != 0) {
+            if (sameRow(previous + (table[slot] - 1) * kBudgetBoxRowFloats, row)) {
+                return table[slot] - 1;
+            }
+            slot = (slot + 1) & mask;
+        }
+
+        return previousCount;
+    };
+    std::vector<SceneDrawBoxes::BudgetBoxRowCopy> copies;
+    std::size_t next = 0;
+    std::size_t at = 0;
+    while (at < count) {
+        if ((next < known.size()) && (known[next].to <= at)) {
+            pushRowCopy(known[next], &copies);
+            at = (std::max)(at, known[next].to + known[next].count);
+            ++next;
+            continue;
+        }
+        const float* row = rows.data() + at * kBudgetBoxRowFloats;
+        std::size_t from = previousCount;
+        if (!copies.empty() && (copies.back().to + copies.back().count == at)) {
+            const std::size_t after = copies.back().from + copies.back().count;
+            if ((after < previousCount) && sameRow(previous + after * kBudgetBoxRowFloats, row)) {
+                from = after;
+            }
+        }
+        if (from == previousCount) {
+            from = twin(row);
+        }
+        if (from < previousCount) {
+            SceneDrawBoxes::BudgetBoxRowCopy copy;
+            copy.from = from;
+            copy.to = at;
+            copy.count = 1;
+            pushRowCopy(copy, &copies);
+        }
+        ++at;
+    }
+
+    return copies;
+}
+
+// NATRON_BUDGET_BOX_REUSE=0 takes a placement from the cache under the same camera alone.
+bool
+budgetBoxReuse()
+{
+    static const bool enabled = []() {
+        const char* value = std::getenv("NATRON_BUDGET_BOX_REUSE");
+
+        return !(value && (std::strcmp(value, "0") == 0));
+    }();
+
+    return enabled;
+}
+
+void
+placeInstances(const SceneDrawBoxes::Instances& instances,
+               const SceneViewBudget::InstancerResult& record,
+               const SceneDrawBoxes::Camera& camera,
+               double focal,
+               const std::function<bool()>& stopped,
+               Placed* placed)
+{
+    const std::size_t size = instances.size();
+    const SceneDrawBoxes::Instances::Spheres spheres = instances.prototypeSpheres();
+    placed->chunks.assign((size + kInstanceChunk - 1) / kInstanceChunk, PlacedChunk());
+    SceneViewBudget::forEachAtOnce(placed->chunks.size(), [&](std::size_t at) {
+        if (stopped()) {
+            return;
+        }
+        PlacedChunk& chunk = placed->chunks[at];
+        const bool extents = budgetBoxReuse();
+        if (extents) {
+            chunk.extents.assign(instances.prototypes.size(), PlacedExtent());
+        }
+        const std::size_t begin = at * kInstanceChunk;
+        const std::size_t end = (std::min)(size, begin + kInstanceChunk);
+        std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
+        ClusterCell lastCell;
+        std::size_t lastCellAt = 0;
+        bool lastCellValid = false;
+        std::vector<std::size_t> groupOf(instances.prototypes.size(), std::size_t(-1));
+        for (std::size_t index = begin; index < end; ++index) {
+            if (!instances.draws(index) || bitOr(record.culled, index, false)) {
+                continue;
+            }
+            if (!bitOr(record.demoted, index, false) && bitOr(record.kept, index, true)) {
+                continue;
+            }
+            ++chunk.instanceCount;
+            const std::size_t prototype = std::size_t(instances.protoIndices[index]);
+            GfVec3d centre;
+            double radius = 0.;
+            if (extents || (focal > 0.)) {
+                instances.instanceSphere(spheres, index, &centre, &radius);
+            }
+            if (extents) {
+                chunk.extents[prototype].add(centre, radius);
+            }
+            if (focal > 0.) {
+                const double distance = (centre - camera.eye).GetLength();
+                const double cell = SceneDrawBoxes::kBudgetClusterNdc * distance / focal;
+                if ((2. * radius < cell) && (cell > 0.) && std::isfinite(cell)) {
+                    ClusterCell key;
+                    key.level = int(std::ceil(std::log2(cell)));
+                    const double side = std::ldexp(1., key.level);
+                    key.x = std::int64_t(std::floor(centre[0] / side));
+                    key.y = std::int64_t(std::floor(centre[1] / side));
+                    key.z = std::int64_t(std::floor(centre[2] / side));
+                    const GfVec3d low = centre - GfVec3d(radius);
+                    const GfVec3d high = centre + GfVec3d(radius);
+                    // Instancers mostly list neighbours in a row, and tens of millions of lookups
+                    // would dominate the build.
+                    if (!lastCellValid || !(key == lastCell)) {
+                        const auto made = cellOf.emplace(key, chunk.clusters.size());
+                        if (made.second) {
+                            InstancerCluster cluster;
+                            cluster.key = key;
+                            cluster.low = low;
+                            cluster.high = high;
+                            cluster.instance = index;
+                            cluster.prototype = prototype;
+                            chunk.clusters.push_back(cluster);
+                        }
+                        lastCell = key;
+                        lastCellAt = made.first->second;
+                        lastCellValid = true;
+                    }
+                    InstancerCluster& cluster = chunk.clusters[lastCellAt];
+                    for (int axis = 0; axis < 3; ++axis) {
+                        cluster.low[axis] = (std::min)(cluster.low[axis], low[axis]);
+                        cluster.high[axis] = (std::max)(cluster.high[axis], high[axis]);
+                    }
+                    ++cluster.count;
+                    continue;
+                }
+            }
+            if (groupOf[prototype] == std::size_t(-1)) {
+                groupOf[prototype] = chunk.prototypes.size();
+                chunk.prototypes.push_back(prototype);
+                chunk.members.emplace_back();
+            }
+            chunk.members[groupOf[prototype]].push_back(index);
+        }
+    });
+    if (stopped()) {
+        return;
+    }
+    // The chunks merge in order, so that every first reach is the instancer's own.
+    std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
+    std::vector<std::size_t> groupOf(instances.prototypes.size(), std::size_t(-1));
+    placed->slots.resize(placed->chunks.size());
+    if (budgetBoxReuse()) {
+        placed->extents.assign(instances.prototypes.size(), PlacedExtent());
+    }
+    for (std::size_t at = 0; at < placed->chunks.size(); ++at) {
+        PlacedChunk& chunk = placed->chunks[at];
+        placed->instanceCount += chunk.instanceCount;
+        for (std::size_t prototype = 0; prototype < chunk.extents.size(); ++prototype) {
+            placed->extents[prototype].add(chunk.extents[prototype]);
+        }
+        std::vector<PlacedExtent>().swap(chunk.extents);
+        for (const InstancerCluster& cluster : chunk.clusters) {
+            const auto made = cellOf.emplace(cluster.key, placed->clusters.size());
+            if (made.second) {
+                placed->clusters.push_back(cluster);
+                continue;
+            }
+            InstancerCluster& into = placed->clusters[made.first->second];
+            for (int axis = 0; axis < 3; ++axis) {
+                into.low[axis] = (std::min)(into.low[axis], cluster.low[axis]);
+                into.high[axis] = (std::max)(into.high[axis], cluster.high[axis]);
+            }
+            into.count += cluster.count;
+        }
+        std::vector<InstancerCluster>().swap(chunk.clusters);
+        placed->slots[at].reserve(chunk.prototypes.size());
+        for (std::size_t local = 0; local < chunk.prototypes.size(); ++local) {
+            const std::size_t prototype = chunk.prototypes[local];
+            if (groupOf[prototype] == std::size_t(-1)) {
+                groupOf[prototype] = placed->groups.size();
+                PlacedGroup group;
+                group.prototype = prototype;
+                placed->groups.push_back(group);
+            }
+            PlacedGroup& group = placed->groups[groupOf[prototype]];
+            placed->slots[at].emplace_back(groupOf[prototype], group.count);
+            group.count += chunk.members[local].size();
+        }
+    }
+} // placeInstances
+
+ClusterScale
+clusterScale(const PlacedExtent& extent,
+             const SceneDrawBoxes::Camera& camera,
+             double focal)
+{
+    ClusterScale scale;
+    if (extent.empty() || !(focal > 0.)) {
+        scale.uniform = true;
+
+        return scale;
+    }
+    double nearSquared = 0.;
+    double farSquared = 0.;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double below = extent.low[axis] - camera.eye[axis];
+        const double above = camera.eye[axis] - extent.high[axis];
+        const double outside = (std::max)({ 0., below, above });
+        nearSquared += outside * outside;
+        const double farthest = (std::max)(std::abs(below), std::abs(extent.high[axis] - camera.eye[axis]));
+        farSquared += farthest * farthest;
+    }
+    // Widened past the rounding of each instance's own distance, which bounds alone do not follow.
+    const double slack = 1e-6;
+    const double cellLow = SceneDrawBoxes::kBudgetClusterNdc * std::sqrt(nearSquared) * (1. - slack) / focal;
+    const double cellHigh = SceneDrawBoxes::kBudgetClusterNdc * std::sqrt(farSquared) * (1. + slack) / focal;
+    if (!std::isfinite(cellHigh)) {
+        return scale;
+    }
+    if (!(cellHigh > 0.) || (2. * extent.radiusLow * (1. - slack) >= cellHigh)) {
+        scale.uniform = true;
+
+        return scale;
+    }
+    if ((cellLow > 0.) && (2. * extent.radiusHigh * (1. + slack) < cellLow)) {
+        const int low = int(std::ceil(std::log2(cellLow)));
+        if (low == int(std::ceil(std::log2(cellHigh)))) {
+            scale.uniform = true;
+            scale.clustered = true;
+            scale.level = low;
+        }
+    }
+
+    return scale;
+}
+
+std::vector<ClusterScale>
+clusterScales(const std::vector<PlacedExtent>& extents,
+              const SceneDrawBoxes::Camera& camera,
+              double focal)
+{
+    std::vector<ClusterScale> scales;
+
+    scales.reserve(extents.size());
+    for (const PlacedExtent& extent : extents) {
+        scales.push_back(clusterScale(extent, camera, focal));
+    }
+
+    return scales;
+}
+
+bool
+sameScales(const Placed& cached,
+           const SceneDrawBoxes::Camera& camera,
+           double focal)
+{
+    if (cached.scales.size() != cached.extents.size()) {
+        return false;
+    }
+    for (std::size_t prototype = 0; prototype < cached.extents.size(); ++prototype) {
+        if (!(cached.scales[prototype] == clusterScale(cached.extents[prototype], camera, focal))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+samePlacement(const Placed& cached,
+              const SceneDrawBoxes::Unit& unit,
+              const SceneViewBudget::InstancerResult& record)
+{
+    return (cached.instances == unit.instances) && (cached.demoted == record.demoted) && (cached.culled == record.culled)
+        && (cached.kept == record.kept);
+}
+} // anon namespace
+
+struct SceneDrawBoxes::BudgetBoxCache::Data {
+    Camera camera;
+    // Of the set the placements' groups are in.
+    U64 build = 0;
+    std::unordered_map<SdfPath, Placed, SdfPath::Hash> instancers;
+    std::size_t evaluated = 0;
+    std::size_t reused = 0;
+    std::size_t unitsEvaluated = 0;
+    std::size_t unitsReused = 0;
+};
+
+SceneDrawBoxes::BudgetBoxCache::BudgetBoxCache()
+    : data(new Data())
+{
+}
+
+SceneDrawBoxes::BudgetBoxCache::~BudgetBoxCache() = default;
+
+void
+SceneDrawBoxes::BudgetBoxCache::clear()
+{
+    data.reset(new Data());
+}
+
+std::size_t
+SceneDrawBoxes::BudgetBoxCache::evaluated() const
+{
+    return data->evaluated;
+}
+
+std::size_t
+SceneDrawBoxes::BudgetBoxCache::reused() const
+{
+    return data->reused;
+}
+
+std::size_t
+SceneDrawBoxes::BudgetBoxCache::unitsEvaluated() const
+{
+    return data->unitsEvaluated;
+}
+
+std::size_t
+SceneDrawBoxes::BudgetBoxCache::unitsReused() const
+{
+    return data->unitsReused;
+}
+
 bool
 SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
                                  const std::vector<Unit>& units,
                                  const Camera& camera,
                                  const std::function<bool()>& stale,
-                                 BudgetBoxSet* budgetBoxSet)
+                                 BudgetBoxSet* budgetBoxSet,
+                                 BudgetBoxCache* cache,
+                                 const BudgetBoxSet* previous)
 {
     *budgetBoxSet = BudgetBoxSet();
     if (!result.valid) {
         return true;
     }
+    budgetBoxSet->build = ++budgetBoxBuilds;
+    std::atomic<bool> halted { false };
+    const std::function<bool()> stopped = [&]() {
+        if (!halted.load(std::memory_order_relaxed) && stale()) {
+            halted.store(true, std::memory_order_relaxed);
+        }
+
+        return halted.load(std::memory_order_relaxed);
+    };
     std::unordered_set<SdfPath, SdfPath::Hash> hiddenInstances;
     for (const Unit& unit : units) {
         if (!unit.nativeInstance.IsEmpty() && (result.isDemoted(unit.path) || result.isCulled(unit.path))) {
@@ -1535,19 +2072,47 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
             focal = (std::max)(focal, GfVec3d(m[0][column], m[1][column], m[2][column]).GetLength());
         }
     }
-    std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
-    ClusterCell lastCell;
-    std::size_t lastCellAt = 0;
-    bool lastCellValid = false;
-    std::vector<GfVec3d> clusterMin;
-    std::vector<GfVec3d> clusterMax;
-    std::vector<std::vector<float>> groupRows;
+    std::unique_ptr<BudgetBoxCache::Data> before;
+    std::vector<std::pair<const Unit*, Placed>> placements;
+    // A build given up leaves the cache to the set it was made for.
+    const auto abandon = [&]() {
+        if (cache && before) {
+            for (std::pair<const Unit*, Placed>& placement : placements) {
+                if (placement.second.fromCache) {
+                    before->instancers[placement.first->path] = std::move(placement.second);
+                }
+            }
+            cache->data.swap(before);
+        }
+
+        return false;
+    };
+    if (cache) {
+        before.swap(cache->data);
+        cache->data.reset(new BudgetBoxCache::Data());
+        cache->data->camera = camera;
+        cache->data->build = budgetBoxSet->build;
+        if (!previous || (before->build != previous->build) || (!budgetBoxReuse() && !(before->camera == camera))) {
+            before->instancers.clear();
+        }
+    }
+    // The place of each group of previous in its rows, for the placements taken from the cache.
+    std::vector<std::size_t> previousRow;
+    if (before && !before->instancers.empty()) {
+        previousRow.assign(previous->groups.size(), 0);
+        for (const BudgetBoxRange& range : previous->ranges) {
+            if ((range.kind == eBudgetBoxRangeGroup) && (range.at < previousRow.size())) {
+                previousRow[range.at] = range.first;
+            }
+        }
+    }
+    const bool sameCamera = before && (before->camera == camera);
     std::size_t sinceCheck = 0;
     for (const Unit& unit : units) {
         if (++sinceCheck >= kInstanceChunk) {
             sinceCheck = 0;
-            if (stale()) {
-                return false;
+            if (stopped()) {
+                return abandon();
             }
         }
         if (unit.state != SceneViewBudget::eStateDrawn) {
@@ -1572,100 +2137,72 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
             continue;
         }
         const SceneViewBudget::InstancerResult& record = found->second;
-        const Instances& instances = *unit.instances;
-        const Instances::Spheres spheres = instances.prototypeSpheres();
-        // Per prototype, its group's index in budgetBoxSet->groups.
-        std::vector<std::size_t> groupOf(instances.prototypes.size(), std::size_t(-1));
-        for (std::size_t index = 0; index < instances.size(); ++index) {
-            if (++sinceCheck >= kInstanceChunk) {
-                sinceCheck = 0;
-                if (stale()) {
-                    return false;
-                }
+        Placed placed;
+        if (before) {
+            const auto cached = before->instancers.find(unit.path);
+            if ((cached != before->instancers.end()) && samePlacement(cached->second, unit, record)
+                && (sameCamera || sameScales(cached->second, camera, focal))) {
+                placed = std::move(cached->second);
+                placed.fromCache = true;
+                before->instancers.erase(cached);
+                cache->data->reused += unit.instances->size();
+                ++cache->data->unitsReused;
             }
-            if (!instances.draws(index) || bitOr(record.culled, index, false)) {
-                continue;
-            }
-            if (!bitOr(record.demoted, index, false) && bitOr(record.kept, index, true)) {
-                continue;
-            }
-            ++budgetBoxSet->instanceCount;
-            const std::size_t prototype = std::size_t(instances.protoIndices[index]);
-            if (focal > 0.) {
-                GfVec3d centre;
-                double radius = 0.;
-                instances.instanceSphere(spheres, index, &centre, &radius);
-                const double distance = (centre - camera.eye).GetLength();
-                const double cell = kBudgetClusterNdc * distance / focal;
-                if ((2. * radius < cell) && (cell > 0.) && std::isfinite(cell)) {
-                    ClusterCell key;
-                    key.level = int(std::ceil(std::log2(cell)));
-                    const double size = std::ldexp(1., key.level);
-                    key.x = std::int64_t(std::floor(centre[0] / size));
-                    key.y = std::int64_t(std::floor(centre[1] / size));
-                    key.z = std::int64_t(std::floor(centre[2] / size));
-                    const GfVec3d low = centre - GfVec3d(radius);
-                    const GfVec3d high = centre + GfVec3d(radius);
-                    // Instancers mostly list neighbours in a row, and tens of millions of lookups
-                    // would dominate the build.
-                    if (!lastCellValid || !(key == lastCell)) {
-                        const auto made = cellOf.emplace(key, budgetBoxSet->clusters.size());
-                        if (made.second) {
-                            BudgetBoxCluster cluster;
-                            cluster.instancer = unit.path;
-                            cluster.prototype = instances.prototypes[prototype].path;
-                            cluster.instance = index;
-                            budgetBoxSet->clusters.push_back(cluster);
-                            clusterMin.push_back(low);
-                            clusterMax.push_back(high);
-                        }
-                        lastCell = key;
-                        lastCellAt = made.first->second;
-                        lastCellValid = true;
-                    }
-                    for (int axis = 0; axis < 3; ++axis) {
-                        clusterMin[lastCellAt][axis] = (std::min)(clusterMin[lastCellAt][axis], low[axis]);
-                        clusterMax[lastCellAt][axis] = (std::max)(clusterMax[lastCellAt][axis], high[axis]);
-                    }
-                    ++budgetBoxSet->clusters[lastCellAt].count;
-                    continue;
-                }
-            }
-            if (groupOf[prototype] == std::size_t(-1)) {
-                groupOf[prototype] = budgetBoxSet->groups.size();
-                BudgetBoxGroup group;
-                group.instancer = unit.path;
-                group.prototype = instances.prototypes[prototype].path;
-                budgetBoxSet->groups.push_back(std::move(group));
-                BudgetBoxRange range;
-                range.kind = eBudgetBoxRangeGroup;
-                range.min = instances.prototypes[prototype].min;
-                range.max = instances.prototypes[prototype].bounded ? instances.prototypes[prototype].max : range.min;
-                range.bounded = instances.prototypes[prototype].bounded;
-                range.at = groupOf[prototype];
-                budgetBoxSet->ranges.push_back(range);
-                groupRows.emplace_back();
-            }
-            BudgetBoxGroup& group = budgetBoxSet->groups[groupOf[prototype]];
-            std::vector<float>& rows = groupRows[groupOf[prototype]];
-            const GfMatrix4d transform = instances.instanceTransform(index);
-            for (int row = 0; row < 4; ++row) {
-                for (int column = 0; column < 3; ++column) {
-                    rows.push_back(float(transform[row][column]));
-                }
-            }
-            group.indices.push_back(index);
         }
+        if (!placed.instances) {
+            placeInstances(*unit.instances, record, camera, focal, stopped, &placed);
+            if (stopped()) {
+                return abandon();
+            }
+            placed.instances = unit.instances;
+            if (cache) {
+                placed.demoted = record.demoted;
+                placed.culled = record.culled;
+                placed.kept = record.kept;
+                if (budgetBoxReuse()) {
+                    placed.scales = clusterScales(placed.extents, camera, focal);
+                }
+                cache->data->evaluated += unit.instances->size();
+                ++cache->data->unitsEvaluated;
+            }
+        }
+        budgetBoxSet->instanceCount += placed.instanceCount;
+        placements.emplace_back(&unit, std::move(placed));
+    }
+
+    // The clusters of all the instancers, a cell taken by the first instancer to reach it.
+    std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
+    std::vector<GfVec3d> clusterMin;
+    std::vector<GfVec3d> clusterMax;
+    for (const std::pair<const Unit*, Placed>& placement : placements) {
+        const Unit& unit = *placement.first;
+        for (const InstancerCluster& cluster : placement.second.clusters) {
+            const auto made = cellOf.emplace(cluster.key, budgetBoxSet->clusters.size());
+            if (made.second) {
+                BudgetBoxCluster into;
+                into.instancer = unit.path;
+                into.prototype = unit.instances->prototypes[cluster.prototype].path;
+                into.instance = cluster.instance;
+                budgetBoxSet->clusters.push_back(into);
+                clusterMin.push_back(cluster.low);
+                clusterMax.push_back(cluster.high);
+            } else {
+                const std::size_t at = made.first->second;
+                for (int axis = 0; axis < 3; ++axis) {
+                    clusterMin[at][axis] = (std::min)(clusterMin[at][axis], cluster.low[axis]);
+                    clusterMax[at][axis] = (std::max)(clusterMax[at][axis], cluster.high[axis]);
+                }
+            }
+            budgetBoxSet->clusters[made.first->second].count += cluster.count;
+        }
+    }
+    if (stopped()) {
+        return abandon();
     }
 
     // Gprim boxes, gprim markers, cluster boxes and cluster markers, then the groups.
     std::vector<BudgetBoxRange> ranges;
     std::vector<float>& rows = budgetBoxSet->rows;
-    std::size_t total = budgetBoxSet->boxes.size() + budgetBoxSet->clusters.size();
-    for (const BudgetBoxGroup& group : budgetBoxSet->groups) {
-        total += group.indices.size();
-    }
-    rows.reserve(total * kBudgetBoxRowFloats);
     pushGprimRanges(budgetBoxSet->boxes, &rows, &ranges);
     for (int pass = 0; pass < 2; ++pass) {
         BudgetBoxRange range;
@@ -1688,17 +2225,185 @@ SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
             ranges.push_back(range);
         }
     }
-    for (BudgetBoxRange range : budgetBoxSet->ranges) {
-        const std::vector<float>& from = groupRows[range.at];
-        range.first = rows.size() / kBudgetBoxRowFloats;
-        range.count = from.size() / kBudgetBoxRowFloats;
-        rows.insert(rows.end(), from.begin(), from.end());
-        ranges.push_back(range);
+    // Per placement, the index in budgetBoxSet->groups of its first group.
+    std::vector<std::size_t> firstGroup(placements.size(), 0);
+    std::size_t rowCount = rows.size() / kBudgetBoxRowFloats;
+    for (std::size_t at = 0; at < placements.size(); ++at) {
+        const Unit& unit = *placements[at].first;
+        const Placed& placed = placements[at].second;
+        firstGroup[at] = budgetBoxSet->groups.size();
+        for (const PlacedGroup& placedGroup : placed.groups) {
+            const auto& prototype = unit.instances->prototypes[placedGroup.prototype];
+            BudgetBoxRange range;
+            range.kind = eBudgetBoxRangeGroup;
+            range.min = prototype.min;
+            range.max = prototype.bounded ? prototype.max : range.min;
+            range.bounded = prototype.bounded;
+            range.at = budgetBoxSet->groups.size();
+            range.first = rowCount;
+            range.count = placedGroup.count;
+            rowCount += placedGroup.count;
+            ranges.push_back(range);
+            BudgetBoxGroup group;
+            group.instancer = unit.path;
+            group.prototype = prototype.path;
+            budgetBoxSet->groups.push_back(std::move(group));
+        }
+    }
+    const std::size_t groupsFirst = ranges.size() - budgetBoxSet->groups.size();
+    rows.resize(rowCount * kBudgetBoxRowFloats);
+    // Each group's prototype box is folded into its rows, so that every range maps the unit cube and
+    // one draw takes them all. A flat axis keeps a sliver of thickness, as a pick inverts the rows;
+    // a box flat on every axis keeps one too, or its zero rows would draw it as a marker.
+    std::vector<GfVec3f> foldMin(budgetBoxSet->groups.size());
+    std::vector<GfVec3f> foldSize(budgetBoxSet->groups.size());
+    for (std::size_t at = 0; at < budgetBoxSet->groups.size(); ++at) {
+        BudgetBoxRange& range = ranges[groupsFirst + at];
+        GfVec3f size = range.max - range.min;
+        const float sliver = (std::max)((std::max)({ size[0], size[1], size[2] }) * 1e-6f, kFlatBoxSliver);
+        for (int axis = 0; axis < 3; ++axis) {
+            size[axis] = (std::max)(size[axis], sliver);
+        }
+        foldMin[at] = range.min;
+        foldSize[at] = range.bounded ? size : GfVec3f(0.f);
+        range.min = GfVec3f(0.f);
+        range.max = range.bounded ? GfVec3f(1.f) : GfVec3f(0.f);
+    }
+    SceneViewBudget::forEachAtOnce(budgetBoxSet->groups.size(), [&](std::size_t at) {
+        budgetBoxSet->groups[at].indices.resize(ranges[groupsFirst + at].count);
+    });
+
+    // Each piece writes its own rows and indices, so the pieces run at once.
+    struct Piece {
+        std::size_t placement;
+        std::size_t chunk;
+    };
+    std::vector<Piece> pieces;
+    for (std::size_t at = 0; at < placements.size(); ++at) {
+        const Placed& placed = placements[at].second;
+        const std::size_t count = placed.groupsAt.empty() ? placed.chunks.size() : placed.groupsAt.size();
+        for (std::size_t chunk = 0; chunk < count; ++chunk) {
+            pieces.push_back({ at, chunk });
+        }
+    }
+    SceneViewBudget::forEachAtOnce(pieces.size(), [&](std::size_t at) {
+        if (stopped()) {
+            return;
+        }
+        const Piece& piece = pieces[at];
+        const Placed& placed = placements[piece.placement].second;
+        if (!placed.groupsAt.empty()) {
+            const std::size_t into = firstGroup[piece.placement] + piece.chunk;
+            const BudgetBoxGroup& from = previous->groups[placed.groupsAt[piece.chunk]];
+            BudgetBoxGroup& group = budgetBoxSet->groups[into];
+            std::copy(from.indices.begin(), from.indices.end(), group.indices.begin());
+            const float* source = previous->rows.data() + previousRow[placed.groupsAt[piece.chunk]] * kBudgetBoxRowFloats;
+            std::copy(source, source + from.indices.size() * kBudgetBoxRowFloats,
+                      rows.data() + ranges[groupsFirst + into].first * kBudgetBoxRowFloats);
+
+            return;
+        }
+        const Instances& instances = *placements[piece.placement].first->instances;
+        const PlacedChunk& chunk = placed.chunks[piece.chunk];
+        for (std::size_t local = 0; local < chunk.members.size(); ++local) {
+            const std::pair<std::size_t, std::size_t>& slot = placed.slots[piece.chunk][local];
+            const std::size_t into = firstGroup[piece.placement] + slot.first;
+            std::size_t* indices = budgetBoxSet->groups[into].indices.data() + slot.second;
+            float* row = rows.data() + (ranges[groupsFirst + into].first + slot.second) * kBudgetBoxRowFloats;
+            const GfVec3d low(foldMin[into]);
+            const GfVec3d size(foldSize[into]);
+            for (const std::size_t index : chunk.members[local]) {
+                *indices++ = index;
+                const GfMatrix4d transform = instances.instanceTransform(index);
+                for (int r = 0; r < 3; ++r) {
+                    for (int column = 0; column < 3; ++column) {
+                        *row++ = float(transform[r][column] * size[r]);
+                    }
+                }
+                for (int column = 0; column < 3; ++column) {
+                    *row++ = float(low[0] * transform[0][column] + low[1] * transform[1][column] + low[2] * transform[2][column] + transform[3][column]);
+                }
+            }
+        }
+    });
+    if (stopped()) {
+        return abandon();
+    }
+    std::vector<BudgetBoxRowCopy> groupCopies;
+    for (std::size_t at = 0; at < placements.size(); ++at) {
+        const Placed& placed = placements[at].second;
+        for (std::size_t chunk = 0; chunk < placed.groupsAt.size(); ++chunk) {
+            BudgetBoxRowCopy copy;
+            copy.from = previousRow[placed.groupsAt[chunk]];
+            copy.to = ranges[groupsFirst + firstGroup[at] + chunk].first;
+            copy.count = previous->groups[placed.groupsAt[chunk]].indices.size();
+            if (copy.count != 0) {
+                pushRowCopy(copy, &groupCopies);
+            }
+        }
+    }
+    if (previous && (previous->build != 0)) {
+        budgetBoxSet->rowCopies = rowCopiesByContent(previous->rows, rows, groupCopies);
+    }
+    if (!budgetBoxSet->rowCopies.empty()) {
+        budgetBoxSet->copiedFrom = previous->build;
     }
     budgetBoxSet->ranges = std::move(ranges);
+    if (cache) {
+        for (std::size_t at = 0; at < placements.size(); ++at) {
+            Placed& placed = placements[at].second;
+            placed.fromCache = false;
+            std::vector<PlacedChunk>().swap(placed.chunks);
+            std::vector<std::vector<std::pair<std::size_t, std::size_t>>>().swap(placed.slots);
+            placed.groupsAt.resize(placed.groups.size());
+            for (std::size_t group = 0; group < placed.groups.size(); ++group) {
+                placed.groupsAt[group] = firstGroup[at] + group;
+            }
+            cache->data->instancers[placements[at].first->path] = std::move(placed);
+        }
+    }
 
     return true;
 } // SceneDrawBoxes::buildBudgetBoxes
+
+bool
+SceneDrawBoxes::rowCopiesFrom(const BudgetBoxSet& set,
+                              const BudgetBoxSet* drawn)
+{
+    if (set.rowCopies.empty() || !drawn || (set.copiedFrom == 0) || (drawn->build != set.copiedFrom)) {
+        return false;
+    }
+    const std::size_t sourceRows = drawn->rows.size() / kBudgetBoxRowFloats;
+    const std::size_t targetRows = set.rows.size() / kBudgetBoxRowFloats;
+    for (const BudgetBoxRowCopy& copy : set.rowCopies) {
+        if ((copy.from + copy.count > sourceRows) || (copy.to + copy.count > targetRows)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+SceneDrawBoxes::nextRowsToUpload(const std::vector<BudgetBoxRowCopy>& copies,
+                                 std::size_t row,
+                                 std::size_t rows,
+                                 std::size_t* first,
+                                 std::size_t* end)
+{
+    const auto after = [](std::size_t at, const BudgetBoxRowCopy& copy) { return at < copy.to; };
+    std::vector<BudgetBoxRowCopy>::const_iterator next = std::upper_bound(copies.begin(), copies.end(), row, after);
+    // Copies meeting end to end, their sources apart, take more than one step.
+    while ((next != copies.begin()) && (row < (next - 1)->to + (next - 1)->count)) {
+        row = (next - 1)->to + (next - 1)->count;
+        next = std::upper_bound(next, copies.end(), row, after);
+    }
+    *first = (std::min)(row, rows);
+    *end = (next == copies.end()) ? rows : (std::min)(rows, next->to);
+    if (*end < *first) {
+        *end = *first;
+    }
+}
 
 SceneDrawBoxes::BudgetBoxSet
 SceneDrawBoxes::gprimBudgetBoxes(std::vector<Box>&& boxes)
@@ -1774,6 +2479,55 @@ SceneDrawBoxes::loadedBoxes(const UsdPrim& root,
 
     return boxes;
 } // SceneDrawBoxes::loadedBoxes
+
+const double SceneDrawBoxes::kBudgetBoxDotPixels = 1.5;
+
+SceneDrawBoxes::BudgetRowShowEnum
+SceneDrawBoxes::budgetRowShow(const float* row,
+                              const GfMatrix4d& viewProjection,
+                              int width,
+                              int height,
+                              double markerPixels,
+                              bool asMarker)
+{
+    const GfVec3d axes[3] = { GfVec3d(row[0], row[1], row[2]), GfVec3d(row[3], row[4], row[5]), GfVec3d(row[6], row[7], row[8]) };
+    const GfVec3d origin(row[9], row[10], row[11]);
+    const bool marker = asMarker || ((axes[0] == GfVec3d(0.)) && (axes[1] == GfVec3d(0.)) && (axes[2] == GfVec3d(0.)));
+    const GfVec3d centre = (axes[0] + axes[1] + axes[2]) * 0.5 + origin;
+    const GfVec4d middle = GfVec4d(centre[0], centre[1], centre[2], 1.) * viewProjection;
+    // How far a corner can be from the centre in clip space, per clip axis.
+    GfVec4d reach(0.);
+    if (!marker) {
+        for (const GfVec3d& axis : axes) {
+            const GfVec4d along = GfVec4d(axis[0], axis[1], axis[2], 0.) * viewProjection;
+            for (int at = 0; at < 4; ++at) {
+                reach[at] += 0.5 * std::abs(along[at]);
+            }
+        }
+    }
+    const double pixels[2] = { double(width), double(height) };
+    if (middle[3] + reach[3] <= 0.) {
+        return eBudgetRowOffView;
+    }
+    for (int at = 0; at < 2; ++at) {
+        const double arms = marker ? 2. * markerPixels / pixels[at] * middle[3] : 0.;
+        if (std::abs(middle[at]) - middle[3] > reach[at] + reach[3] + arms) {
+            return eBudgetRowOffView;
+        }
+    }
+    const double nearest = middle[3] - reach[3];
+    if (marker || (nearest <= 0.)) {
+        return eBudgetRowWhole;
+    }
+    for (int at = 0; at < 2; ++at) {
+        const double span = (reach[at] + std::abs(middle[at]) * reach[3] / middle[3]) / nearest * pixels[at];
+        if (!(span < kBudgetBoxDotPixels)) {
+            return eBudgetRowWhole;
+        }
+    }
+
+    return eBudgetRowDot;
+} // SceneDrawBoxes::budgetRowShow
 
 bool
 SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,

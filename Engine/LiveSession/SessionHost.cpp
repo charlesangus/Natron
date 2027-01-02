@@ -816,8 +816,21 @@ struct SessionHost::Implementation {
                 }
                 serveRequests(peer);
             }
-        } while (readAgain);
+        } while (readAgain || hasUnreadBytes());
         handling = false;
+    }
+
+    // Bytes that arrive while a message's handling runs the event loop get no readyRead of their
+    // own, since Qt does not emit it again inside its slot, so pump() reads them before it returns.
+    bool hasUnreadBytes() const
+    {
+        for (const std::unique_ptr<Peer>& peer : peers) {
+            if (!peer->closing && peer->socket && (peer->socket->bytesAvailable() > 0)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     void onDisconnected(QTcpSocket* socket)

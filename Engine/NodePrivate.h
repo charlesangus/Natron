@@ -287,6 +287,7 @@ public:
         , nativeOverlays()
         , transformInteracts()
         , nodeCreated(false)
+        , activationPending(false)
         , wasCreatedSilently(false)
         , paintStroke()
         , pluginsPropMutex()
@@ -352,6 +353,12 @@ public:
     void runOnNodeCreatedCB(bool userEdited);
 
     void runOnNodeDeleteCB();
+
+    /**
+     * @brief The output effect's render engine, or null when the effect is not an output or its
+     * load threw before the engine was made.
+     **/
+    RenderEnginePtr renderEngine() const;
 
     void runOnNodeCreatedCBInternal(const std::string& cb, bool userEdited);
 
@@ -675,6 +682,8 @@ public:
     std::list<HostOverlayKnobsPtr> nativeOverlays;
     std::list<TransformInteractWeakKnobs> transformInteracts;
     bool nodeCreated;
+    // Set while load() has not yet announced the node to its group, which then does not track it.
+    bool activationPending;
     bool wasCreatedSilently;
     RotoDrawableItemWPtr paintStroke;
 

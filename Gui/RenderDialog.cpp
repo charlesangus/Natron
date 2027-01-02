@@ -194,6 +194,7 @@ RenderDialog::RenderDialog(Gui* gui,
     _imp->gui = gui;
 
     setWindowTitle(tr("Render"));
+    setObjectName(QString::fromUtf8("RenderDialog"));
 
     for (std::list<NodePtr>::const_iterator it = writers.begin(); it != writers.end(); ++it) {
         const NodePtr& node = *it;
@@ -319,6 +320,7 @@ RenderDialog::RenderDialog(Gui* gui,
     QGroupBox* modeGroup = new QGroupBox(tr("Mode"), this);
     QVBoxLayout* modeGroupLayout = new QVBoxLayout(modeGroup);
     _imp->backgroundCheck = new QCheckBox(tr("Render in background (Progress panel)"), modeGroup);
+    _imp->backgroundCheck->setObjectName(QString::fromUtf8("renderDialogBackground"));
     modeGroupLayout->addWidget(_imp->backgroundCheck);
     mainLayout->addWidget(modeGroup);
 

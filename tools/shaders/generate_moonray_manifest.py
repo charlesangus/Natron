@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Natron's MoonRay shader manifest (Engine/Nodes/Scene/Shaders/manifest/moonray.json).
+"""Generate Natron's MoonRay manifests: shaders (moonray.json) or, with --light-filters, light filters.
 
 The source is MoonRay's rdl2 class JSON: one file per rdl2 DSO, as rdl2_json_exporter writes it from
 the DSO's attribute declarations with every include resolved. The image installs those files in
@@ -9,6 +9,10 @@ so the manifest reflects the DSOs themselves; both give the same manifest.
 Kept: materials, maps, normal maps, displacements and volume shaders. Display filters, lights,
 cameras, geometry and the other scene classes are not shaders and are left out, and so are the
 Test* classes MoonRay builds for its own unit tests.
+
+With --light-filters the generator writes moonray_lightfilters.json instead: every rdl2 class of
+type LightFilter, minus the Test* classes, in the same node format. Each SceneObject binding is
+marked with how a node authors it, as a relationship or as a connected shader.
 
 The manifest format is described in Engine/Nodes/docs/shader-manifest.md.
 """
@@ -24,7 +28,9 @@ import sys
 import tempfile
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DEFAULT_OUTPUT = os.path.join(_REPO_ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest", "moonray.json")
+_MANIFEST_DIR = os.path.join(_REPO_ROOT, "Engine", "Nodes", "Scene", "Shaders", "manifest")
+DEFAULT_OUTPUT = os.path.join(_MANIFEST_DIR, "moonray.json")
+DEFAULT_LIGHT_FILTER_OUTPUT = os.path.join(_MANIFEST_DIR, "moonray_lightfilters.json")
 DEFAULT_ROOT = "/opt/moonray"
 SCHEMA = 1
 
@@ -38,6 +44,14 @@ KINDS = {
     "Displacement": "displacement",
     "Volume": "volume",
 }
+
+LIGHT_FILTER_KINDS = {
+    "LightFilter": "light_filter",
+}
+
+# Interfaces of the SceneObject bindings a light filter authors as a connected shader. Any other
+# binding (a projector camera, Combine's list of filters) names prims, so it is a relationship.
+SHADER_BINDING_INTERFACES = ("Map",)
 
 # Classes whose output hdMoonray picks by the name of the connected output: it sets the class's
 # enum attribute to the value of that name, so the class gets one output per enum value and no
@@ -205,7 +219,13 @@ def attribute_entry(name, attr, group):
     return entry
 
 
-def node_entry(name, cls):
+def binding_kind(attr):
+    if attr.get("interface") in SHADER_BINDING_INTERFACES:
+        return "shader"
+    return "relationship"
+
+
+def node_entry(name, cls, kinds=KINDS, mark_bindings=False):
     attrs = cls.get("attributes") or {}
     grouping = cls.get("grouping") or {}
     structures = {}
@@ -230,7 +250,7 @@ def node_entry(name, cls):
     entry = {
         "id": name,
         "name": name,
-        "kind": KINDS[cls["type"]],
+        "kind": kinds[cls["type"]],
         "targets": ["moonray"],
     }
     if grouping.get("order"):
@@ -240,6 +260,10 @@ def node_entry(name, cls):
         raise SystemExit("generate_moonray_manifest: %s has no enum %s to name its outputs"
                          % (name, channel_attr))
     entry["attributes"] = [attribute_entry(n, a, group_of.get(n)) for n, a in ordered if n != channel_attr]
+    if mark_bindings:
+        for attr_entry in entry["attributes"]:
+            if attr_entry["port_only"]:
+                attr_entry["binding"] = binding_kind(attr_entry)
     if channel_attr is None:
         names = ["out"]
     else:
@@ -249,14 +273,18 @@ def node_entry(name, cls):
     return entry
 
 
-def build_manifest(root, json_dir):
+def build_manifest(root, json_dir, light_filters=False):
     classes, versions = load_classes(json_dir)
     source = read_source(root)
     source["moonray_version"] = ",".join(versions)
     source["generator"] = "tools/shaders/generate_moonray_manifest.py"
-    nodes = [node_entry(n, c) for n, c in sorted(classes.items())
-             if c.get("type") in KINDS and not n.startswith(TEST_CLASS_PREFIX)
-             and not n.startswith(BACKEND_CLASS_PREFIX)]
+    if light_filters:
+        nodes = [node_entry(n, c, LIGHT_FILTER_KINDS, mark_bindings=True) for n, c in sorted(classes.items())
+                 if c.get("type") in LIGHT_FILTER_KINDS and not n.startswith(TEST_CLASS_PREFIX)]
+    else:
+        nodes = [node_entry(n, c) for n, c in sorted(classes.items())
+                 if c.get("type") in KINDS and not n.startswith(TEST_CLASS_PREFIX)
+                 and not n.startswith(BACKEND_CLASS_PREFIX)]
     return {"schema": SCHEMA, "renderer": "moonray", "source": source, "nodes": nodes}
 
 
@@ -266,16 +294,21 @@ def main(argv=None):
                         help="MoonRay install prefix (default: %(default)s)")
     parser.add_argument("--from-dsos", action="store_true",
                         help="export the class JSON from rdl2dso/ instead of reading coredata/")
-    parser.add_argument("--output", default=DEFAULT_OUTPUT,
+    parser.add_argument("--light-filters", action="store_true",
+                        help="write the light-filter manifest instead of the shader manifest")
+    parser.add_argument("--output",
                         help="manifest to write, or - for stdout (default: the committed manifest)")
     args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = DEFAULT_LIGHT_FILTER_OUTPUT if args.light_filters else DEFAULT_OUTPUT
 
     if args.from_dsos:
         with tempfile.TemporaryDirectory(prefix="moonray-classes.") as tmp:
             export_from_dsos(args.moonray_root, tmp)
-            manifest = build_manifest(args.moonray_root, tmp)
+            manifest = build_manifest(args.moonray_root, tmp, args.light_filters)
     else:
-        manifest = build_manifest(args.moonray_root, os.path.join(args.moonray_root, "coredata"))
+        manifest = build_manifest(args.moonray_root, os.path.join(args.moonray_root, "coredata"),
+                                  args.light_filters)
 
     offenders = ["%s.%s" % (n["id"], a["name"]) for n in manifest["nodes"] for a in n["attributes"]
                  if FORBIDDEN_NAMES.search(a.get("comment", ""))]
@@ -291,7 +324,8 @@ def main(argv=None):
         with open(args.output, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     attrs = sum(len(n["attributes"]) for n in manifest["nodes"])
-    print("generate_moonray_manifest: %d shaders, %d attributes" % (len(manifest["nodes"]), attrs),
+    print("generate_moonray_manifest: %d %s, %d attributes"
+          % (len(manifest["nodes"]), "light filters" if args.light_filters else "shaders", attrs),
           file=sys.stderr)
     return 0
 

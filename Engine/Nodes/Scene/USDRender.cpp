@@ -96,6 +96,7 @@
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PoolParallelFor.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/RenderContext.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ViewerInstance.h"
@@ -202,6 +203,25 @@ withOverscan(const RectD& canonical,
              double par)
 {
     return RectD(canonical.x1 - overscan * par, canonical.y1 - overscan, canonical.x2 + overscan * par, canonical.y2 + overscan);
+}
+
+bool
+isFullDataWindow(const std::array<float, 4>& window)
+{
+    return (window[0] == 0.f) && (window[1] == 0.f) && (window[2] == 1.f) && (window[3] == 1.f);
+}
+
+PXR_NS::GfVec4f
+toVec4(const std::array<float, 4>& window)
+{
+    return PXR_NS::GfVec4f(window[0], window[1], window[2], window[3]);
+}
+
+RectD
+windowCanonical(const RenderSettingsPrim::PixelRect& window,
+                double par)
+{
+    return Format(RectI(window.xmin, window.ymin, window.xmax, window.ymax), par).toCanonicalFormat();
 }
 
 // The renderer a render uses: chosen, the Renderer menu's id, else the one prim names, else the scene-default fallback.
@@ -487,6 +507,20 @@ USDRender::initializeKnobs()
     guidePurpose->setAnimationEnabled(false);
     page->addKnob(guidePurpose);
     _guidePurpose = guidePurpose;
+
+    KnobButtonPtr renderToCatalogue = createKnob<KnobButton>(tr("Render To Catalogue"));
+    renderToCatalogue->setName(kUSDRenderParamRenderToCatalogue);
+    renderToCatalogue->setHintToolTip(tr("Renders the current frame and view at full resolution, with every layer and to "
+                                         "the final sample, into a new entry of the render catalogue. It renders in the "
+                                         "background while the entry shows it rendering, and Stop Rendering on the entry "
+                                         "stops it. The entry keeps the graph as it is when the button is pressed. "
+                                         "Pressing again starts another entry."));
+    renderToCatalogue->setAnimationEnabled(false);
+    renderToCatalogue->setHashExempt(true);
+    // Pressing it renders into the catalogue alone, never the viewers.
+    renderToCatalogue->setEvaluateOnChange(false);
+    page->addKnob(renderToCatalogue);
+    _renderToCatalogue = renderToCatalogue;
 } // USDRender::initializeKnobs
 
 void
@@ -548,7 +582,7 @@ USDRender::refreshOutputDataKind()
 bool
 USDRender::knobChanged(KnobI* k,
                        ValueChangedReasonEnum /*reason*/,
-                       ViewSpec /*view*/,
+                       ViewSpec view,
                        double /*time*/,
                        bool /*originatedFromMainThread*/)
 {
@@ -585,7 +619,48 @@ USDRender::knobChanged(KnobI* k,
         return true;
     }
 
+    if (_renderToCatalogue.lock().get() == k) {
+        std::string error;
+        if (renderToCatalogue(getCurrentTime(), view.isViewIdx() ? ViewIdx(view.value()) : ViewIdx(0), &error).empty()) {
+            setPersistentMessage(eMessageTypeError, error);
+        }
+
+        return true;
+    }
+
     return settingsPrim && (k == settingsPrim.get());
+}
+
+std::string
+USDRender::renderToCatalogue(double time,
+                             ViewIdx view,
+                             std::string* error)
+{
+    std::string rendererId;
+    if (!activeRenderer(time, view, &rendererId, error)) {
+        return std::string();
+    }
+    RenderDelegates::Delegate delegate;
+    if (!RenderDelegates::find(rendererId, &delegate)) {
+        *error = tr("The renderer %1 is not installed.").arg(QString::fromStdString(rendererId)).toStdString();
+
+        return std::string();
+    }
+    if (!delegate.available) {
+        *error = tr("The renderer %1 cannot render here: %2")
+                     .arg(QString::fromStdString(delegate.displayName), QString::fromStdString(delegate.error))
+                     .toStdString();
+
+        return std::string();
+    }
+    const AppInstancePtr app = getApp();
+    if (!app) {
+        *error = "no application to render in";
+
+        return std::string();
+    }
+
+    return RenderCatalogueJobs::forApp(app.get())->startNodeRender(getNode(), time, view, error);
 }
 
 bool
@@ -1268,6 +1343,9 @@ USDRender::summarizeSettings(double time,
             summary.width = active.standard.resolution[0];
             summary.height = active.standard.resolution[1];
             summary.pixelAspectRatio = active.standard.pixelAspectRatio;
+            for (int i = 0; i < 4; ++i) {
+                summary.dataWindow[(std::size_t)i] = active.standard.dataWindowNDC[i];
+            }
             summary.overscan = utilityOverscan(active.renderer, RenderSettingsPrim::settings(active.prim.GetPrim(), active.renderer, active.time));
             const RenderSettingsPrim::Values values = RenderSettingsPrim::settings(active.prim.GetPrim(), kRenderDelegateUtilityId, active.time);
             const RenderSettingsPrim::Values::const_iterator device = values.find(kUtilitySettingDevice);
@@ -2302,6 +2380,17 @@ USDRender::getRegionOfDefinition(U64 /*hash*/,
     if (!outputFormat(time, view, &format, &par, &overscan) && aborted()) {
         return eStatusFailed;
     }
+    const SettingsSummary summary = getSettingsSummary(time, view);
+    if (summary.read && summary.hasPrim && !isFullDataWindow(summary.dataWindow)) {
+        // An empty window leaves the full frame here: the render reports it.
+        RenderSettingsPrim::PixelRect window;
+        std::string windowError;
+        if (RenderSettingsPrim::dataWindowPixels(toVec4(summary.dataWindow), PXR_NS::GfVec2i(format.width(), format.height()), &window, &windowError)) {
+            *rod = windowCanonical(window, par);
+
+            return eStatusOK;
+        }
+    }
     *rod = withOverscan(Format(format, par).toCanonicalFormat(), overscan, par);
 
     return eStatusOK;
@@ -3173,6 +3262,31 @@ USDRender::readRenderSetup(double time,
     setup->request.overscanBottom = shown.y1 - setup->pixels.y1;
     setup->request.overscanRight = setup->pixels.x2 - shown.x2;
     setup->request.overscanTop = setup->pixels.y2 - shown.y2;
+    setup->request.window = HydraRender::PixelWindow();
+    if (active.prim && (active.standard.dataWindowNDC != PXR_NS::GfVec4f(0.f, 0.f, 1.f, 1.f))) {
+        // The window is the whole render, overscan included, so the renderer's own overscan is not added.
+        RenderSettingsPrim::PixelRect window;
+        std::string windowError;
+        if (!RenderSettingsPrim::dataWindowPixels(active.standard.dataWindowNDC, active.standard.resolution, &window, &windowError)) {
+            return failWith(windowError);
+        }
+        setup->pixels = windowCanonical(window, par).toPixelEnclosing(level, par);
+        if (setup->pixels.isNull()) {
+            return failWith(tr("The Data Window is empty.").toStdString());
+        }
+        // The camera frames the whole frame, and the framing keeps the window's pixels of it.
+        HydraRender::PixelWindow& pixelWindow = setup->request.window;
+        pixelWindow.frameWidth = shown.width();
+        pixelWindow.frameHeight = shown.height();
+        pixelWindow.x1 = setup->pixels.x1 - shown.x1;
+        pixelWindow.y1 = setup->pixels.y1 - shown.y1;
+        pixelWindow.x2 = setup->pixels.x2 - shown.x1;
+        pixelWindow.y2 = setup->pixels.y2 - shown.y1;
+        setup->request.overscanLeft = 0;
+        setup->request.overscanBottom = 0;
+        setup->request.overscanRight = 0;
+        setup->request.overscanTop = 0;
+    }
 
     // A bake's texels look at the surface along its normals, so it needs no camera: one the scene
     // lacks is left out rather than failing an asset that has none.

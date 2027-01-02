@@ -92,6 +92,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderView.h"
@@ -106,6 +107,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/RenderStats.h"
@@ -683,6 +685,19 @@ ViewerInstance::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr
     } else {
         _loadedSceneView.reset();
     }
+    {
+        // The masks hold from the first evaluation; the payload rules come back as loads.
+        std::vector<std::pair<std::string, SceneDrawStates::Stored>> states;
+        SceneLoadRules rules;
+        SceneLoadSet::Masks masks;
+        if (_loadedSceneView) {
+            sceneViewFromSerialization(*_loadedSceneView, &states, &rules, &masks);
+        }
+        if (!masks.isEmpty()) {
+            std::lock_guard<std::mutex> k(_imp->sceneLoadSetMutex);
+            _imp->sceneLoadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none().getEntries(), masks);
+        }
+    }
     if (serialization && !serialization->viewerBars.isDefault()) {
         _viewerBars.reset(new Serialization::ViewerBarsSerialization(serialization->viewerBars));
     } else {
@@ -852,7 +867,7 @@ public:
         if (args.processContext) {
             _scope.emplace(viewer, args.processContext);
         }
-        _args.emplace(viewer, args.activeInputToRender, args.processContext ? -1 : std::max(0, args.activeInputIndex), time, view);
+        _args.emplace(viewer, args.activeInputToRender, args.processContext ? -1 : std::max(-1, args.activeInputIndex), time, view);
         if (_args->args()) {
             _args->install();
         } else if (_args->context()) {
@@ -1190,6 +1205,8 @@ knobRequestsRender(const std::string& name)
         kViewerParamAlphaChannel,
         kViewerParamAInput,
         kViewerParamBInput,
+        kViewerParamASnapshot,
+        kViewerParamBSnapshot,
         kViewerParamEnableUserRoI,
         kViewerParamUserRoIBottomLeft,
         kViewerParamUserRoISize,
@@ -1431,6 +1448,15 @@ ViewerInstance::initializeKnobs()
         k.inputs[i] = input;
     }
 
+    for (int i = 0; i < 2; ++i) {
+        KnobStringPtr snapshot = createViewerKnob<KnobString>(this, page, i == 0 ? tr("A Snapshot") : tr("B Snapshot"),
+                                                              i == 0 ? kViewerParamASnapshot : kViewerParamBSnapshot,
+                                                              i == 0 ? tr("The id of the catalogue snapshot shown as A in place of the A input, empty for none.")
+                                                                     : tr("The id of the catalogue snapshot shown as B in place of the B input, empty for none."));
+        snapshot->setSecretByDefault(true);
+        k.snapshots[i] = snapshot;
+    }
+
     const int nLockable = std::min<int>(getNInputs(), static_cast<int>(std::size(k.lockedInputs)));
     for (int i = 0; i < nLockable; ++i) {
         const std::string lockName = kViewerParamLockedInputPrefix + std::to_string(i + 1);
@@ -1571,6 +1597,12 @@ ViewerInstance::initializeKnobs()
                                                               tr("Renders the whole scene, ignoring the draw states, and loads every payload. "
                                                                  "Turning it off brings the draw states back and unloads nothing."));
     k.renderEverything = renderEverything;
+
+    KnobBoolPtr enableRenderRegion = createViewerKnob<KnobBool>(this, page, tr("Enable Render Region"), kViewerParamEnableRenderRegion,
+                                                                tr("Shows the render region over the 3D view while it looks through the camera of "
+                                                                   "the active USDRenderSettings node. The region is that node's Data Window: dragging "
+                                                                   "it or its handles edits the knob, and editing the knob moves it."));
+    k.enableRenderRegion = enableRenderRegion;
 
     KnobBoolPtr refinementPaused = createViewerKnob<KnobBool>(this, page, tr("Refinement Paused"), kViewerParamRefinementPaused,
                                                               tr("Holds a progressive renderer's refinement of the 3D view at its "
@@ -1984,6 +2016,8 @@ ViewerInstance::knobChanged(KnobI* k,
         if (knob) {
             applyActiveInput(side, knob->getValue());
         }
+    } else if ((name == kViewerParamASnapshot) || (name == kViewerParamBSnapshot)) {
+        applySideSnapshot((name == kViewerParamASnapshot) ? 0 : 1);
     }
     if (knobRequestsRender(name)) {
         requestRenderFromKnob();
@@ -2004,6 +2038,8 @@ ViewerInstance::onKnobsLoaded()
     for (const NodePtr& view : views) {
         applyShaderViewSettings(view);
     }
+    // A load sets the knobs before the project's catalogue follows the loaded project.
+    QMetaObject::invokeMethod(this, [this]() { refreshSideSnapshots(); }, Qt::QueuedConnection);
 }
 
 unsigned int
@@ -2213,10 +2249,127 @@ ViewerInstance::onProjectLoaded()
             changed = true;
         }
     }
+    refreshSideSnapshots();
     if (changed) {
         // The toolbar menus and the data kind follow the inspector through this signal.
         Q_EMIT isInspector->activeInputsChanged();
     }
+}
+
+std::string
+ViewerInstance::getSideSnapshot(int side) const
+{
+    KnobStringPtr knob = ((side == 0) || (side == 1)) ? _imp->knobs.snapshots[side].lock() : KnobStringPtr();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+void
+ViewerInstance::setSideSnapshot(int side,
+                                const std::string& entryId)
+{
+    KnobStringPtr knob = ((side == 0) || (side == 1)) ? _imp->knobs.snapshots[side].lock() : KnobStringPtr();
+    if (!knob) {
+        return;
+    }
+    if (knob->getValue() == entryId) {
+        applySideSnapshot(side);
+
+        return;
+    }
+    knob->setValue(entryId);
+}
+
+bool
+ViewerInstance::applySideSnapshot(int side)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const AppInstancePtr app = getApp();
+    const std::shared_ptr<RenderCatalogueJobs> jobs = app ? RenderCatalogueJobs::forApp(app.get()) : std::shared_ptr<RenderCatalogueJobs>();
+    if (jobs && !_watchingCatalogue) {
+        _watchingCatalogue = true;
+        QObject::connect(jobs.get(), &RenderCatalogueJobs::snapshotRemoved, this, &ViewerInstance::clearRemovedSnapshot);
+        QObject::connect(jobs.get(), &RenderCatalogueJobs::catalogueChanged, this, [this]() { refreshSideSnapshots(); }, Qt::QueuedConnection);
+        QObject::connect(jobs.get(), &RenderCatalogueJobs::snapshotImageReady, this, [this]() { refreshSideSnapshots(); }, Qt::QueuedConnection);
+    }
+    const std::string id = getSideSnapshot(side);
+    NodePtr reader;
+    // Mid-load the catalogue does not follow the loaded project yet; onProjectLoaded() resolves it.
+    const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
+    if (!id.empty() && jobs && !loading) {
+        reader = jobs->snapshotReader(id);
+    }
+    bool changed;
+    {
+        std::lock_guard<std::mutex> locker(_snapshotMutex);
+        changed = (_showsSnapshot[side] != !id.empty()) || (_snapshotReaders[side].lock() != reader);
+        _showsSnapshot[side] = !id.empty();
+        _snapshotReaders[side] = reader;
+    }
+    if (!changed) {
+        return false;
+    }
+    getNode()->markHashDirty();
+    refreshActiveInputDataKind();
+    Q_EMIT availableComponentsChanged();
+    Q_EMIT clipPreferencesChanged();
+    if (InspectorNode* isInspector = dynamic_cast<InspectorNode*>(getNode().get())) {
+        // The toolbar menus follow the inspector through this signal.
+        Q_EMIT isInspector->activeInputsChanged();
+    }
+
+    return true;
+}
+
+void
+ViewerInstance::refreshSideSnapshots()
+{
+    const bool changedA = applySideSnapshot(0);
+    const bool changedB = applySideSnapshot(1);
+    if (changedA || changedB) {
+        requestRenderFromKnob();
+    }
+}
+
+void
+ViewerInstance::clearRemovedSnapshot(const QString& entryId)
+{
+    const std::string id = entryId.toStdString();
+    for (int side = 0; side < 2; ++side) {
+        if (getSideSnapshot(side) != id) {
+            continue;
+        }
+        if (KnobIntPtr input = _imp->knobs.inputs[side].lock()) {
+            input->setValue(-1);
+        }
+        setSideSnapshot(side, std::string());
+    }
+}
+
+NodePtr
+ViewerInstance::getActiveInputNode(int index) const
+{
+    for (int side = 0; side < 2; ++side) {
+        if (index == snapshotInputIndex(side)) {
+            std::lock_guard<std::mutex> locker(_snapshotMutex);
+
+            return _snapshotReaders[side].lock();
+        }
+    }
+    const EffectInstancePtr input = getInput(index);
+
+    return input ? input->getNode() : NodePtr();
+}
+
+EffectInstancePtr
+ViewerInstance::getActiveInputEffect(int index) const
+{
+    if (index >= -1) {
+        return getInput(index);
+    }
+    const NodePtr node = getActiveInputNode(index);
+
+    return node ? node->getEffectInstance() : EffectInstancePtr();
 }
 
 void
@@ -2227,7 +2380,7 @@ ViewerInstance::getFrameRange(double *first,
     int activeInputs[2];
 
     getActiveInputs(activeInputs[0], activeInputs[1]);
-    EffectInstancePtr n1 = getInput(activeInputs[0]);
+    EffectInstancePtr n1 = getActiveInputEffect(activeInputs[0]);
     if (n1) {
         n1->getFrameRange_public(n1->getRenderHash(), &inpFirst, &inpLast);
     }
@@ -3642,7 +3795,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     ViewerArgs args;
     args.activeInputIndex = activeInputs[textureIndex];
     const EffectInstancePtr shaderView = getShaderViewOfInput(args.activeInputIndex);
-    const EffectInstancePtr upstream = shaderView ? shaderView : getInput(args.activeInputIndex);
+    const EffectInstancePtr upstream = shaderView ? shaderView : getActiveInputEffect(args.activeInputIndex);
     if (upstream) {
         args.activeInputToRender = upstream->getNearestNonDisabled(time);
     }
@@ -3699,6 +3852,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     std::optional<ViewerInputContextScope> inputContext(std::in_place, this, args, time, view);
     const EffectInstance::SupportsEnum supportsRS = args.activeInputToRender->supportsRenderScaleMaybe();
     args.activeInputHash = args.activeInputToRender->getRenderHash();
+    args.params->inputHash = args.activeInputHash;
     RectD rod;
     if (args.activeInputToRender->getRegionOfDefinition_public(args.activeInputHash,
                                                                time,
@@ -4332,6 +4486,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->userRoIEnabled = userRoIEnabled;
 
     outArgs->params = std::make_shared<UpdateViewerParams>();
+    outArgs->params->inputHash = outArgs->activeInputHash;
 
     // The PAR of the input image
     outArgs->params->pixelAspectRatio = activeInputMetadata->getPixelAspectRatio(-1);
@@ -4971,7 +5126,7 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     // The active input providing the image is the first upstream non disabled node
     EffectInstancePtr upstreamInput = getShaderViewOfInput(outArgs->activeInputIndex);
     if (!upstreamInput) {
-        upstreamInput = getInput(outArgs->activeInputIndex);
+        upstreamInput = getActiveInputEffect(outArgs->activeInputIndex);
     }
     outArgs->activeInputToRender.reset();
     if (upstreamInput) {
@@ -8103,6 +8258,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 
     if (!params->isPartialRect) {
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
+        viewer->setDisplayedInputHash(params->textureIndex, params->inputHash);
         showRefinementOverlay(*params);
         ImagePtr preProcess = params->preProcessImage;
         if (!preProcess && firstTile.cachedData) {
@@ -8238,7 +8394,7 @@ ViewerInstance::ViewerInstancePrivate::currentRefinementInput(int textureIndex) 
     instance->getActiveInputs(active[0], active[1]);
     const int input = active[(textureIndex == 0) ? 0 : 1];
 
-    return (input >= 0) ? instance->getInput(input) : EffectInstancePtr();
+    return instance->getActiveInputEffect(input);
 }
 
 void
@@ -9017,7 +9173,7 @@ ViewerInstance::isViewerProcessApplied(int textureIndex) const
     int a = -1, b = -1;
     getActiveInputs(a, b);
     const int inputNb = (textureIndex == 0) ? a : b;
-    const EffectInstancePtr input = (inputNb >= 0) ? getInput(inputNb) : EffectInstancePtr();
+    const EffectInstancePtr input = getActiveInputEffect(inputNb);
     if (!input || (getInputDataKindForTexture(textureIndex) != eDataKindImage) || input->producesDeepData()) {
         return false;
     }
@@ -9140,7 +9296,7 @@ ViewerInstance::getContextNodeRequests(double time,
         getActiveInputs(a, b);
         const int inputs[2] = { a, b };
         for (int i = 0; i < 2; ++i) {
-            const EffectInstancePtr input = (inputs[i] >= 0) ? getInput(inputs[i]) : EffectInstancePtr();
+            const EffectInstancePtr input = getActiveInputEffect(inputs[i]);
             if (!input || (getInputDataKindForTexture(i) != eDataKindImage) || input->producesDeepData()) {
                 continue;
             }
@@ -9406,10 +9562,7 @@ static DataKindEnum
 viewerInputDataKind(const ViewerInstance* viewer,
                     int inputNb)
 {
-    if (inputNb < 0) {
-        return eDataKindImage;
-    }
-    EffectInstancePtr input = viewer->getInput(inputNb);
+    EffectInstancePtr input = viewer->getActiveInputEffect(inputNb);
     NodePtr inputNode = input ? input->getNode() : NodePtr();
     if (!inputNode) {
         return eDataKindImage;
@@ -9457,7 +9610,7 @@ displaySourceCandidate(const ViewerInstance* viewer,
                        int inputNb,
                        double time)
 {
-    EffectInstancePtr effect = (inputNb >= 0) ? viewer->getInput(inputNb) : EffectInstancePtr();
+    EffectInstancePtr effect = viewer->getActiveInputEffect(inputNb);
     // Bounded so that a cycle of Dots cannot hang the main thread.
     for (int hops = 0; effect && (hops < 256); ++hops) {
         effect = effect->getNearestNonDisabled(time);
@@ -9903,6 +10056,13 @@ ViewerInstance::getActiveInputs(int & a,
     if (isInspector) {
         isInspector->getActiveInputs(a, b);
     }
+    std::lock_guard<std::mutex> locker(_snapshotMutex);
+    int* sides[2] = { &a, &b };
+    for (int side = 0; side < 2; ++side) {
+        if (_showsSnapshot[side]) {
+            *sides[side] = _snapshotReaders[side].expired() ? -1 : snapshotInputIndex(side);
+        }
+    }
 }
 
 void
@@ -9929,6 +10089,13 @@ ViewerInstance::getUpstreamNodesWithPersistentMessage(NodesList* nodes) const
 void
 ViewerInstance::setInputA(int inputNb)
 {
+    if (inputNb < -1) {
+        // A snapshot index read back from getActiveInputs(): the snapshot knob already shows it.
+        return;
+    }
+    if (!getSideSnapshot(0).empty()) {
+        setSideSnapshot(0, std::string());
+    }
     if (KnobIntPtr knob = _imp->knobs.inputs[0].lock()) {
         SetterKnobWrites guard(&_imp->knobWritesFromSetter);
         knob->setValue(inputNb);
@@ -9939,6 +10106,12 @@ ViewerInstance::setInputA(int inputNb)
 void
 ViewerInstance::setInputB(int inputNb)
 {
+    if (inputNb < -1) {
+        return;
+    }
+    if (!getSideSnapshot(1).empty()) {
+        setSideSnapshot(1, std::string());
+    }
     if (KnobIntPtr knob = _imp->knobs.inputs[1].lock()) {
         SetterKnobWrites guard(&_imp->knobWritesFromSetter);
         knob->setValue(inputNb);

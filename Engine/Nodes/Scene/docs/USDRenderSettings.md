@@ -35,8 +35,30 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   - Adjust Pixel Aspect Ratio: keeps the aperture and changes the pixel aspect
     ratio. USDRender does not do this one. It renders with Expand Aperture
     instead and shows a warning.
-- Data Window (`dataWindow`): the part of the format to render, in normalized
-  coordinates (`dataWindowNDC`).
+- Data Window (`dataWindow`): the part of the format to render, as xmin, ymin,
+  xmax and ymax in normalized coordinates (`dataWindowNDC`), where (0, 0) is
+  the format's bottom left corner and (1, 1) its top right. USDRender renders
+  only that part. Its output covers the window inside the full format, which
+  stays the output format, so the result is a crop and not a reformat. Values
+  outside 0 to 1 render overscan, and the output then extends past the format.
+  Fractional edges round outward to whole pixels. A window that is empty or
+  inverted is an error, "Data Window is empty". The window is in the camera's
+  conformed frame, so a windowed render equals a crop of the full render.
+
+  The scene viewer shows and edits this window as its render region. Turn on
+  the Viewer's Render Region button (Alt+R, the "Toggle Render Region"
+  shortcut) and look through this node's camera: the window is drawn over the
+  view with handles, and the outside is dimmed. Dragging a handle or the
+  centre writes this knob once, on release, as one undoable edit, and editing
+  the knob moves the rectangle. A drag keeps the window on the frame; overscan
+  is set by typing it here, and a window already past the frame keeps its
+  reach. While a renderer other than Storm refines in the view, it renders
+  only the region; a region with no pixels in the view pauses it, and an empty
+  window shows "Data Window is empty". The region applies to the active
+  render settings (Make Active). It does nothing and its tooltip says why
+  while Storm renders the view, while the view looks through another camera,
+  with no USDRenderSettings node, or with none of them active. When the active
+  render settings come from a file, the region is shown but cannot be dragged.
 - Disable Motion Blur (`disableMotionBlur`): authored as the prim's
   `disableMotionBlur`. It also closes the render camera's shutter at the
   frame (`shutter:open` and `shutter:close` both 0), which Cycles, MoonRay and
@@ -61,8 +83,7 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   camera node placed after this node authors its own shutter, which wins. A viewer looking through another
   camera keeps that camera's shutter.
 - Disable Depth Of Field (`disableDepthOfField`): authored for renderers and
-  tools that read it. USDRender always renders the whole format and does not
-  read Data Window or Disable Depth Of Field.
+  tools that read it. USDRender does not read Disable Depth Of Field.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors
@@ -102,6 +123,35 @@ takes this node's source, data type and layer.
 - A ticked AOV is authored in the renderer's namespace (`cycles:normal`,
   `moonray:P`), so other renderers leave it out: ticks for several renderers
   can sit on one node, and each render takes only its own.
+- Light Groups (`cyclesAOVsLightGroups`, ...): inside the Cycles, Utility and
+  MoonRay groups, a switch per light group the loaded part of the input stage
+  gives that renderer, read from the attributes it renders groups from:
+
+  | Renderer | Groups read from | A ticked group's RenderVar |
+  |---|---|---|
+  | Cycles | lights' `inputs:cycles:lightgroup`, any prim's `primvars:cycles:lightgroup` | `cycles:lightgroup:<group>`, asked for as it is |
+  | Utility | lights' `inputs:lightgroup`, `inputs:cycles:lightgroup`, `lightgroup` and `cycles:lightgroup` | `natronUtility:lightgroup:<group>`, asked for as `lightgroup:<group>` |
+  | MoonRay | lights' `moonray:label` | `moonray:lpe:C<RD>[<L.'<group>'>]`, asked for as the light path expression `lpe:C<RD>[<L.'<group>'>]`, on the layer `lightgroup_<group>` |
+
+  Like a ticked AOV, each RenderVar is in its renderer's namespace, so a group
+  ticked for several renderers gives each render only its own, on the layer
+  `lightgroup_<group>`. A Custom AOVs row that already asks a renderer for a
+  ticked group's AOV is kept instead of the group's RenderVar.
+  USDLight's Light Group knob writes all three light attributes. The list is
+  searched on a worker whenever the input changes, through the load set of the
+  viewer showing the node: lights inside unloaded payloads are not listed. A
+  switch is labelled with the group's name; its script name is the renderer's
+  prefix, `AOVsLightGroup_` and the group's name, its letters and digits as they
+  are, each underscore doubled and any other character as `_` and two hex
+  digits (`cyclesAOVsLightGroup_key`, `cyclesAOVsLightGroup_Key`,
+  `cyclesAOVsLightGroup_key__left` for `key_left`), so a switch keeps its name
+  whatever other groups the stage has.
+  A ticked group the stage no longer has stays listed as `<group> (missing)`
+  and keeps its RenderVar, so a group renamed or unloaded upstream does not
+  lose its pick; untick it to drop it, and it leaves the list. The ticked
+  groups are saved in a hidden knob per renderer (`cyclesAOVsLightGroupsTicked`,
+  one group a line), so a project keeps them while the stage lacks them. A group whose layer name would
+  hold a dot or a space, or, for MoonRay, a quote, gets a warning on the node.
 - Custom AOVs (`customAOVs`): a table of RenderVars the groups do not list, one
   per row. Name is the `sourceName`: a primvar, a light path expression, or an
   AOV in a renderer's namespace (`moonray:albedo`), which only that renderer

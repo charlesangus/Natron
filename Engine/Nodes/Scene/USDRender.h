@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -66,6 +67,7 @@
 #define kUSDRenderParamProgressive "progressive"
 #define kUSDRenderParamPauseRefinement "pauseRefinement"
 #define kUSDRenderParamPlaybackSamples "playbackSamples"
+#define kUSDRenderParamRenderToCatalogue "renderToCatalogue"
 #define kUSDRenderPlaybackFirstPassId "firstPass"
 #define kUSDRenderPlaybackFinalSamplesId "finalSamples"
 
@@ -221,6 +223,13 @@ public:
      * a renderer no plug-in has, or the Settings Prim names no RenderSettings prim.
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
+
+    /**
+     * @brief Renders the node at time and view, at full resolution with every layer, into a new
+     * render catalogue entry on a worker. Returns the entry's id; empty, adding no entry, with
+     * *error set when the active renderer cannot render here. Main thread only.
+     **/
+    std::string renderToCatalogue(double time, ViewIdx view, std::string* error);
 
     /**
      * @brief The camera a render of scene at time looks through, read on scene composed with the
@@ -497,10 +506,12 @@ private:
         // Natron Utility's overscan in pixels, 0 for another renderer, and its device setting.
         int overscan = 0;
         std::string utilityDevice;
+        // The prim's dataWindowNDC: xmin, ymin, xmax, ymax.
+        std::array<float, 4> dataWindow = { { 0.f, 0.f, 1.f, 1.f } };
 
         bool operator==(const SettingsSummary& other) const
         {
-            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice);
+            return (read == other.read) && (error == other.error) && (hasPrim == other.hasPrim) && (width == other.width) && (height == other.height) && (pixelAspectRatio == other.pixelAspectRatio) && (renderer == other.renderer) && (overscan == other.overscan) && (utilityDevice == other.utilityDevice) && (dataWindow == other.dataWindow);
         }
     };
 
@@ -671,6 +682,7 @@ private:
     KnobBoolWPtr _progressive;
     KnobBoolWPtr _pauseRefinement;
     KnobChoiceWPtr _playbackSamples;
+    KnobButtonWPtr _renderToCatalogue;
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     enum AovRefreshEnum {
         eAovRefreshMetadata = 1,

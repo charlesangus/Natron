@@ -26,6 +26,7 @@
 #include "SceneReparentNode.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QStringList>
@@ -41,36 +42,27 @@
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 
-#include <pxr/usd/usd/primRange.h>
-
 NATRON_NAMESPACE_ENTER
 
 namespace {
-enum KindEnum {
-    eKindNone = 0,
-    eKindGroup,
-    eKindAssembly,
-    eKindComponent,
-    eKindSubcomponent
-};
-
-PXR_NS::TfToken
-getKindToken(int kind)
+PXR_NS::SdfPath
+absolutePath(const std::string& text)
 {
-    switch ((KindEnum)kind) {
-    case eKindGroup:
-        return PXR_NS::KindTokens->group;
-    case eKindAssembly:
-        return PXR_NS::KindTokens->assembly;
-    case eKindComponent:
-        return PXR_NS::KindTokens->component;
-    case eKindSubcomponent:
-        return PXR_NS::KindTokens->subcomponent;
-    case eKindNone:
-        break;
+    if (!PXR_NS::SdfPath::IsValidPathString(text)) {
+        return PXR_NS::SdfPath();
     }
+    const PXR_NS::SdfPath path(text);
 
-    return PXR_NS::TfToken();
+    return (path.IsAbsoluteRootPath() || (path.IsAbsolutePath() && path.IsPrimPath())) ? path : PXR_NS::SdfPath();
+}
+
+// An invalid path becomes an empty one, which the move mapping treats as unknown: the load set is
+// dropped and the reach widens to the whole scene.
+std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>
+wrapMoves(const std::string& wrapped,
+          const std::string& moved)
+{
+    return std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>(1, std::make_pair(absolutePath(wrapped), absolutePath(moved)));
 }
 
 // Where wrap mode defines its prim: beside wrapped, named name.
@@ -94,66 +86,6 @@ getWrapPath(const PXR_NS::SdfPath& wrapped,
     *wrapPath = wrapped.GetParentPath().AppendChild(token);
 
     return true;
-}
-
-// A relationship or attribute connection whose targets the move changes, as it reads afterwards.
-struct WrapRetarget {
-    PXR_NS::SdfPath property;
-    bool isConnection = false;
-    bool custom = false;
-    PXR_NS::SdfVariability variability = PXR_NS::SdfVariabilityVarying;
-    PXR_NS::SdfValueTypeName typeName;
-    std::vector<PXR_NS::SdfPath> targets;
-};
-
-/**
- * @brief The links of stage the move of wrapped to moved changes: a target under wrapped, from a
- * property outside it, which the move would leave dangling; and a target outside wrapped from a
- * property under it, which a reference may not carry. Each is listed whole, with its property
- * and targets as they read after the move.
- **/
-void
-gatherWrapRetargets(const PXR_NS::UsdStageRefPtr& stage,
-                    const PXR_NS::SdfPath& wrapped,
-                    const PXR_NS::SdfPath& moved,
-                    std::vector<WrapRetarget>* retargets)
-{
-    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
-        const bool inside = prim.GetPath().HasPrefix(wrapped);
-        for (const PXR_NS::UsdProperty& property : prim.GetAuthoredProperties()) {
-            WrapRetarget retarget;
-            if (property.Is<PXR_NS::UsdRelationship>()) {
-                const PXR_NS::UsdRelationship relationship = property.As<PXR_NS::UsdRelationship>();
-                relationship.GetTargets(&retarget.targets);
-                retarget.custom = relationship.IsCustom();
-            } else if (property.Is<PXR_NS::UsdAttribute>()) {
-                const PXR_NS::UsdAttribute attribute = property.As<PXR_NS::UsdAttribute>();
-                if (!attribute.HasAuthoredConnections()) {
-                    continue;
-                }
-                attribute.GetConnections(&retarget.targets);
-                retarget.isConnection = true;
-                retarget.custom = attribute.IsCustom();
-                retarget.variability = attribute.GetVariability();
-                retarget.typeName = attribute.GetTypeName();
-            } else {
-                continue;
-            }
-            bool changes = false;
-            for (PXR_NS::SdfPath& target : retarget.targets) {
-                if (target.HasPrefix(wrapped)) {
-                    target = target.ReplacePrefix(wrapped, moved);
-                    changes = changes || !inside;
-                } else {
-                    changes = changes || inside;
-                }
-            }
-            if (changes) {
-                retarget.property = inside ? property.GetPath().ReplacePrefix(wrapped, moved) : property.GetPath();
-                retargets->push_back(retarget);
-            }
-        }
-    }
 }
 } // anonymous namespace
 
@@ -213,16 +145,8 @@ SceneReparentNode::createReparentKnobs(const KnobPagePtr& page)
     KnobChoicePtr kind = createKnob<KnobChoice>(tr("Kind"));
     kind->setName(kSceneReparentParamKind);
     kind->setHintToolTip(tr("The prim's model kind, which places it in the scene's model hierarchy. None authors no kind."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), ""));
-        options.push_back(ChoiceOption("group", "group", ""));
-        options.push_back(ChoiceOption("assembly", "assembly", ""));
-        options.push_back(ChoiceOption("component", "component", ""));
-        options.push_back(ChoiceOption("subcomponent", "subcomponent", ""));
-        kind->populateChoices(options);
-    }
-    kind->setDefaultValue((int)eKindNone);
+    kind->populateChoices(SceneOps::kindChoices());
+    kind->setDefaultValue((int)SceneOps::eKindChoiceNone);
     kind->setAnimationEnabled(false);
     page->addKnob(kind);
     _kind = kind;
@@ -282,8 +206,12 @@ SceneReparentNode::getDefinedPrimPath() const
 }
 
 std::string
-SceneReparentNode::mapToInputPath(const std::string& outputPath) const
+SceneReparentNode::mapToInputPath(int inputNb,
+                                  const std::string& outputPath) const
 {
+    if ((inputNb < 0) || (isWrapping() && (inputNb > 0))) {
+        return std::string();
+    }
     const std::string defined = getDefinedPrimPath();
 
     if (defined.empty() || !PXR_NS::SdfPath::IsValidPathString(outputPath)) {
@@ -305,6 +233,12 @@ SceneReparentNode::mapToInputPath(const std::string& outputPath) const
     }
 
     return path.HasPrefix(moved) ? path.ReplacePrefix(moved, wrapped).GetString() : path.GetString();
+}
+
+bool
+SceneReparentNode::contributesFromInput(int inputNb) const
+{
+    return (inputNb == 0) || ((inputNb > 0) && !isWrapping());
 }
 
 bool
@@ -330,7 +264,7 @@ SceneReparentNode::authorOverrides(const SceneLayerEdit& edit,
     if (!authorPrimOverrides(edit, primPath, errorMessage)) {
         return false;
     }
-    const PXR_NS::TfToken kindToken = getKindToken(kind);
+    const PXR_NS::TfToken kindToken = SceneOps::kindChoiceToken(kind);
     if (!kindToken.IsEmpty()) {
         const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, PXR_NS::SdfPath(primPath));
         if (!spec) {
@@ -407,7 +341,7 @@ SceneReparentNode::getSceneInputContext(int inputNb,
         return ctx;
     }
     if (wrapping) {
-        return (inputNb == 0) ? SceneEvaluationContext(ctx.id, SceneOps::mapWrapLoadSet(ctx.loadSet, destination, moved)) : ctx;
+        return (inputNb == 0) ? SceneEvaluationContext(ctx.id, SceneOps::mapMovesLoadSet(ctx.loadSet, wrapMoves(destination, moved))) : ctx;
     }
 
     AppInstancePtr app = getApp();
@@ -433,7 +367,7 @@ SceneReparentNode::mapSceneInputReach(int inputNb,
     }
     if (wrapping) {
         if (inputNb == 0) {
-            SceneOps::mapWrapReach(destination, moved, in, out);
+            SceneOps::mapMovesReach(wrapMoves(destination, moved), in, out);
         } else {
             *out = in;
         }
@@ -459,10 +393,11 @@ SceneReparentNode::renderWrap(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const PXR_NS::SdfPath moved = wrapPath.AppendChild(wrapped.GetNameToken());
+    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> moves = { { wrapped, moved } };
 
     const ScenePayload upstream = args.getInputScene(0);
     const SceneEvaluationContext& inputContext = args.getInputContext(0);
-    std::vector<WrapRetarget> retargets;
+    std::vector<SceneMoveRetarget> retargets;
     {
         // The existence checks load only the two paths; the retargets below read the whole stage.
         SceneQueryPool::Lease lease = upstream.isEmpty() ? SceneQueryPool::Lease()
@@ -505,11 +440,11 @@ SceneReparentNode::renderWrap(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
-        gatherWrapRetargets(stage, wrapped, moved, &retargets);
+        SceneOps::gatherMoveRetargets(stage, moves, &retargets);
     }
 
     const std::string typeName = getPrimTypeName();
-    SceneLayerMemo::AuthorFunc author = [this, wrapped, wrapPath, moved, retargets, kind, typeName](const SceneLayerEdit& edit,
+    SceneLayerMemo::AuthorFunc author = [this, wrapped, wrapPath, moves, retargets, kind, typeName](const SceneLayerEdit& edit,
                                                                                                     std::string* error) {
         // The overrides first: they open a stage on the layer, which would warn about the
         // reference below, whose target only the upstream layers hold.
@@ -518,48 +453,15 @@ SceneReparentNode::renderWrap(const SceneRenderActionArgs& args,
         }
         const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
         const PXR_NS::SdfPrimSpecHandle wrapSpec = PXR_NS::SdfCreatePrimInLayer(layer, wrapPath);
-        const PXR_NS::SdfPrimSpecHandle movedSpec = PXR_NS::SdfCreatePrimInLayer(layer, moved);
-        const PXR_NS::SdfPrimSpecHandle wrappedSpec = PXR_NS::SdfCreatePrimInLayer(layer, wrapped);
-        if (!wrapSpec || !movedSpec || !wrappedSpec) {
+        if (!wrapSpec) {
             *error = tr("USD could not author the move of %1 under %2.").arg(QString::fromStdString(wrapped.GetString()), QString::fromStdString(wrapPath.GetString())).toStdString();
 
             return false;
         }
         wrapSpec->SetSpecifier(PXR_NS::SdfSpecifierDef);
         wrapSpec->SetTypeName(typeName);
-        // An internal reference composes the prim from the whole layer stack, this layer's
-        // deactivation of it included; the local opinion re-activates the moved copy.
-        movedSpec->SetSpecifier(PXR_NS::SdfSpecifierDef);
-        movedSpec->GetReferenceList().Prepend(PXR_NS::SdfReference(std::string(), wrapped));
-        movedSpec->SetActive(true);
-        wrappedSpec->SetActive(false);
-        // An explicit list, stronger than the reference, stands in for the property's whole list.
-        for (const WrapRetarget& retarget : retargets) {
-            const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, retarget.property.GetPrimPath());
-            if (!owner) {
-                *error = tr("USD could not retarget %1.").arg(QString::fromStdString(retarget.property.GetString())).toStdString();
 
-                return false;
-            }
-            const PXR_NS::TfToken name = retarget.property.GetNameToken();
-            if (retarget.isConnection) {
-                if (!layer->GetAttributeAtPath(retarget.property) && !PXR_NS::SdfAttributeSpec::New(owner, name.GetString(), retarget.typeName, retarget.variability, retarget.custom)) {
-                    *error = tr("USD could not retarget %1.").arg(QString::fromStdString(retarget.property.GetString())).toStdString();
-
-                    return false;
-                }
-                layer->SetField(retarget.property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(retarget.targets));
-            } else {
-                if (!layer->GetRelationshipAtPath(retarget.property) && !PXR_NS::SdfRelationshipSpec::New(owner, name.GetString(), retarget.custom)) {
-                    *error = tr("USD could not retarget %1.").arg(QString::fromStdString(retarget.property.GetString())).toStdString();
-
-                    return false;
-                }
-                layer->SetField(retarget.property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(retarget.targets));
-            }
-        }
-
-        return true;
+        return SceneOps::authorMoves(layer, moves, retargets, true, error);
     };
 
     if (!emitSceneLayer(upstream, author, outputScene, errorMessage)) {
@@ -585,7 +487,7 @@ SceneReparentNode::renderScene(const SceneRenderActionArgs& args,
     }
     KnobChoicePtr kindKnob = _kind.lock();
     KnobBoolPtr autoRenameKnob = _autoRename.lock();
-    const int kind = kindKnob ? kindKnob->getValue() : (int)eKindNone;
+    const int kind = kindKnob ? kindKnob->getValue() : (int)SceneOps::eKindChoiceNone;
     if (isWrapping()) {
         return renderWrap(args, path.GetString(), kind, outputScene, errorMessage);
     }
@@ -601,6 +503,7 @@ SceneReparentNode::renderScene(const SceneRenderActionArgs& args,
     reparent.autoRename = autoRenameKnob && autoRenameKnob->getValue();
     reparent.layerTag = getScriptName_mt_safe();
     reparent.author = getNode();
+    reparent.keepExplicitMetadata = true;
 
     // The overrides layer reads the knobs alone, so it is keyed as a layer that reads no upstream.
     SceneLayerReads reads;

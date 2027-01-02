@@ -74,6 +74,7 @@
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/variableExpression.h>
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 
@@ -107,14 +108,15 @@ absolutePath(const std::string& path)
     return QDir::cleanPath(QDir::current().absoluteFilePath(qpath)).toStdString();
 }
 
-// The absolute path of the file an authored asset path names, or an empty string when it names none.
+// The absolute path of the file an authored asset path names, or an empty string when it names none
+// or is a variable expression.
 QString
 referencedFilePath(const std::string& assetPath)
 {
     std::string path;
     PXR_NS::SdfLayer::FileFormatArguments arguments;
 
-    if (!PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
+    if (PXR_NS::SdfVariableExpression::IsExpression(assetPath) || !PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
         return QString();
     }
 
@@ -164,8 +166,8 @@ removeStaleSidecars(const QFileInfo& outputInfo,
 
 /**
  * @brief How an asset path reads from a file in outputDir: relative to it, or absolute. Paths
- * that do not name a file are kept as they are, and so are a layer identifier's file format
- * arguments.
+ * that do not name a file are kept as they are, and so are variable expressions and a layer
+ * identifier's file format arguments.
  **/
 std::string
 rewriteAssetPath(const std::string& assetPath,
@@ -175,7 +177,7 @@ rewriteAssetPath(const std::string& assetPath,
     std::string path;
     PXR_NS::SdfLayer::FileFormatArguments arguments;
 
-    if (!PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
+    if (PXR_NS::SdfVariableExpression::IsExpression(assetPath) || !PXR_NS::SdfLayer::SplitIdentifier(assetPath, &path, &arguments) || !isFilesystemPath(path)) {
         return assetPath;
     }
     std::string rewritten = absolutePath(path);
@@ -190,6 +192,128 @@ rewriteAssetPath(const std::string& assetPath,
     }
 
     return arguments.empty() ? rewritten : PXR_NS::SdfLayer::CreateIdentifier(rewritten, arguments);
+}
+
+using AssetPathFunc = std::function<std::string(const std::string&)>;
+
+// Replaces each asset path value holds, in arrays, dictionaries, time samples and arcs too, with
+// what fn returns for it. Returns whether any changed.
+bool
+mapAssetPaths(const AssetPathFunc& fn,
+              PXR_NS::VtValue* value)
+{
+    bool changed = false;
+    const auto map = [&fn, &changed](const std::string& path) {
+        const std::string mapped = fn(path);
+        changed = changed || (mapped != path);
+
+        return mapped;
+    };
+    const auto mapArcs = [&map, &changed, value](auto listOp) {
+        listOp.ModifyOperations([&map](const auto& arc) -> std::optional<std::decay_t<decltype(arc)>> {
+            std::decay_t<decltype(arc)> mapped = arc;
+            mapped.SetAssetPath(map(arc.GetAssetPath()));
+
+            return mapped;
+        });
+        if (changed) {
+            *value = listOp;
+        }
+    };
+
+    if (value->IsHolding<PXR_NS::SdfAssetPath>()) {
+        const std::string mapped = map(value->UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath());
+        if (changed) {
+            *value = PXR_NS::SdfAssetPath(mapped);
+        }
+    } else if (value->IsHolding<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>()) {
+        const PXR_NS::VtArray<PXR_NS::SdfAssetPath> paths = value->UncheckedGet<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>();
+        PXR_NS::VtArray<PXR_NS::SdfAssetPath> mapped;
+        for (const PXR_NS::SdfAssetPath& path : paths) {
+            mapped.push_back(PXR_NS::SdfAssetPath(map(path.GetAssetPath())));
+        }
+        if (changed) {
+            *value = mapped;
+        }
+    } else if (value->IsHolding<PXR_NS::VtDictionary>()) {
+        PXR_NS::VtDictionary dictionary = value->UncheckedGet<PXR_NS::VtDictionary>();
+        for (PXR_NS::VtDictionary::iterator it = dictionary.begin(); it != dictionary.end(); ++it) {
+            changed = mapAssetPaths(fn, &it->second) || changed;
+        }
+        if (changed) {
+            *value = dictionary;
+        }
+    } else if (value->IsHolding<PXR_NS::SdfTimeSampleMap>()) {
+        PXR_NS::SdfTimeSampleMap samples = value->UncheckedGet<PXR_NS::SdfTimeSampleMap>();
+        for (auto& sample : samples) {
+            changed = mapAssetPaths(fn, &sample.second) || changed;
+        }
+        if (changed) {
+            *value = samples;
+        }
+    } else if (value->IsHolding<PXR_NS::SdfReferenceListOp>()) {
+        mapArcs(value->UncheckedGet<PXR_NS::SdfReferenceListOp>());
+    } else if (value->IsHolding<PXR_NS::SdfPayloadListOp>()) {
+        mapArcs(value->UncheckedGet<PXR_NS::SdfPayloadListOp>());
+    }
+
+    return changed;
+}
+
+// mapAssetPaths() on every field of every spec of layer.
+void
+mapLayerAssetPaths(const PXR_NS::SdfLayerRefPtr& layer,
+                   const AssetPathFunc& fn)
+{
+    std::vector<PXR_NS::SdfPath> paths;
+
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&paths](const PXR_NS::SdfPath& path) {
+        paths.push_back(path);
+    });
+    for (const PXR_NS::SdfPath& path : paths) {
+        for (const PXR_NS::TfToken& field : layer->ListFields(path)) {
+            PXR_NS::VtValue value = layer->GetField(path, field);
+            if (mapAssetPaths(fn, &value)) {
+                layer->SetField(path, field, value);
+            }
+        }
+    }
+}
+
+/**
+ * @brief UsdUtilsModifyAssetPaths() leaving the variable expressions of layer as authored: it
+ * evaluates one before calling fn and writes back what fn makes of the value, which would fix the
+ * path to the variables' current values.
+ **/
+void
+modifyAssetPathsKeepingExpressions(const PXR_NS::SdfLayerRefPtr& layer,
+                                   const AssetPathFunc& fn)
+{
+    // The expressions stand aside under placeholder URIs meanwhile.
+    std::map<std::string, std::string> placeholders;
+    std::map<std::string, std::string> expressions;
+
+    mapLayerAssetPaths(layer, [&](const std::string& path) {
+        if (!PXR_NS::SdfVariableExpression::IsExpression(path)) {
+            return path;
+        }
+        const std::pair<std::map<std::string, std::string>::iterator, bool> placeholder = placeholders.insert(std::make_pair(path, "natron-expression:" + std::to_string(placeholders.size())));
+        if (placeholder.second) {
+            expressions[placeholder.first->second] = path;
+        }
+
+        return placeholder.first->second;
+    });
+    PXR_NS::UsdUtilsModifyAssetPaths(layer, [&](const std::string& path) {
+        return (expressions.count(path) != 0) ? path : fn(path);
+    });
+    if (!expressions.empty()) {
+        mapLayerAssetPaths(layer, [&expressions](const std::string& path) {
+            const std::map<std::string, std::string>::const_iterator expression = expressions.find(path);
+
+            return (expression != expressions.end()) ? expression->second : path;
+        });
+    }
 }
 
 /**
@@ -1699,6 +1823,43 @@ stripProjectionSpecs(const PXR_NS::SdfLayerRefPtr& layer,
 }
 
 /**
+ * @brief Authors on layer the fields of settings a payload's own metadata (SceneMetadata) lacks:
+ * the comment, the time range, the frames per second and, by name, the custom data and the
+ * expression variables.
+ **/
+void
+authorDescriptiveMetadata(const PXR_NS::SdfLayerRefPtr& layer,
+                          const SceneLayerRegionSettings& settings)
+{
+    if (settings.comment) {
+        layer->SetDocumentation(*settings.comment);
+    }
+    if (settings.startTime) {
+        layer->SetStartTimeCode(*settings.startTime);
+    }
+    if (settings.endTime) {
+        layer->SetEndTimeCode(*settings.endTime);
+    }
+    if (settings.framesPerSecond) {
+        layer->SetFramesPerSecond(*settings.framesPerSecond);
+    }
+    if (!settings.customData.empty()) {
+        PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
+        for (const SceneLayerCustomDatum& datum : settings.customData) {
+            customData[datum.name] = datum.value;
+        }
+        layer->SetCustomLayerData(customData);
+    }
+    if (!settings.expressionVariables.empty()) {
+        PXR_NS::VtDictionary variables = layer->GetExpressionVariables();
+        for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+            variables[datum.name] = datum.value;
+        }
+        layer->SetExpressionVariables(variables);
+    }
+}
+
+/**
  * @brief Authors on layer the metadata a layer region sets, over what it had. A colour
  * configuration naming a file is written as the file's other asset paths are, from dir.
  **/
@@ -1710,25 +1871,14 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
 {
     const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
 
+    authorDescriptiveMetadata(layer, settings);
     if (settings.defaultPrim) {
         // A root prim's path names it as well as its name does.
         const std::string& name = *settings.defaultPrim;
         layer->SetDefaultPrim(PXR_NS::TfToken((!name.empty() && (name[0] == '/') && (name.find('/', 1) == std::string::npos)) ? name.substr(1) : name));
     }
-    if (settings.comment) {
-        layer->SetComment(*settings.comment);
-    }
-    if (settings.startTime) {
-        layer->SetStartTimeCode(*settings.startTime);
-    }
-    if (settings.endTime) {
-        layer->SetEndTimeCode(*settings.endTime);
-    }
     if (settings.timeCodesPerSecond) {
         layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
-    }
-    if (settings.framesPerSecond) {
-        layer->SetFramesPerSecond(*settings.framesPerSecond);
     }
     if (settings.upAxis) {
         layer->SetField(rootPath, PXR_NS::UsdGeomTokens->upAxis, (*settings.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
@@ -1745,13 +1895,6 @@ authorRegionMetadata(const PXR_NS::SdfLayerRefPtr& layer,
     }
     if (settings.renderSettingsPrimPath) {
         layer->SetField(rootPath, PXR_NS::UsdRenderTokens->renderSettingsPrimPath, *settings.renderSettingsPrimPath);
-    }
-    if (!settings.customData.empty()) {
-        PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
-        for (const SceneLayerCustomDatum& datum : settings.customData) {
-            customData[datum.name] = datum.value;
-        }
-        layer->SetCustomLayerData(customData);
     }
 } // authorRegionMetadata
 
@@ -1908,6 +2051,388 @@ copyUnderClass(const PXR_NS::SdfLayerRefPtr& source,
     return true;
 }
 
+/**
+ * @brief The live textures a write to outputInfo may export, and what rewriting the asset paths
+ * of the written layers finds of them.
+ **/
+struct LiveTextureWrite {
+    QString directory;
+    bool exportTextures = true;
+    std::map<std::string, LiveTextureExport> exports;
+    // The URIs of exports that are images, which a lens may read as maps of positions.
+    std::set<std::string> imageUris;
+    // natron:// URIs written as they are, which only this session resolves.
+    std::set<std::string> unexported;
+    // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
+    std::set<std::string> stale;
+    // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
+    // that author them. Written without them, their materials show their own colour.
+    std::set<std::string> deletedSourceUris;
+    std::map<std::string, std::string> deletedSourceConsumers;
+    std::set<std::string> materialsWithoutDeletedSources;
+    std::set<std::string> missingTilesWarnings;
+    // A <UDIM> path is resolved by looking for each tile's file on disk, so a file left by an
+    // earlier export, of a tile the set no longer declares or that failed this time, would show.
+    // Only the tile files exports to directory recorded are removed: never a file of the user's.
+    QString tileManifest;
+    std::set<QString> recordedTiles;
+    std::set<QString> writtenTiles;
+    QStringList tileWarnings;
+    std::map<std::string, VdbMapExport> vdbMaps;
+    // By the volume file referenced, its copy without the grid of ones, empty when it is kept.
+    std::map<QString, QString> strippedVolumes;
+    // natronvdb:// URIs whose grid this session no longer holds, or never had (a missing grid).
+    std::set<std::string> staleVdbMaps;
+    // natronvdb:// URIs written as they are, which only this session resolves.
+    std::set<std::string> unexportedVdbMaps;
+    // Staged beside the files they replace, which an abort between two of them so leaves as they were.
+    StagedTextures staged;
+
+    LiveTextureWrite(const QFileInfo& outputInfo,
+                     const ExportSettings& settings)
+        : directory(QDir::cleanPath(QDir(outputInfo.absolutePath()).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.fileName() + QString::fromUtf8("_textures") : settings.texturesDirectory)))
+        , exportTextures(settings.exportLiveTextures)
+        , tileManifest(QDir(directory).filePath(QString::fromUtf8(kTileManifestName)))
+        , recordedTiles(readTileManifest(tileManifest))
+    {
+    }
+
+    // Plans the export of sources, before any layer is rewritten.
+    void
+    plan(const LiveTextureSourceList& sources)
+    {
+        exports = planLiveTextureExports(sources, directory);
+        for (const std::pair<const std::string, LiveTextureExport>& live : exports) {
+            if (live.second.source.kind == LiveTextureSource::eKindImage) {
+                imageUris.insert(live.first);
+            }
+            const NodePtr source = live.second.source.node.lock();
+            if ((live.second.source.kind == LiveTextureSource::eKindLensMap) || (source && source->isActivated())) {
+                continue;
+            }
+            const NodePtr consumer = live.second.source.consumer.lock();
+            deletedSourceUris.insert(live.first);
+            deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
+        }
+    }
+
+    // Removes from layer the textures whose source node was deleted.
+    void
+    removeDeletedSources(const PXR_NS::SdfLayerHandle& layer)
+    {
+        for (const std::pair<const std::string, PXR_NS::SdfPath>& removed : removeTexturesReading(layer, deletedSourceUris)) {
+            const std::string& consumer = deletedSourceConsumers[removed.first];
+            materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
+        }
+    }
+
+    // Marks the images the lenses of layer read as maps, which are written at full float with their window.
+    void
+    markLensMapInputs(const PXR_NS::SdfLayerHandle& layer)
+    {
+        for (const std::string& uri : findLensMapInputs(layer, imageUris)) {
+            exports[uri].lensMapInput = true;
+        }
+    }
+
+    static bool
+    isLiveTexture(const std::string& assetPath)
+    {
+        return assetPath.compare(0, std::string(kLiveTextureScheme "://").size(), kLiveTextureScheme "://") == 0;
+    }
+
+    // How uri, a natron:// URI, reads from a file in dir: the file it is exported to, or the URI
+    // itself when it is not exported.
+    std::string
+    rewrite(const std::string& uri,
+            const QString& dir,
+            USDWrite::PathModeEnum pathMode)
+    {
+        const std::map<std::string, LiveTextureExport>::iterator live = exports.find(uri);
+        if (live == exports.end()) {
+            stale.insert(uri);
+
+            return uri;
+        }
+        if (live->second.source.isUdim() && !live->second.source.missingTilesWarning.empty()) {
+            missingTilesWarnings.insert(live->second.source.missingTilesWarning);
+        }
+        if (!exportTextures) {
+            unexported.insert(uri);
+
+            return uri;
+        }
+        live->second.needed = true;
+
+        return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
+    }
+
+    static bool
+    isVdbMap(const std::string& assetPath)
+    {
+        return assetPath.compare(0, std::string(kVdbMapScheme "://").size(), kVdbMapScheme "://") == 0;
+    }
+
+    // How uri, a natronvdb:// URI, reads from a file in dir: the file its grid is exported to, or
+    // the URI itself when it is not exported.
+    std::string
+    rewriteVdbMap(const std::string& uri,
+                  const QString& dir,
+                  USDWrite::PathModeEnum pathMode)
+    {
+        std::map<std::string, VdbMapExport>::const_iterator planned = vdbMaps.find(uri);
+        if (planned == vdbMaps.end()) {
+            VdbMapExport e;
+            if (!VdbMapStore::instance().find(uri, &e.grid, &e.name)) {
+                staleVdbMaps.insert(uri);
+
+                return uri;
+            }
+            if (!exportTextures) {
+                unexportedVdbMaps.insert(uri);
+
+                return uri;
+            }
+            e.path = vdbMapExportPath(uri, e.name, directory, vdbMaps);
+            planned = vdbMaps.insert(std::make_pair(uri, e)).first;
+        }
+
+        return rewriteAssetPath(planned->second.path.toStdString(), dir, pathMode);
+    }
+
+    // The copy without the grid of ones that the volume file at referenced is exported to, or
+    // empty when the file is referenced as it is.
+    QString
+    strippedVolume(const QString& referenced)
+    {
+        if (!exportTextures) {
+            return QString();
+        }
+
+        return strippedVolumePath(referenced, directory, &strippedVolumes);
+    }
+
+    // Recorded before the files naming them are written, so that a later export removes them even
+    // if this one fails.
+    void
+    recordWrittenTiles() const
+    {
+        if (writtenTiles.empty()) {
+            return;
+        }
+        std::set<QString> names = recordedTiles;
+        names.insert(writtenTiles.begin(), writtenTiles.end());
+        writeTileManifest(tileManifest, names);
+    }
+
+    /**
+     * @brief Renders and writes the textures rewrite() pointed a file at, a file per tile for a
+     * UDIM set, into the staging place commit() moves them from. Call it with no ReadScope held: a
+     * render may need to write to a scene of its own. Returns false with *wasStopped set, and no
+     * error, when stopped answers true.
+     **/
+    bool
+    exportNeeded(const std::function<bool()>& stopped,
+                 const std::function<bool()>& aborted,
+                 QString* error,
+                 bool* wasStopped)
+    {
+        *wasStopped = false;
+        const auto stop = [&stopped, wasStopped]() {
+            *wasStopped = stopped && stopped();
+
+            return *wasStopped;
+        };
+        const auto fail = [this, error](const QString& message) {
+            recordWrittenTiles();
+            *error = message;
+
+            return false;
+        };
+
+        for (const std::pair<const std::string, LiveTextureExport>& live : exports) {
+            if (!live.second.needed) {
+                continue;
+            }
+            AbortPollHook::reached("USDWriteTextures");
+            if (stop()) {
+                return false;
+            }
+            if (!staged.open(directory)) {
+                return fail(USDWrite::tr("Cannot create the directory %1.").arg(directory));
+            }
+            LiveTextureStore& store = LiveTextureStore::instance();
+            if (live.second.source.isUdim()) {
+                store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame, aborted);
+                if (stop()) {
+                    return false;
+                }
+                for (const int tile : live.second.source.getTiles(live.second.frame)) {
+                    const std::string tileUri = live.second.source.getTileUri(live.second.frame, tile);
+                    const LiveTextureBufferConstPtr tileBuffer = store.find(tileUri);
+                    const std::string failure = store.getFailure(tileUri);
+                    if (!tileBuffer || !failure.empty()) {
+                        tileWarnings.push_back(USDWrite::tr("The UDIM tile %1 of the live texture %2 could not be rendered, so its file is not written%3")
+                                                   .arg(tile)
+                                                   .arg(QString::fromStdString(live.first))
+                                                   .arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
+                        continue;
+                    }
+                    QString tilePath = live.second.path;
+                    tilePath.replace(QString::fromUtf8(kLiveTextureUdimToken), QString::number(tile));
+                    std::string tileError;
+                    if (!writeLiveTextureFile(tileBuffer, staged.add(tilePath), false, LiveTextureWindow(), &tileError)) {
+                        return fail(USDWrite::tr("Cannot write %1: %2").arg(tilePath).arg(QString::fromStdString(tileError)));
+                    }
+                    writtenTiles.insert(QFileInfo(tilePath).fileName());
+                }
+                continue;
+            }
+            LiveTextureBufferConstPtr buffer = store.find(live.first);
+            if (!buffer) {
+                store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame, aborted);
+                buffer = store.find(live.first);
+            }
+            if (!buffer && stop()) {
+                return false;
+            }
+            if (!buffer) {
+                const std::string failure = store.getFailure(live.first);
+
+                return fail(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
+            }
+            std::string writeError;
+            const bool lensMap = live.second.source.kind == LiveTextureSource::eKindLensMap;
+            const LiveTextureWindow window = live.second.lensMapInput ? live.second.source.getWindow(live.second.frame) : LiveTextureWindow();
+            if (!writeLiveTextureFile(buffer, staged.add(live.second.path), lensMap || live.second.lensMapInput, window, &writeError)) {
+                return fail(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
+            }
+        }
+        for (const std::pair<const std::string, VdbMapExport>& vdb : vdbMaps) {
+            if (!QDir().mkpath(directory)) {
+                return fail(USDWrite::tr("Cannot create the directory %1.").arg(directory));
+            }
+            // Written beside the layer only: going through the disk cache would write a large grid
+            // twice and charge the cache for a file no render reads.
+            std::string writeError;
+            if (!geoWriteVDBFile(*vdb.second.grid->grid(), vdb.second.name, vdb.second.path.toStdString(), &writeError)) {
+                return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(writeError)));
+            }
+        }
+        for (const std::pair<const QString, QString>& volume : strippedVolumes) {
+            if (volume.second.isEmpty()) {
+                continue;
+            }
+            if (!QDir().mkpath(directory)) {
+                return fail(USDWrite::tr("Cannot create the directory %1.").arg(directory));
+            }
+            std::string writeError;
+            if (!writeStrippedVolume(volume.first, volume.second, &writeError)) {
+                return fail(USDWrite::tr("The volume file %1 could not be written: %2").arg(volume.second).arg(QString::fromStdString(writeError)));
+            }
+        }
+        for (const std::string& missing : missingTilesWarnings) {
+            tileWarnings.push_back(QString::fromStdString(missing));
+        }
+        recordWrittenTiles();
+
+        return true;
+    }
+
+    // Moves the textures exportNeeded() wrote to their files, before the files naming them are written.
+    bool
+    commit(QString* error)
+    {
+        std::string stagingError;
+        if (!staged.commit(&stagingError)) {
+            *error = QString::fromStdString(stagingError);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // Once the files naming them are written, removes the tile files an earlier export recorded
+    // that this one did not write.
+    void
+    removeStaleTiles()
+    {
+        std::set<QString> keptTiles = writtenTiles;
+        for (const QString& name : recordedTiles) {
+            if ((writtenTiles.count(name) != 0) || !isTileFileName(name)) {
+                continue;
+            }
+            const QString staleTile = QDir(directory).filePath(name);
+            if (QFileInfo::exists(staleTile) && !QFile::remove(staleTile)) {
+                keptTiles.insert(name);
+                tileWarnings.push_back(USDWrite::tr("%1 is left from an earlier export and could not be removed, so it shows as a tile of its set.").arg(staleTile));
+            }
+        }
+        if ((recordedTiles != keptTiles) && !writeTileManifest(tileManifest, keptTiles)) {
+            tileWarnings.push_back(USDWrite::tr("%1 could not be written, so the next export may leave this one's tile files behind.").arg(tileManifest));
+        }
+    }
+
+    void
+    appendWarnings(const QFileInfo& outputInfo,
+                   QStringList* warnings) const
+    {
+        if (!unexported.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 live textures, such as %3, which only this Natron session can read: "
+                                             "turn on Export Live Textures to write them beside it.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)unexported.size())
+                                    .arg(QString::fromStdString(*unexported.begin())));
+        }
+        for (const std::string& material : materialsWithoutDeletedSources) {
+            warnings->push_back(USDWrite::tr("The material %1 is written with its own colour in place of a texture whose node was deleted.")
+                                    .arg(QString::fromStdString(material)));
+        }
+        if (!stale.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 live textures, such as %3, whose source is no longer available: "
+                                             "they cannot be exported, and show the renderer's fallback.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)stale.size())
+                                    .arg(QString::fromStdString(*stale.begin())));
+        }
+        if (!unexportedVdbMaps.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 VDB maps of grids made in the node graph, such as %3, which only this Natron session can read: "
+                                             "turn on Export Live Textures to write them beside it.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)unexportedVdbMaps.size())
+                                    .arg(QString::fromStdString(*unexportedVdbMaps.begin())));
+        }
+        if (!staleVdbMaps.empty()) {
+            warnings->push_back(USDWrite::tr("%1 names %2 VDB maps, such as %3, whose grid is no longer available: "
+                                             "they cannot be exported, and read the map's default value.")
+                                    .arg(outputInfo.fileName())
+                                    .arg((int)staleVdbMaps.size())
+                                    .arg(QString::fromStdString(*staleVdbMaps.begin())));
+        }
+    }
+};
+
+/**
+ * @brief Reloads in place the layers already open on paths, such as a USDRead's of them, which
+ * would otherwise go on showing what the files held before, through the barrier, so every stage
+ * composing them sees the new content.
+ **/
+bool
+reloadOpenLayers(const QStringList& paths,
+                 std::string* error)
+{
+    std::vector<PXR_NS::SdfLayerRefPtr> open;
+    for (const QString& path : paths) {
+        const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path.toStdString());
+        if (layer && !SceneOps::isStalePendingLayer(PXR_NS::SdfLayerRefPtr(layer))) {
+            open.push_back(PXR_NS::SdfLayerRefPtr(layer));
+        }
+    }
+
+    return open.empty() || SceneOps::reloadFileLayers(open, error);
+}
+
 // A target the stage lacks is written as it is, and dangles in the file.
 std::vector<std::pair<std::string, std::string>>
 findLensesOutsideStage(const PXR_NS::UsdStageRefPtr& stage)
@@ -1969,36 +2494,17 @@ writeScene(const ScenePayload& scene,
     const double endTime = SceneOps::frameToTimeCode(scene, settings.lastFrame, fps);
     const TextureBakeSettings& textureBake = settings.textureBake;
 
-    const bool exportLiveTextures = settings.exportLiveTextures;
-    const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.fileName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
+    LiveTextureWrite liveTextures(outputInfo, settings);
     // Completed with the lens maps of projections whose camera the scene resolves downstream once
     // the scene is composed, under the barrier, for the export to plan.
     LiveTextureSourceList liveTextureSources = SceneOps::getLiveTextures(scene);
-    std::map<std::string, LiveTextureExport> liveTextures;
     // Projections whose camera or lens the composed scene cannot resolve.
     std::vector<SceneProjectionCameras::Unresolved> unresolvedProjections;
-    // natron:// URIs written as they are, which only this session resolves.
-    std::set<std::string> unexportedLiveTextures;
-    // natron:// URIs no live texture of the scene authors, such as those of a file written earlier.
-    std::set<std::string> staleLiveTextures;
-    std::map<std::string, VdbMapExport> vdbMaps;
-    // By the volume file referenced, its copy without the grid of ones, empty when it is kept.
-    std::map<QString, QString> strippedVolumes;
-    // natronvdb:// URIs whose grid this session no longer holds, or never had (a missing grid).
-    std::set<std::string> staleVdbMaps;
-    // natronvdb:// URIs written as they are, which only this session resolves.
-    std::set<std::string> unexportedVdbMaps;
-    std::set<std::string> missingTilesWarnings;
-    // The textures of image inputs whose node was deleted, which nothing can render, and the nodes
-    // that author them. Written without them, their materials show their own colour.
-    std::set<std::string> deletedSourceUris;
-    std::map<std::string, std::string> deletedSourceConsumers;
-    std::set<std::string> materialsWithoutDeletedSources;
 
     PXR_NS::TfErrorMark mark;
     // What is written, the file itself first, then, in layered mode, the sidecars beside it: the
     // runs of anonymous layers below a file the scene reads, and the stacks of the anonymous layers
-    // the written layers reference.
+    // the written layers reference; last, in either mode, the generated clip manifests.
     struct Written {
         QString path;
         PXR_NS::SdfLayerRefPtr layer;
@@ -2009,6 +2515,7 @@ writeScene(const ScenePayload& scene,
     std::vector<std::pair<std::string, std::string>> lensesOutsideStage;
     // The files the write produces or references, which a removal of stale sidecars spares.
     std::set<QString> keep;
+    QStringList planWarnings;
     if (!SceneOps::loadProjectionLensMaps(scene, aborted)) {
         report->aborted = true;
 
@@ -2026,6 +2533,7 @@ writeScene(const ScenePayload& scene,
         const std::map<std::string, std::size_t>& stackOfLayer = plan.layout->stackOfLayer;
         const std::vector<PXR_NS::SdfLayerRefPtr>& writtenLayers = plan.layout->writtenLayers;
         keep = plan.layout->keep;
+        planWarnings = plan.warnings;
         const auto flattenFailure = [&]() {
             const std::string errors = takeUsdErrors(mark);
 
@@ -2075,16 +2583,7 @@ writeScene(const ScenePayload& scene,
 
                 return fail(USDWrite::tr("The scene could not be composed%1").arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
             }
-            liveTextures = planLiveTextureExports(liveTextureSources, texturesDir);
-            for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
-                const NodePtr source = live.second.source.node.lock();
-                if ((live.second.source.kind == LiveTextureSource::eKindLensMap) || (source && source->isActivated())) {
-                    continue;
-                }
-                const NodePtr consumer = live.second.source.consumer.lock();
-                deletedSourceUris.insert(live.first);
-                deletedSourceConsumers[live.first] = consumer ? consumer->getFullyQualifiedName() : std::string();
-            }
+            liveTextures.plan(liveTextureSources);
             bakeProjections(composed, stacks[0].layout.output, times, plan.layout->locator, textureBake, writes, liveTextureSources, aborted, &projectionBake);
             if (projectionBake.aborted || stopped()) {
                 report->aborted = true;
@@ -2119,75 +2618,90 @@ writeScene(const ScenePayload& scene,
             }
         }
 
-        std::set<std::string> imageUris;
-        for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
-            if (live.second.source.kind == LiveTextureSource::eKindImage) {
-                imageUris.insert(live.first);
+        // A sequence's generated clip manifest is an anonymous layer, which no reader of the
+        // written files could open: each is written as a sidecar, numbered after the stacks' own.
+        int manifestIndex = 0;
+        {
+            const QRegularExpression numbered(QString::fromUtf8("^") + QRegularExpression::escape(outputInfo.completeBaseName()) + QString::fromUtf8("_layer([1-9][0-9]*)\\.") + QRegularExpression::escape(outputInfo.suffix()) + QString::fromUtf8("$"));
+            const auto count = [&](const QString& path) {
+                const QRegularExpressionMatch match = numbered.match(QFileInfo(path).fileName());
+                if (match.hasMatch()) {
+                    manifestIndex = (std::max)(manifestIndex, match.captured(1).toInt());
+                }
+            };
+            for (const WrittenStack& stack : stacks) {
+                count(stack.path);
+                for (const QString& run : stack.runPaths) {
+                    count(run);
+                }
             }
         }
+        std::map<std::string, QString> manifestPaths;
+        std::vector<Written> manifests;
+        const auto collectManifests = [&](const PXR_NS::SdfLayerRefPtr& layer) {
+            layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+                if (!path.IsPrimPath()) {
+                    return;
+                }
+                const PXR_NS::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+                if (!prim || !prim->HasInfo(PXR_NS::UsdTokens->clips)) {
+                    return;
+                }
+                const PXR_NS::VtValue clips = prim->GetInfo(PXR_NS::UsdTokens->clips);
+                if (!clips.IsHolding<PXR_NS::VtDictionary>()) {
+                    return;
+                }
+                for (const std::pair<const std::string, PXR_NS::VtValue>& clipSet : clips.UncheckedGet<PXR_NS::VtDictionary>()) {
+                    if (!clipSet.second.IsHolding<PXR_NS::VtDictionary>()) {
+                        continue;
+                    }
+                    const PXR_NS::VtDictionary& info = clipSet.second.UncheckedGet<PXR_NS::VtDictionary>();
+                    const PXR_NS::VtDictionary::const_iterator manifest = info.find(PXR_NS::UsdClipsAPIInfoKeys->manifestAssetPath.GetString());
+                    if ((manifest == info.end()) || !manifest->second.IsHolding<PXR_NS::SdfAssetPath>()) {
+                        continue;
+                    }
+                    const std::string identifier = manifest->second.UncheckedGet<PXR_NS::SdfAssetPath>().GetAssetPath();
+                    if (!PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(identifier) || (manifestPaths.count(identifier) != 0)) {
+                        continue;
+                    }
+                    const PXR_NS::SdfLayerHandle manifestLayer = PXR_NS::SdfLayer::Find(identifier);
+                    if (!manifestLayer) {
+                        continue;
+                    }
+                    const QString manifestPath = QDir(outputDir).filePath(QString::fromUtf8("%1_layer%2.%3").arg(outputInfo.completeBaseName()).arg(++manifestIndex).arg(outputInfo.suffix()));
+                    manifestPaths[identifier] = manifestPath;
+                    manifests.push_back(Written { manifestPath, PXR_NS::SdfLayerRefPtr(manifestLayer) });
+                }
+            });
+        };
         // Asset paths are written relative to dir, the directory of the file holding layer.
         const auto finish = [&](const PXR_NS::SdfLayerRefPtr& layer, const WrittenStack& stack, const QString& dir, bool clip) {
             if (clip && stack.hasRange) {
                 clipTimeSamples(layer, stack.startTime, stack.endTime);
             }
-            for (const std::pair<const std::string, PXR_NS::SdfPath>& removed : removeTexturesReading(layer, deletedSourceUris)) {
-                const std::string& consumer = deletedSourceConsumers[removed.first];
-                materialsWithoutDeletedSources.insert(consumer.empty() ? removed.second.GetString() : consumer);
-            }
-            for (const std::string& uri : findLensMapInputs(layer, imageUris)) {
-                liveTextures[uri].lensMapInput = true;
-            }
-            PXR_NS::UsdUtilsModifyAssetPaths(layer, [&](const std::string& assetPath) {
+            collectManifests(layer);
+            liveTextures.removeDeletedSources(layer);
+            liveTextures.markLensMapInputs(layer);
+            modifyAssetPathsKeepingExpressions(layer, [&](const std::string& assetPath) {
+                const std::map<std::string, QString>::const_iterator manifestFile = manifestPaths.find(assetPath);
+                if (manifestFile != manifestPaths.end()) {
+                    return rewriteAssetPath(manifestFile->second.toStdString(), dir, pathMode);
+                }
                 const std::map<std::string, std::size_t>::const_iterator sidecar = stackOfLayer.find(assetPath);
                 if (sidecar != stackOfLayer.end()) {
                     return rewriteAssetPath(stacks[sidecar->second].path.toStdString(), dir, stacks[sidecar->second].named ? USDWrite::ePathModeRelative : pathMode);
                 }
-                if (assetPath.compare(0, std::string(kLiveTextureScheme "://").size(), kLiveTextureScheme "://") == 0) {
-                    const std::map<std::string, LiveTextureExport>::iterator live = liveTextures.find(assetPath);
-                    if (live == liveTextures.end()) {
-                        staleLiveTextures.insert(assetPath);
-
-                        return assetPath;
-                    }
-                    if (live->second.source.isUdim() && !live->second.source.missingTilesWarning.empty()) {
-                        missingTilesWarnings.insert(live->second.source.missingTilesWarning);
-                    }
-                    if (!exportLiveTextures) {
-                        unexportedLiveTextures.insert(assetPath);
-
-                        return assetPath;
-                    }
-                    live->second.needed = true;
-
-                    return rewriteAssetPath(live->second.path.toStdString(), dir, pathMode);
+                if (LiveTextureWrite::isLiveTexture(assetPath)) {
+                    return liveTextures.rewrite(assetPath, dir, pathMode);
                 }
-                if (assetPath.compare(0, std::string(kVdbMapScheme "://").size(), kVdbMapScheme "://") == 0) {
-                    std::map<std::string, VdbMapExport>::const_iterator planned = vdbMaps.find(assetPath);
-                    if (planned == vdbMaps.end()) {
-                        VdbMapExport e;
-                        if (!VdbMapStore::instance().find(assetPath, &e.grid, &e.name)) {
-                            staleVdbMaps.insert(assetPath);
-
-                            return assetPath;
-                        }
-                        if (!exportLiveTextures) {
-                            unexportedVdbMaps.insert(assetPath);
-
-                            return assetPath;
-                        }
-                        e.path = vdbMapExportPath(assetPath, e.name, texturesDir, vdbMaps);
-                        planned = vdbMaps.insert(std::make_pair(assetPath, e)).first;
-                    }
-
-                    return rewriteAssetPath(planned->second.path.toStdString(), dir, pathMode);
+                if (LiveTextureWrite::isVdbMap(assetPath)) {
+                    return liveTextures.rewriteVdbMap(assetPath, dir, pathMode);
                 }
                 const QString referenced = referencedFilePath(assetPath);
                 if (!referenced.isEmpty()) {
-                    if (exportLiveTextures) {
-                        const QString stripped = strippedVolumePath(referenced, texturesDir, &strippedVolumes);
-                        if (!stripped.isEmpty()) {
-                            return rewriteAssetPath(stripped.toStdString(), dir, pathMode);
-                        }
+                    const QString stripped = liveTextures.strippedVolume(referenced);
+                    if (!stripped.isEmpty()) {
+                        return rewriteAssetPath(stripped.toStdString(), dir, pathMode);
                     }
                     keep.insert(referenced);
                 }
@@ -2229,6 +2743,7 @@ writeScene(const ScenePayload& scene,
             }
             finish(root, stacks[0], outputDir, false);
             authorStageMetadata(root, metadata, startTime, endTime, fps);
+            authorDescriptiveMetadata(root, SceneOps::getExplicitMetadata(scene));
             authorRegionMetadata(root, stacks[0].settings, outputDir, pathMode);
             written.push_back(Written { stacks[0].path, root });
         }
@@ -2256,12 +2771,14 @@ writeScene(const ScenePayload& scene,
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else if (!stack.source) {
                 authorStageMetadata(output, metadata, startTime, endTime, fps);
+                authorDescriptiveMetadata(output, SceneOps::getExplicitMetadata(scene));
                 authorRegionMetadata(output, stack.settings, dir, pathMode);
             } else {
                 // Only a stage's root layer's metadata takes effect, but a sidecar opened on its
-                // own reads as the layer it stands for.
+                // own reads as the layer it stands for. Its expression variables do take effect, in
+                // what a reference to it brings in.
                 const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
-                for (const PXR_NS::TfToken& field : { PXR_NS::UsdGeomTokens->upAxis, PXR_NS::UsdGeomTokens->metersPerUnit }) {
+                for (const PXR_NS::TfToken& field : { PXR_NS::UsdGeomTokens->upAxis, PXR_NS::UsdGeomTokens->metersPerUnit, PXR_NS::SdfFieldKeys->ExpressionVariables }) {
                     PXR_NS::VtValue value;
                     if (stack.source->HasField(rootPath, field, &value)) {
                         output->SetField(rootPath, field, value);
@@ -2308,6 +2825,8 @@ writeScene(const ScenePayload& scene,
                 output->SetSubLayerOffset(subLayerOffsets[i], (int)i);
             }
         }
+        // Last, so that they are written first, before the files naming them.
+        written.insert(written.end(), manifests.begin(), manifests.end());
         // After the bake and the flattening, which fail first when they cannot be done either.
         if (!plan.errors.empty()) {
             return fail(plan.errors.front().message);
@@ -2344,94 +2863,19 @@ writeScene(const ScenePayload& scene,
             }
         }
     }
-    QStringList tileWarnings;
-    // A <UDIM> path is resolved by looking for each tile's file on disk, so a file left by an
-    // earlier export, of a tile the set no longer declares or that failed this time, would show.
-    // Only the tile files exports to texturesDir recorded are removed: never a file of the user's.
-    const QString tileManifest = QDir(texturesDir).filePath(QString::fromUtf8(kTileManifestName));
-    const std::set<QString> recordedTiles = readTileManifest(tileManifest);
-    std::set<QString> writtenTiles;
-    // Recorded before the files naming them are written, so that a later export removes them even
-    // if this one fails.
-    const auto recordWrittenTiles = [&]() {
-        if (writtenTiles.empty()) {
-            return;
-        }
-        std::set<QString> names = recordedTiles;
-        names.insert(writtenTiles.begin(), writtenTiles.end());
-        writeTileManifest(tileManifest, names);
-    };
-    const auto failAfterTiles = [&](const QString& message) {
-        recordWrittenTiles();
-
-        return fail(message);
-    };
     // Before the files that name them, so that a failure leaves those as they were, and after
-    // the scene's layers are let go: a render may need to write to a scene of its own. Staged beside
-    // the files they replace, which an abort between two of them so leaves as they were.
-    StagedTextures staged;
-    for (const std::pair<const std::string, LiveTextureExport>& live : liveTextures) {
-        if (!live.second.needed) {
-            continue;
-        }
-        AbortPollHook::reached("USDWriteTextures");
-        if (stopped()) {
-            return false;
-        }
-        if (!staged.open(texturesDir)) {
-            return failAfterTiles(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
-        }
-        LiveTextureStore& store = LiveTextureStore::instance();
-        if (live.second.source.isUdim()) {
-            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame, aborted);
-            if (stopped()) {
+    // the scene's layers are let go.
+    {
+        QString textureError;
+        bool texturesStopped = false;
+        if (!liveTextures.exportNeeded(stopped, aborted, &textureError, &texturesStopped)) {
+            if (texturesStopped) {
                 return false;
             }
-            for (const int tile : live.second.source.getTiles(live.second.frame)) {
-                const std::string tileUri = live.second.source.getTileUri(live.second.frame, tile);
-                const LiveTextureBufferConstPtr tileBuffer = store.find(tileUri);
-                const std::string failure = store.getFailure(tileUri);
-                if (!tileBuffer || !failure.empty()) {
-                    tileWarnings.push_back(USDWrite::tr("The UDIM tile %1 of the live texture %2 could not be rendered, so its file is not written%3")
-                                               .arg(tile)
-                                               .arg(QString::fromStdString(live.first))
-                                               .arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
-                    continue;
-                }
-                QString tilePath = live.second.path;
-                tilePath.replace(QString::fromUtf8(kLiveTextureUdimToken), QString::number(tile));
-                std::string tileError;
-                if (!writeLiveTextureFile(tileBuffer, staged.add(tilePath), false, LiveTextureWindow(), &tileError)) {
-                    return failAfterTiles(USDWrite::tr("Cannot write %1: %2").arg(tilePath).arg(QString::fromStdString(tileError)));
-                }
-                writtenTiles.insert(QFileInfo(tilePath).fileName());
-            }
-            continue;
-        }
-        LiveTextureBufferConstPtr buffer = store.find(live.first);
-        if (!buffer) {
-            store.prepare(LiveTextureSourceList(1, live.second.source), live.second.frame, aborted);
-            buffer = store.find(live.first);
-        }
-        if (!buffer && stopped()) {
-            return false;
-        }
-        if (!buffer) {
-            const std::string failure = store.getFailure(live.first);
 
-            return failAfterTiles(USDWrite::tr("The live texture %1 could not be rendered%2").arg(QString::fromStdString(live.first)).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
-        }
-        std::string writeError;
-        const bool lensMap = live.second.source.kind == LiveTextureSource::eKindLensMap;
-        const LiveTextureWindow window = live.second.lensMapInput ? live.second.source.getWindow(live.second.frame) : LiveTextureWindow();
-        if (!writeLiveTextureFile(buffer, staged.add(live.second.path), lensMap || live.second.lensMapInput, window, &writeError)) {
-            return failAfterTiles(USDWrite::tr("Cannot write %1: %2").arg(live.second.path).arg(QString::fromStdString(writeError)));
+            return fail(textureError);
         }
     }
-    for (const std::string& missing : missingTilesWarnings) {
-        tileWarnings.push_back(QString::fromStdString(missing));
-    }
-    recordWrittenTiles();
 
     // Unlike stopped(), safe to call from the bake's threads.
     const auto isAborted = [&aborted]() { return aborted && aborted(); };
@@ -2506,49 +2950,14 @@ writeScene(const ScenePayload& scene,
         }
     }
 
-    for (const std::pair<const std::string, VdbMapExport>& vdb : vdbMaps) {
-        if (!QDir().mkpath(texturesDir)) {
-            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
-        }
-        // Written beside the layer only: going through the disk cache would write a large grid twice
-        // and charge the cache for a file no render reads.
-        std::string writeError;
-        if (!geoWriteVDBFile(*vdb.second.grid->grid(), vdb.second.name, vdb.second.path.toStdString(), &writeError)) {
-            return fail(USDWrite::tr("The VDB grid %1 could not be written: %2").arg(QString::fromStdString(vdb.first)).arg(QString::fromStdString(writeError)));
-        }
-    }
-    for (const std::pair<const QString, QString>& volume : strippedVolumes) {
-        if (volume.second.isEmpty()) {
-            continue;
-        }
-        if (!QDir().mkpath(texturesDir)) {
-            return fail(USDWrite::tr("Cannot create the directory %1.").arg(texturesDir));
-        }
-        std::string writeError;
-        if (!writeStrippedVolume(volume.first, volume.second, &writeError)) {
-            return fail(USDWrite::tr("The volume file %1 could not be written: %2").arg(volume.second).arg(QString::fromStdString(writeError)));
-        }
-    }
-    // Layers already open on the files, such as a USDRead's of them, would go on showing what
-    // they held before: they are reloaded in place, through the barrier, so every stage composing
-    // them sees the new content.
-    const auto reloadOpenLayers = [](const QStringList& paths, std::string* error) {
-        std::vector<PXR_NS::SdfLayerRefPtr> open;
-        for (const QString& path : paths) {
-            const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path.toStdString());
-            if (layer && !SceneOps::isStalePendingLayer(PXR_NS::SdfLayerRefPtr(layer))) {
-                open.push_back(PXR_NS::SdfLayerRefPtr(layer));
-            }
-        }
-
-        return open.empty() || SceneOps::reloadFileLayers(open, error);
-    };
     if (stopped()) {
         return false;
     }
-    std::string stagingError;
-    if (!staged.commit(&stagingError)) {
-        return fail(QString::fromStdString(stagingError));
+    {
+        QString stagingError;
+        if (!liveTextures.commit(&stagingError)) {
+            return fail(stagingError);
+        }
     }
     QStringList replaced;
     // The weakest first, so that a reader of the written file never finds a sublayer missing.
@@ -2576,20 +2985,7 @@ writeScene(const ScenePayload& scene,
         report->files.push_back(w.path);
     }
     const QStringList removedSidecars = removeStaleSidecars(outputInfo, keep);
-    std::set<QString> keptTiles = writtenTiles;
-    for (const QString& name : recordedTiles) {
-        if ((writtenTiles.count(name) != 0) || !isTileFileName(name)) {
-            continue;
-        }
-        const QString stale = QDir(texturesDir).filePath(name);
-        if (QFileInfo::exists(stale) && !QFile::remove(stale)) {
-            keptTiles.insert(name);
-            tileWarnings.push_back(USDWrite::tr("%1 is left from an earlier export and could not be removed, so it shows as a tile of its set.").arg(stale));
-        }
-    }
-    if ((recordedTiles != keptTiles) && !writeTileManifest(tileManifest, keptTiles)) {
-        tileWarnings.push_back(USDWrite::tr("%1 could not be written, so the next export may leave this one's tile files behind.").arg(tileManifest));
-    }
+    liveTextures.removeStaleTiles();
     std::string reloadError;
     if (!reloadOpenLayers(replaced, &reloadError)) {
         return fail(USDWrite::tr("%1 was written, but the scene could not read it again: %2").arg(outputPath).arg(QString::fromStdString(reloadError)));
@@ -2597,40 +2993,10 @@ writeScene(const ScenePayload& scene,
     mark.Clear();
 
     QStringList& warnings = report->warnings;
-    warnings.append(tileWarnings);
+    warnings.append(planWarnings);
+    warnings.append(liveTextures.tileWarnings);
     warnings.append(bakeWarnings);
-    if (!unexportedLiveTextures.empty()) {
-        warnings.push_back(USDWrite::tr("%1 names %2 live textures, such as %3, which only this Natron session can read: "
-                                        "turn on Export Live Textures to write them beside it.")
-                               .arg(outputInfo.fileName())
-                               .arg((int)unexportedLiveTextures.size())
-                               .arg(QString::fromStdString(*unexportedLiveTextures.begin())));
-    }
-    for (const std::string& material : materialsWithoutDeletedSources) {
-        warnings.push_back(USDWrite::tr("The material %1 is written with its own colour in place of a texture whose node was deleted.")
-                               .arg(QString::fromStdString(material)));
-    }
-    if (!staleLiveTextures.empty()) {
-        warnings.push_back(USDWrite::tr("%1 names %2 live textures, such as %3, whose source is no longer available: "
-                                        "they cannot be exported, and show the renderer's fallback.")
-                               .arg(outputInfo.fileName())
-                               .arg((int)staleLiveTextures.size())
-                               .arg(QString::fromStdString(*staleLiveTextures.begin())));
-    }
-    if (!unexportedVdbMaps.empty()) {
-        warnings.push_back(USDWrite::tr("%1 names %2 VDB maps of grids made in the node graph, such as %3, which only this Natron session can read: "
-                                        "turn on Export Live Textures to write them beside it.")
-                               .arg(outputInfo.fileName())
-                               .arg((int)unexportedVdbMaps.size())
-                               .arg(QString::fromStdString(*unexportedVdbMaps.begin())));
-    }
-    if (!staleVdbMaps.empty()) {
-        warnings.push_back(USDWrite::tr("%1 names %2 VDB maps, such as %3, whose grid is no longer available: "
-                                        "they cannot be exported, and read the map's default value.")
-                               .arg(outputInfo.fileName())
-                               .arg((int)staleVdbMaps.size())
-                               .arg(QString::fromStdString(*staleVdbMaps.begin())));
-    }
+    liveTextures.appendWarnings(outputInfo, &warnings);
     for (const UnbakedProjection& unbaked : projectionBake.unbaked) {
         const QString material = QString::fromStdString(unbaked.material);
         const QString prim = QString::fromStdString(unbaked.prim);
@@ -2706,6 +3072,65 @@ writeScene(const ScenePayload& scene,
 
     return true;
 } // writeScene
+
+bool
+writeLayer(const PXR_NS::SdfLayerRefPtr& layer,
+           const LiveTextureSourceList& liveTextureSources,
+           const ExportSettings& settings,
+           ExportReport* report)
+{
+    const auto fail = [report](const QString& message) {
+        report->error = message;
+
+        return false;
+    };
+
+    const QFileInfo outputInfo(settings.outputPath);
+    const QString outputPath = QDir::cleanPath(outputInfo.absoluteFilePath());
+    const QString outputDir = outputInfo.absolutePath();
+    if (!QDir().mkpath(outputDir)) {
+        return fail(USDWrite::tr("Cannot create the directory %1.").arg(outputDir));
+    }
+
+    LiveTextureWrite liveTextures(outputInfo, settings);
+    liveTextures.plan(liveTextureSources);
+    PXR_NS::TfErrorMark mark;
+    liveTextures.removeDeletedSources(layer);
+    liveTextures.markLensMapInputs(layer);
+    modifyAssetPathsKeepingExpressions(layer, [&](const std::string& assetPath) {
+        if (LiveTextureWrite::isLiveTexture(assetPath)) {
+            return liveTextures.rewrite(assetPath, outputDir, settings.pathMode);
+        }
+        if (LiveTextureWrite::isVdbMap(assetPath)) {
+            return liveTextures.rewriteVdbMap(assetPath, outputDir, settings.pathMode);
+        }
+
+        return rewriteAssetPath(assetPath, outputDir, settings.pathMode);
+    });
+    {
+        QString textureError;
+        bool texturesStopped = false;
+        if (!liveTextures.exportNeeded(std::function<bool()>(), std::function<bool()>(), &textureError, &texturesStopped) || !liveTextures.commit(&textureError)) {
+            return fail(textureError);
+        }
+    }
+    if (!layer->Export(outputPath.toStdString())) {
+        const std::string errors = takeUsdErrors(mark);
+
+        return fail(USDWrite::tr("Cannot write %1%2").arg(outputPath).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
+    }
+    report->files.push_back(outputPath);
+    liveTextures.removeStaleTiles();
+    std::string reloadError;
+    if (!reloadOpenLayers(QStringList(outputPath), &reloadError)) {
+        return fail(USDWrite::tr("%1 was written, but the scene could not read it again: %2").arg(outputPath).arg(QString::fromStdString(reloadError)));
+    }
+    mark.Clear();
+    report->warnings.append(liveTextures.tileWarnings);
+    liveTextures.appendWarnings(outputInfo, &report->warnings);
+
+    return true;
+} // writeLayer
 
 bool
 sampleSessionLayers(const ScenePayload& scene,

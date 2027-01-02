@@ -34,6 +34,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 
 NATRON_NAMESPACE_ENTER
@@ -68,6 +69,20 @@ bool writeScene(const ScenePayload& scene,
                 const ExportSettings& settings,
                 ExportReport* report,
                 const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
+ * @brief Writes layer, authored in memory, to settings.outputPath as writeScene() writes its
+ * file: its asset paths relative to the file or absolute as settings.pathMode says, the live
+ * textures of liveTextures it names exported beside it when settings.exportLiveTextures is set,
+ * and the layers already open on the file reloaded. Edits layer. False, with report->error, when
+ * it cannot; a failure before the file is written leaves the earlier one whole. The caller holds
+ * no SceneWriteBarrier read scope and checks the USD runtime. Only settings.outputPath,
+ * pathMode, exportLiveTextures and texturesDirectory are read.
+ **/
+bool writeLayer(const PXR_NS::SdfLayerRefPtr& layer,
+                const LiveTextureSourceList& liveTextures,
+                const ExportSettings& settings,
+                ExportReport* report);
 
 /**
  * @brief Fills settings->sessionLayerSamples for scene: each session layer the scene reaches,

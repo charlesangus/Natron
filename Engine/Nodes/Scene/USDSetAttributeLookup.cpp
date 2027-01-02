@@ -26,6 +26,7 @@
 #include "USDSetAttributeLookup.h"
 
 #include <algorithm>
+#include <map>
 
 #include <QString>
 
@@ -149,6 +150,72 @@ lookupExistingAttribute(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
     *result = lookup(stage, matches, name, primvar);
+
+    return true;
+}
+
+std::vector<KnownAttribute>
+listKnownAttributes(const PXR_NS::UsdStageRefPtr& stage,
+                    const std::vector<PXR_NS::SdfPath>& prims,
+                    bool primvar)
+{
+    std::map<std::string, std::string> types;
+    const auto note = [&types, primvar](const PXR_NS::UsdAttribute& attribute) {
+        if (!attribute) {
+            return;
+        }
+        std::string name = attribute.GetName().GetString();
+        if (primvar) {
+            // Also turns away a primvar's :indices attribute, which is no primvar of its own.
+            const PXR_NS::UsdGeomPrimvar asPrimvar(attribute);
+            if (!asPrimvar) {
+                return;
+            }
+            name = asPrimvar.GetPrimvarName().GetString();
+        }
+        types.emplace(name, attribute.GetTypeName().GetAsToken().GetString());
+    };
+
+    if (stage) {
+        for (const PXR_NS::SdfPath& path : prims) {
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+            if (!prim) {
+                continue;
+            }
+            for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
+                note(attribute);
+            }
+            const PXR_NS::UsdPrimDefinition& definition = prim.GetPrimDefinition();
+            for (const PXR_NS::TfToken& name : definition.GetPropertyNames()) {
+                if (definition.GetAttributeDefinition(name)) {
+                    note(prim.GetAttribute(name));
+                }
+            }
+        }
+    }
+    std::vector<KnownAttribute> attributes;
+    attributes.reserve(types.size());
+    for (const std::pair<const std::string, std::string>& entry : types) {
+        attributes.push_back(KnownAttribute { entry.first, entry.second });
+    }
+
+    return attributes;
+}
+
+bool
+listKnownAttributesForPattern(const PXR_NS::UsdStageRefPtr& stage,
+                              const std::string& pattern,
+                              bool primvar,
+                              std::vector<KnownAttribute>* attributes,
+                              std::string* errorMessage)
+{
+    std::vector<PXR_NS::SdfPath> matches;
+
+    attributes->clear();
+    if (!stage || !SceneOps::selectPrims(stage, pattern, &matches, errorMessage)) {
+        return false;
+    }
+    *attributes = listKnownAttributes(stage, matches, primvar);
 
     return true;
 }

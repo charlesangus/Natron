@@ -94,7 +94,7 @@ encodeManifestYaml(const BundleManifest& manifest)
         emitString(em, member.name);
         emitKey(em, "size");
         em << YAML::Value;
-        emitInt(em, member.size);
+        emitInt(em, static_cast<long long>(member.size));
         emitKey(em, "crc32");
         em << YAML::Value;
         emitString(em, formatCrc(member.crc32));
@@ -163,7 +163,7 @@ decodeManifestYaml(std::string_view text,
             MapReader memberReader(members[i], context, warnings);
             BundleManifestMember member;
             member.name = readString(memberReader.get("name"), context + ".name");
-            member.size = readUInt(memberReader.get("size"), context + ".size");
+            member.size = readUInt64(memberReader.get("size"), context + ".size");
             member.crc32 = readCrc(memberReader.get("crc32"), context + ".crc32");
             memberReader.finish();
             manifest.members.push_back(member);

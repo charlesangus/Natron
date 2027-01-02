@@ -70,6 +70,7 @@ NATRON_NAMESPACE_ENTER
 
 struct ProjectPrivate;
 struct TemplateEdit;
+struct PendingCatalogueSave;
 
 class Project
     : public KnobHolder
@@ -335,6 +336,39 @@ public:
                                            bool noReplace = false);
 
     /**
+     * @brief Writes a whole project archive to a new file in filePath's folder and syncs it, without
+     * putting it in place: returns its path, for publishProjectFile(). The file gets the
+     * permissions of the file at filePath when there is one. When writeArchive or the file system
+     * fails, no file is left and std::runtime_error is thrown (or whatever writeArchive threw).
+     **/
+    static QString writeProjectFileToTemporary(const QString& filePath,
+                                               const std::function<void(Serialization::ZipOutput&)>& writeArchive);
+
+    /**
+     * @brief Renames temporaryPath, a complete file in filePath's folder, over filePath and syncs
+     * the folder. With noReplace it is published only if filePath does not exist, and
+     * FileExistsError is thrown when it does. Throws std::runtime_error when the rename fails.
+     **/
+    static void publishProjectFile(const QString& temporaryPath, const QString& filePath, bool noReplace);
+
+    /**
+     * @brief The member of an auto-save naming the folder its render catalogue was being kept in.
+     **/
+    static std::string autoSaveCatalogueMember();
+
+    /**
+     * @brief The catalogue folder named by the auto-save the project was last restored from, empty
+     * when it was not restored from one or the auto-save named none.
+     **/
+    QString getRecoveredCatalogueFolder() const;
+
+    /**
+     * @brief Where the render catalogue keeps the snapshots the project file does not hold yet.
+     * Auto-saves name it, so restoring one after a crash finds them again.
+     **/
+    void setCatalogueWorkFolder(const QString& folder);
+
+    /**
      * @brief Makes room for a save over filePath that keeps saveVersions versions: drops the
      * oldest numbered backups, shifts the rest up by one and links (or copies) the current
      * filePath to filePath.~1~. filePath itself is never removed or renamed, so it survives
@@ -347,7 +381,7 @@ public:
      * @param autoSave If true then it will save the project in a temporary file instead (see autoSave()).
      * @returns The actual filepath of the file saved
      **/
-    bool saveProject(const QString & path, const QString & name, QString* newFilePath);
+    bool saveProject(const QString& path, const QString& name, QString* newFilePath, bool waitForCatalogue = true);
 
     /**
      * @brief Like saveProject() for a file that must not exist yet: never overwrites. When path + name
@@ -364,9 +398,20 @@ public:
      * still use the main thread or the Python lock. The caller must not hold the Python lock.
      * Returns false when the save failed or was skipped. An auto-save given requestedAtSaveGeneration
      * is skipped once getSaveGeneration() has moved past it.
+     * A user save whose render catalogue goes into the file on the catalogue's writer thread
+     * returns once the file is final, unless waitForCatalogue is false, as for an interactive save
+     * that must not hold the window up; waitForCatalogueSaves() then waits for it.
      **/
     bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0,
-                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0);
+                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0,
+                         bool waitForCatalogue = true);
+
+    /**
+     * @brief Waits until the file of the last user save holds its render catalogue, or the save
+     * gave up on it. False when not even the project could be written there. On the main thread
+     * the wait processes events, except user input.
+     **/
+    bool waitForCatalogueSaves();
 
     /**
      * @brief Moves whenever a user save, a project load or a reset leaves nothing for an auto-save
@@ -1128,6 +1173,10 @@ public Q_SLOTS:
 
 Q_SIGNALS:
 
+    // A user edit to the graph, on the main thread: each call to triggerAutoSave that an
+    // AutoSaveSuppressor, a load or a close does not silence, whether or not autosave is on.
+    void graphEdited();
+
     void mustCreateFormat();
 
     void formatChanged(Format);
@@ -1137,6 +1186,13 @@ Q_SIGNALS:
     void autoPreviewChanged(bool);
 
     void projectNameChanged(QString name, bool modified);
+
+    // Emitted from the saving thread after a save the user asked for wrote the file at
+    // projectFilePath, which is then the project's file.
+    void savedByUser(const QString& projectFilePath);
+
+    // Emitted once a reset or a close has cleared the nodes, before a load fills the project.
+    void projectClosed();
 
     // Emitted once a load has succeeded and isLoadingProject() is false again: views that ignore
     // resizes during a load act on the restored graph here.
@@ -1234,7 +1290,9 @@ private:
                            const QString& filePath, bool isAutoSave, bool isUntitledAutosave, bool takeLock,
                            bool acceptUserInput, bool* mustSave);
 
-    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false);
+    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false,
+                                std::shared_ptr<PendingCatalogueSave>* pendingCatalogue = nullptr);
+    bool waitForCatalogueSave(const std::shared_ptr<PendingCatalogueSave>& pending);
 
     static QString mergeConflictWarning(std::size_t count);
     void emitProjectNameChanged(const QString& filePath, bool modified);

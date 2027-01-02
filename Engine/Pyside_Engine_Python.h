@@ -55,6 +55,7 @@
 #include "PyNodeGroup.h"
 #include "PyParameter.h"
 #include "PyRoto.h"
+#include "PyScene.h"
 #include "PySceneRayCaster.h"
 #include "PySplineWarp.h"
 #include "PyTracker.h"

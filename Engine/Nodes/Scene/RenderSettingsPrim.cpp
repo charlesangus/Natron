@@ -26,6 +26,7 @@
 #include "RenderSettingsPrim.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 #include <pxr/imaging/hd/tokens.h>
@@ -37,6 +38,7 @@
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -397,7 +399,18 @@ delegateAovName(const std::string& aovName,
         return aovName;
     }
     const std::vector<std::string> available = DelegateSupport::availableAovs(rendererId);
-    if ((std::find(available.begin(), available.end(), aovName) == available.end()) && (std::find(available.begin(), available.end(), bare) != available.end())) {
+    if (std::find(available.begin(), available.end(), aovName) != available.end()) {
+        return aovName;
+    }
+    if (std::find(available.begin(), available.end(), bare) != available.end()) {
+        return bare;
+    }
+    // A name every delegate reads ("lpe:...") or one of a family the delegate takes by prefix
+    // ("lightgroup:<group>") is in no list, yet only the renderer's namespace keeps it from the others.
+    if (startsWithNamespace(bare, "lpe")) {
+        return bare;
+    }
+    if ((rendererId == kRenderDelegateUtilityId) && utilityAovFind(TfToken(bare), nullptr)) {
         return bare;
     }
 
@@ -589,6 +602,32 @@ transparentBackground(const std::string& rendererId)
     }
 
     return out;
+}
+
+bool
+dataWindowPixels(const GfVec4f& ndc,
+                 const GfVec2i& resolution,
+                 PixelRect* rect,
+                 std::string* errorMessage)
+{
+    if ((resolution[0] <= 0) || (resolution[1] <= 0) || !(ndc[2] > ndc[0]) || !(ndc[3] > ndc[1])) {
+        if (errorMessage) {
+            *errorMessage = "Data Window is empty: (" + std::to_string(ndc[0]) + ", " + std::to_string(ndc[1]) + ", " + std::to_string(ndc[2]) + ", " + std::to_string(ndc[3]) + ") at " + std::to_string(resolution[0]) + " x " + std::to_string(resolution[1]);
+        }
+
+        return false;
+    }
+    // An edge a float's rounding leaves a hair off a whole pixel (0.1f of 100) is on it.
+    const double snap = 1e-4;
+    const auto lower = [snap](double v) { return (int)std::floor(v + snap); };
+    const auto upper = [snap](double v) { return (int)std::ceil(v - snap); };
+
+    rect->xmin = lower((double)ndc[0] * resolution[0]);
+    rect->ymin = lower((double)ndc[1] * resolution[1]);
+    rect->xmax = upper((double)ndc[2] * resolution[0]);
+    rect->ymax = upper((double)ndc[3] * resolution[1]);
+
+    return true;
 }
 
 void

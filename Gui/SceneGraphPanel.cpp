@@ -102,6 +102,7 @@
 #include "Gui/OverflowBar.h"
 #include "Gui/SceneGraphModel.h"
 #include "Gui/SceneGraphUnfolder.h"
+#include "Gui/SceneLoadMasksPopup.h"
 #include "Gui/SceneNodeStageSource.h"
 #include "Gui/ScenePrimInspector.h"
 #include "Gui/ScenePurposeDelegate.h"
@@ -141,6 +142,10 @@ putsOutScene(const NodePtr& node)
 
 // How often sources let go of are checked for their workers having quit, in milliseconds.
 const int kRetiredReapMs = 250;
+
+// How long to wait before reading again a stage whose lock an edit held, to bring the compared
+// stage's loads in step with the shown one's, in milliseconds.
+const int kCompareLoadRetryMs = 50;
 
 // How long edits must pause before the pinned node is read again, so that dragging a value reads
 // it once the drag rests rather than for every step.
@@ -621,6 +626,28 @@ struct SceneGraphPanel::Implementation {
 
     QTimer inspectorRefresh;
 
+    // The node the inspector compares the shown prim with, evaluated into a stage of the panel's
+    // own that opens with no payload loaded and then loads what the shown stage loads, so that
+    // comparing never loads a payload the user has not loaded on the shown side.
+    std::shared_ptr<SceneNodeStageSource> compare;
+    QString compareName;
+    U64 compareMarkCount = 0;
+    double compareFrame = 0.;
+    // The shown stage's load set compare's stage was last brought to, and the one last read.
+    SceneLoadSetPtr compareLoadSet;
+    SceneLoadSetPtr compareWantedSet;
+    bool compareWantedRead = false;
+    // Set from asking compare's stage for loads or unloads until it has answered.
+    bool compareLoadsBusy = false;
+    // The set an unload under way clears the way for, loaded once the unload has committed.
+    SceneLoadSetPtr compareLoadTarget;
+    bool compareUnloading = false;
+    // Which payloads compare's stage includes, and those of the shown stage, as "path=rule".
+    QStringList compareLoadRules;
+    QStringList compareWantedRules;
+    // The shown stage was held by an edit, or compare's by an evaluation, when last read.
+    QTimer compareLoadRetry;
+
     struct ChangedHereRequest {
         SceneGraphStageSourcePtr source;
         NodePtr node;
@@ -632,6 +659,8 @@ struct SceneGraphPanel::Implementation {
     QToolButton* resetDrawStatesButton = nullptr;
     QToolButton* bakeDrawStatesButton = nullptr;
     QToolButton* cancelLoadsButton = nullptr;
+    QToolButton* loadMasksButton = nullptr;
+    QPointer<SceneLoadMasksPopup> loadMasksPopup;
     // The scope the toolbar's commands act in: "selected", "below" or a kind, per panel, not saved.
     QComboBox* bulkScope = nullptr;
     std::vector<std::pair<QString, QToolButton*>> bulkButtons;
@@ -827,6 +856,300 @@ struct SceneGraphPanel::Implementation {
         panel->setProperty("natronSceneGraphRestoreSlices", unfolder ? unfolder->getRestoreSliceCount() : 0);
         panel->setProperty("natronSceneGraphResetCount", model->getResetCount());
         panel->setProperty("natronSceneGraphExpansionLeftAtReset", expansionLeftAtReset);
+        panel->setProperty("natronSceneGraphCompareNode", compare ? compareName : QString());
+        panel->setProperty("natronSceneGraphCompareComposeCount", QVariant::fromValue<qulonglong>(compare ? compare->getComposeCount() : 0));
+        panel->setProperty("natronSceneGraphCompareLoadRules", compareLoadRules);
+        panel->setProperty("natronSceneGraphCompareWantedRules", compareWantedRules);
+        panel->setProperty("natronSceneGraphCompareLoadsInStep", compare && compareWantedRead && !compareLoadsBusy && !compareLoadRetry.isActive() && sameLoadSet(compareLoadSet, compareWantedSet));
+    }
+
+    static SceneLoadSet::RuleEnum loadRuleAt(const SceneLoadSetPtr& set,
+                                             const std::string& path)
+    {
+        return set ? set->getRuleAt(path) : SceneLoadSet::eRuleAll;
+    }
+
+    // set as stage load rules; a set including every payload is an "all" rule on the root.
+    static SceneLoadRules loadRulesOf(const SceneLoadSetPtr& set)
+    {
+        SceneLoadRules rules;
+
+        if (!set || set->getEntries().empty()) {
+            rules["/"] = eSceneLoadRuleAll;
+
+            return rules;
+        }
+        for (const SceneLoadSet::Entry& entry : set->getEntries()) {
+            rules[entry.path] = (entry.rule == SceneLoadSet::eRuleAll) ? eSceneLoadRuleAll : ((entry.rule == SceneLoadSet::eRuleOnly) ? eSceneLoadRuleOnly : eSceneLoadRuleNone);
+        }
+
+        return rules;
+    }
+
+    static QStringList loadRuleNames(const SceneLoadSetPtr& set)
+    {
+        QStringList names;
+
+        for (const std::pair<const std::string, SceneLoadRuleEnum>& rule : loadRulesOf(set)) {
+            names << QString::fromStdString(rule.first) + QLatin1Char('=') + QString::fromUtf8(sceneLoadRuleName(rule.second));
+        }
+
+        return names;
+    }
+
+    static bool sameLoadSet(const SceneLoadSetPtr& a,
+                            const SceneLoadSetPtr& b)
+    {
+        if (!a || !b) {
+            return loadRulesOf(a) == loadRulesOf(b);
+        }
+
+        return *a == *b;
+    }
+
+    // Starts comparing the inspector's prim with node's, or stops for a null node.
+    void chooseCompare(const NodePtr& node,
+                       const QString& name)
+    {
+        if (compare && node && (compare->getNode() == node)) {
+            return;
+        }
+        if (!node) {
+            endCompare(QString());
+
+            return;
+        }
+        releaseCompare();
+        if (!putsOutScene(node)) {
+            endCompare(SceneGraphPanel::tr("%1 puts out no scene to compare with.").arg(name));
+
+            return;
+        }
+        QPointer<SceneGraphPanel> self(panel);
+        std::shared_ptr<std::weak_ptr<SceneNodeStageSource>> created = std::make_shared<std::weak_ptr<SceneNodeStageSource>>();
+        compare = std::make_shared<SceneNodeStageSource>(node, panel, [self, created](bool ok, const QString& error) {
+            if (self) {
+                self->_imp->onCompareSynced(created->lock(), ok, error);
+            } }, false);
+        compare->setLoadsChanged([self, created]() {
+            if (self) {
+                self->_imp->onCompareLoadsChanged(created->lock());
+            }
+        });
+        *created = compare;
+        compareName = name;
+        compareMarkCount = node->getHashMarkCount();
+        compareFrame = currentFrame();
+        compareLoadSet = std::make_shared<SceneLoadSet>(SceneLoadSet::none());
+        compareLoadsBusy = false;
+        compareUnloading = false;
+        compareLoadTarget.reset();
+        compareLoadRules = loadRuleNames(compareLoadSet);
+        compareWantedRules.clear();
+        compareWantedSet.reset();
+        compareWantedRead = false;
+        compare->request(compareFrame);
+        inspector->setCompare(compare, node);
+        inspector->setCompareStatus(SceneGraphPanel::tr("Reading %1...").arg(name));
+        inspectorRefresh.start();
+        publishState();
+    }
+
+    // Lets compare's stage go and turns compare mode off, saying why in message.
+    void endCompare(const QString& message)
+    {
+        releaseCompare();
+        inspector->endCompare(message);
+        inspectorRefresh.start();
+        publishState();
+    }
+
+    void releaseCompare()
+    {
+        compareLoadRetry.stop();
+        if (compare) {
+            retireSource(compare);
+            compare.reset();
+        }
+        compareName.clear();
+        compareLoadSet.reset();
+        compareLoadTarget.reset();
+        compareLoadsBusy = false;
+        compareUnloading = false;
+        compareLoadRules.clear();
+        compareWantedRules.clear();
+        compareWantedSet.reset();
+        compareWantedRead = false;
+    }
+
+    // Ends compare mode once the compared node is gone or puts out no scene, and reads it again
+    // after an edit. Returns whether compare mode is still on.
+    bool pollCompare()
+    {
+        if (!compare) {
+            return false;
+        }
+        const NodePtr node = compare->getNode();
+        if (!node || !node->isActivated()) {
+            endCompare(SceneGraphPanel::tr("%1 was deleted, so compare mode is off.").arg(compareName));
+
+            return false;
+        }
+        if (!putsOutScene(node)) {
+            endCompare(SceneGraphPanel::tr("%1 no longer puts out a scene, so compare mode is off.").arg(compareName));
+
+            return false;
+        }
+        const U64 markCount = node->getHashMarkCount();
+        if (markCount != compareMarkCount) {
+            compareMarkCount = markCount;
+            compareFrame = currentFrame();
+            compare->request(compareFrame);
+        }
+
+        return true;
+    }
+
+    // Reads compare's node again at the frame the shown prim is read at.
+    void followCompareFrame()
+    {
+        if (!compare) {
+            return;
+        }
+        const double frame = currentFrame();
+        if (frame != compareFrame) {
+            compareFrame = frame;
+            compare->request(frame);
+        }
+    }
+
+    void onCompareSynced(const std::shared_ptr<SceneNodeStageSource>& source,
+                         bool ok,
+                         const QString& error)
+    {
+        if (!source || (source != compare) || !pollCompare()) {
+            return;
+        }
+        inspector->setCompareStatus(ok ? QString() : SceneGraphPanel::tr("%1 failed: %2").arg(compareName, error.isEmpty() ? SceneGraphPanel::tr("unknown error") : error));
+        syncCompareLoads();
+        inspectorRefresh.start();
+        publishState();
+    }
+
+    void onCompareLoadsChanged(const std::shared_ptr<SceneNodeStageSource>& source)
+    {
+        if (!source || (source != compare) || !compareLoadsBusy) {
+            return;
+        }
+        if (compareUnloading) {
+            compareUnloading = false;
+            requestCompareLoads(compareLoadTarget);
+
+            return;
+        }
+        compareLoadsBusy = false;
+        compareLoadSet = compareLoadTarget;
+        compareLoadTarget.reset();
+        readCompareLoadRules();
+        // The shown stage may have loaded or unloaded more meanwhile.
+        syncCompareLoads();
+        inspectorRefresh.start();
+    }
+
+    // Asks compare's stage for what target loads; with nothing to load, no answer comes.
+    void requestCompareLoads(const SceneLoadSetPtr& target)
+    {
+        const SceneLoadRules rules = loadRulesOf(target);
+
+        if (sceneLoadRequestsFor(rules).empty()) {
+            compareLoadsBusy = false;
+            compareLoadSet = target;
+            compareLoadTarget.reset();
+            readCompareLoadRules();
+            inspectorRefresh.start();
+
+            return;
+        }
+        compare->requestLoadRules(rules);
+        publishState();
+    }
+
+    // Publishes which payloads compare's stage includes.
+    void readCompareLoadRules()
+    {
+        if (!compare) {
+            return;
+        }
+        bool read = false;
+        SceneLoadSetPtr loaded;
+        if (!compare->tryReadStage([&](const SceneStage* stage) {
+                if (stage) {
+                    loaded = stage->getLoadSet();
+                    read = true;
+                }
+            })) {
+            compareLoadRetry.start();
+        } else if (read) {
+            compareLoadRules = loadRuleNames(loaded);
+        }
+        publishState();
+    }
+
+    /**
+     * @brief Brings compare's stage to the payloads the shown stage includes. Where the shown stage
+     * now leaves out payloads compare's may include, those are unloaded in a batch of their own
+     * before the loads are asked for: of a load and an unload of one path asked for together, the
+     * stage keeps only the later.
+     **/
+    void syncCompareLoads()
+    {
+        if (!compare || compareLoadsBusy || (compare->getComposeCount() == 0)) {
+            return;
+        }
+        const SceneGraphStageSourcePtr& shown = model->getSource();
+        if (!shown) {
+            return;
+        }
+        bool read = false;
+        SceneLoadSetPtr wanted;
+        if (!shown->tryReadStage([&](const SceneStage* stage) {
+                if (stage) {
+                    wanted = stage->getLoadSet();
+                    read = true;
+                }
+            })) {
+            compareLoadRetry.start();
+            publishState();
+
+            return;
+        }
+        if (!read) {
+            return;
+        }
+        compareWantedRules = loadRuleNames(wanted);
+        compareWantedSet = wanted;
+        compareWantedRead = true;
+        if (sameLoadSet(compareLoadSet, wanted)) {
+            readCompareLoadRules();
+
+            return;
+        }
+        QStringList unloads;
+        for (const std::string& path : SceneLoadSet::getChangedPaths(compareLoadSet.get(), wanted.get())) {
+            if ((loadRuleAt(wanted, path) != SceneLoadSet::eRuleAll) && (loadRuleAt(compareLoadSet, path) != SceneLoadSet::eRuleNone)) {
+                unloads << QString::fromStdString(path);
+            }
+        }
+        compareLoadsBusy = true;
+        compareLoadTarget = wanted;
+        if (!unloads.isEmpty()) {
+            compareUnloading = true;
+            compare->requestUnload(unloads);
+            publishState();
+
+            return;
+        }
+        requestCompareLoads(wanted);
     }
 
     void updateStatus()
@@ -945,6 +1268,7 @@ struct SceneGraphPanel::Implementation {
         setSwitching(false);
         holdTopPath = true;
         model->setSource(wanted);
+        updateLoadMasksButton();
         inspectorRefresh.start();
         // The edit it was waiting out belongs to the stage just left.
         if (filterDeferred) {
@@ -1138,8 +1462,14 @@ struct SceneGraphPanel::Implementation {
             viewport->cancelScopedDraw();
             QObject::disconnect(viewport, nullptr, panel, nullptr);
         }
+        if (loadMasksPopup) {
+            // Masks belong to one viewer; a popup left open would edit the one the panel left.
+            loadMasksPopup->deleteLater();
+            loadMasksPopup.clear();
+        }
         viewport = newViewport;
         if (viewport) {
+            QObject::connect(viewport, &SceneViewport::loadMasksChanged, panel, [this]() { publishLoadMasks(); });
             QObject::connect(viewport, &SceneViewport::sceneSynced, panel, &SceneGraphPanel::onSceneSynced);
             QObject::connect(viewport, &SceneViewport::sceneSynced, panel, [this]() { updateBakeButton(); });
             QObject::connect(viewport, &SceneViewport::stageLoadsChanged, panel, &SceneGraphPanel::onStageLoadsChanged);
@@ -1157,8 +1487,103 @@ struct SceneGraphPanel::Implementation {
         applySource();
     }
 
+    bool canEditLoadMasks() const
+    {
+        return showsViewerStage();
+    }
+
+    void updateLoadMasksButton()
+    {
+        if (!loadMasksButton) {
+            return;
+        }
+        const bool usable = canEditLoadMasks();
+        loadMasksButton->setEnabled(usable);
+        loadMasksButton->setToolTip(usable ? SceneGraphPanel::tr("Opens the load masks of the linked viewer: the prims it populates, the payloads it loads, "
+                                                                 "the layers it mutes and its variant fallbacks.")
+                                           : SceneGraphPanel::tr("Load masks belong to a viewer: show a node the linked viewer shows to edit them."));
+        if (!usable && loadMasksPopup) {
+            loadMasksPopup->hide();
+        }
+        publishLoadMasks();
+    }
+
+    void publishLoadMasks()
+    {
+        const SceneViewport::LoadMaskEdits edits = viewport ? viewport->getLoadMaskEdits() : SceneViewport::LoadMaskEdits();
+        const auto toList = [](const std::vector<std::string>& paths) {
+            QStringList list;
+            for (const std::string& path : paths) {
+                list.push_back(QString::fromStdString(path));
+            }
+
+            return list;
+        };
+        const auto fallbackList = [&toList](const SceneLoadSet::VariantFallbacks& fallbacks) {
+            QStringList list;
+            for (const std::pair<const std::string, std::vector<std::string>>& entry : fallbacks) {
+                list.push_back(QString::fromStdString(entry.first) + QLatin1Char('=') + toList(entry.second).join(QLatin1Char(' ')));
+            }
+
+            return list;
+        };
+        panel->setProperty("natronSceneGraphLoadMaskEnabled", loadMasksButton && loadMasksButton->isEnabled());
+        panel->setProperty("natronSceneGraphLoadMaskPopulateAll", !edits.masks.populationMasked);
+        panel->setProperty("natronSceneGraphLoadMaskPopulation", toList(edits.masks.populationPaths));
+        panel->setProperty("natronSceneGraphLoadMaskHeldPopulation", toList(edits.heldPopulationPaths));
+        panel->setProperty("natronSceneGraphLoadMaskMuted", toList(edits.masks.mutedLayers));
+        panel->setProperty("natronSceneGraphLoadMaskFallbacks", fallbackList(edits.masks.variantFallbacks));
+        panel->setProperty("natronSceneGraphLoadMaskDisabledFallbacks", fallbackList(edits.disabledFallbacks));
+    }
+
+    void openLoadMasks()
+    {
+        if (!viewport || !canEditLoadMasks()) {
+            return;
+        }
+        if (loadMasksPopup && (loadMasksPopup->getViewport() != viewport.data())) {
+            loadMasksPopup->deleteLater();
+            loadMasksPopup.clear();
+        }
+        if (!loadMasksPopup) {
+            loadMasksPopup = new SceneLoadMasksPopup(
+                viewport.data(), [this]() { return panel->getSelection(); },
+                [this]() { SceneSelectionActions::createConfigureStageFromMasks(gui, viewer.data()); }, panel, panel);
+            const QPoint anchor = loadMasksButton ? loadMasksButton->mapToGlobal(QPoint(0, loadMasksButton->height())) : panel->mapToGlobal(QPoint(0, 0));
+            QScreen* screen = QGuiApplication::screenAt(anchor);
+            // The layout grows a hidden window to its minimum only when it is shown.
+            QRect place(anchor, loadMasksPopup->size().expandedTo(loadMasksPopup->minimumSizeHint()));
+            if (screen) {
+                const QRect available = screen->availableGeometry();
+                place.setSize(place.size().boundedTo(available.size()));
+                place.moveLeft(std::max(available.left(), std::min(place.left(), available.right() - place.width())));
+                place.moveTop(std::max(available.top(), std::min(place.top(), available.bottom() - place.height())));
+            }
+            loadMasksPopup->setGeometry(place);
+        }
+        loadMasksPopup->show();
+        loadMasksPopup->raise();
+        loadMasksPopup->activateWindow();
+    }
+
+    void populateOnlySelected(const QStringList& paths)
+    {
+        if (!viewport || !canEditLoadMasks() || paths.isEmpty()) {
+            return;
+        }
+        SceneViewport::LoadMaskEdits edits = viewport->getLoadMaskEdits();
+        edits.masks.populationMasked = true;
+        edits.masks.populationPaths.clear();
+        for (const QString& path : paths) {
+            edits.masks.populationPaths.push_back(path.toStdString());
+        }
+        edits.heldPopulationPaths.clear();
+        viewport->requestLoadMasks(edits);
+    }
+
     void updateBakeButton()
     {
+        updateLoadMasksButton();
         if (bakeDrawStatesButton) {
             bakeDrawStatesButton->setEnabled(viewport && SceneSelectionActions::bakeBlocker(viewer.data()).isEmpty());
         }
@@ -2659,6 +3084,13 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     _imp->unfoldSelectedButton = addUnfoldButton("sceneGraphUnfoldSelectedButton", tr("Unfold One Level"), NATRON_ICONS_PATH "lucide/chevron-down.svg", false, QString::fromUtf8("oneLevel"));
     _imp->unfoldButton = addUnfoldButton("sceneGraphUnfold", tr("Unfold"), NATRON_ICONS_PATH "lucide/chevrons-down.svg", false, QString());
     _imp->foldButton = addUnfoldButton("sceneGraphFold", tr("Fold"), NATRON_ICONS_PATH "lucide/chevrons-down-up.svg", true, QString());
+    _imp->loadMasksButton = new QToolButton(this);
+    _imp->loadMasksButton->setObjectName(QString::fromUtf8("sceneGraphLoadMasks"));
+    _imp->loadMasksButton->setText(tr("Load Masks"));
+    _imp->loadMasksButton->setEnabled(false);
+    QObject::connect(_imp->loadMasksButton, &QToolButton::clicked, this, [this]() { _imp->openLoadMasks(); });
+    toolbar->addSpacing(groupGap);
+    toolbar->addButton(_imp->loadMasksButton);
     // The least used commands sit last, so they are the first to fold.
     toolbar->addStretch();
     toolbar->addButton(_imp->bakeDrawStatesButton);
@@ -2760,6 +3192,26 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         _imp->inspector->setNodeOpener([gui](const NodePtr& node) {
             gui->showNodeSettingsPanel(std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()));
         });
+        _imp->inspector->setCompareCandidates([gui]() {
+            QStringList names;
+            GuiAppInstancePtr app = gui->getApp();
+            if (!app || !app->getProject()) {
+                return names;
+            }
+            NodesList nodes;
+            app->getProject()->getNodes_recursive(nodes, true);
+            for (const NodePtr& node : nodes) {
+                if (putsOutScene(node)) {
+                    names << QString::fromStdString(node->getFullyQualifiedName());
+                }
+            }
+
+            return names;
+        });
+        _imp->inspector->setCompareChosen([this, gui](const QString& name) {
+            GuiAppInstancePtr app = gui->getApp();
+            _imp->chooseCompare((app && !name.isEmpty()) ? app->getNodeByFullySpecifiedName(name.toStdString()) : NodePtr(), name);
+        });
     }
     splitter->addWidget(treePane);
     splitter->addWidget(_imp->inspector);
@@ -2825,8 +3277,17 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     QObject::connect(_imp->stack, &QStackedWidget::currentChanged, &_imp->inspectorRefresh, qOverload<>(&QTimer::start));
     QObject::connect(&_imp->pinnedPoll, &QTimer::timeout, this, &SceneGraphPanel::onPinnedPoll);
     QObject::connect(&_imp->editSettle, &QTimer::timeout, this, [this]() {
-        if (_imp->pinned) {
+        if (_imp->pinned || _imp->compare) {
             _imp->pinnedPoll.start();
+        }
+    });
+    _imp->compareLoadRetry.setSingleShot(true);
+    _imp->compareLoadRetry.setInterval(kCompareLoadRetryMs);
+    QObject::connect(&_imp->compareLoadRetry, &QTimer::timeout, this, [this]() {
+        if (_imp->compareLoadsBusy) {
+            _imp->publishState();
+        } else {
+            _imp->syncCompareLoads();
         }
     });
     QObject::connect(&_imp->retiredReap, &QTimer::timeout, this, [this]() { _imp->reapRetired(); });
@@ -2927,12 +3388,18 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
 
 SceneGraphPanel::~SceneGraphPanel()
 {
+    // Its Add Selected reads this panel's selection.
+    delete _imp->loadMasksPopup.data();
     std::vector<Implementation*>& geometryPanels = Implementation::geometryButtonPanels();
     geometryPanels.erase(std::remove(geometryPanels.begin(), geometryPanels.end(), _imp.get()), geometryPanels.end());
     _imp->inspector->stop();
     _imp->stopChangedHere();
     std::vector<std::shared_ptr<SceneNodeStageSource>> sources;
     sources.swap(_imp->retired);
+    if (_imp->compare) {
+        sources.push_back(_imp->compare);
+        _imp->compare.reset();
+    }
     for (const Implementation::CachedStage& cached : _imp->cachedStages) {
         sources.push_back(cached.source);
     }
@@ -2961,6 +3428,7 @@ void
 SceneGraphPanel::releaseNodeStages()
 {
     _imp->sourceBar->release();
+    _imp->endCompare(QString());
     showNodeScene(NodePtr());
     for (const Implementation::CachedStage& cached : _imp->cachedStages) {
         _imp->expansionMemory.forget(cached.source->getNode());
@@ -3167,6 +3635,11 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     for (const std::pair<QString, QString>& kind : kindScopes) {
         addBulk(unloadMenu, tr("Below %1").arg(kind.second), QString::fromUtf8("sceneGraphUnloadBelow_") + kind.first, unloadAction, kind.first, onViewerStage && !selection.isEmpty());
     }
+    QAction* populateOnly = menu.addAction(tr("Populate Only Selected"));
+    populateOnly->setObjectName(QString::fromUtf8("sceneGraphPopulateOnlySelected"));
+    populateOnly->setToolTip(tr("Makes the linked viewer populate only the selected prims, with their ancestors and descendants."));
+    populateOnly->setEnabled(_imp->canEditLoadMasks() && !selection.isEmpty());
+    QObject::connect(populateOnly, &QAction::triggered, this, [this, selection]() { _imp->populateOnlySelected(selection); });
     menu.addSeparator();
     QAction* setOnNode = menu.addAction(tr(kShortcutDescActionViewer3DSetSelectionOnNode));
     setOnNode->setObjectName(QString::fromUtf8("sceneSetSelectionOnNode"));
@@ -3285,6 +3758,18 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     } else if (chosen == editMaterial) {
         SceneSelectionActions::editMaterialAfter(_imp->gui, getShownNode(), replacedMaterial, _imp->model->getSource());
     }
+}
+
+void
+SceneGraphPanel::openLoadMasks()
+{
+    _imp->openLoadMasks();
+}
+
+void
+SceneGraphPanel::populateOnlySelected()
+{
+    _imp->populateOnlySelected(getSelection());
 }
 
 void
@@ -3484,6 +3969,7 @@ SceneGraphPanel::onFilterStep()
 void
 SceneGraphPanel::onPinnedPoll()
 {
+    _imp->pollCompare();
     _imp->dropDeletedCachedStages();
     if (!_imp->pinned) {
         _imp->pinnedPoll.stop();
@@ -3590,6 +4076,8 @@ SceneGraphPanel::refreshInspector()
         shownBy = std::dynamic_pointer_cast<ViewerInstance>(_imp->viewer->getInternalNode()->shared_from_this());
     }
     _imp->inspector->setNode(shown, shownBy);
+    _imp->followCompareFrame();
+    _imp->syncCompareLoads();
     _imp->inspector->setPrim(_imp->model->getSource(), _imp->currentPath(), _imp->currentFrame(), _imp->framesPerSecond());
 }
 

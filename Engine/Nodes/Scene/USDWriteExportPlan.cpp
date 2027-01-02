@@ -49,6 +49,11 @@
 #include <SequenceParsing.h>
 
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/variableExpression.h>
+#include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/flattenUtils.h>
+#include <pxr/usd/usd/resolveInfo.h>
+#include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdUtils/stitch.h>
 
 NATRON_NAMESPACE_ENTER
@@ -404,21 +409,63 @@ collectUsedFiles(const PXR_NS::UsdStageRefPtr& stage,
 }
 
 /**
+ * @brief Erases from flattened, the layer stack of stage flattened into one layer, the time
+ * samples the stage resolves from value clips instead. Clips anchored in a layer outrank every
+ * weaker layer's time samples, but are weaker than samples in the layer they are anchored in:
+ * once the template file a sequence sublayers is merged with the layer holding the clips, its
+ * samples would hide every clip but the first.
+ **/
+void
+eraseSamplesUnderClips(const PXR_NS::UsdStageRefPtr& stage,
+                       const PXR_NS::SdfLayerRefPtr& flattened)
+{
+    std::vector<PXR_NS::SdfPath> clipPrims;
+
+    flattened->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+        if (path.IsPrimPath() && flattened->HasField(path, PXR_NS::UsdTokens->clips)) {
+            clipPrims.push_back(path);
+        }
+    });
+    std::set<PXR_NS::SdfPath> hidden;
+    for (const PXR_NS::SdfPath& clipPrim : clipPrims) {
+        flattened->Traverse(clipPrim, [&](const PXR_NS::SdfPath& path) {
+            if (!path.IsPropertyPath() || (flattened->GetNumTimeSamplesForPath(path) == 0)) {
+                return;
+            }
+            const PXR_NS::UsdAttribute attribute = stage->GetAttributeAtPath(path);
+            if (attribute && (attribute.GetResolveInfo().GetSource() == PXR_NS::UsdResolveInfoSourceValueClips)) {
+                hidden.insert(path);
+            }
+        });
+    }
+    for (const PXR_NS::SdfPath& path : hidden) {
+        flattened->EraseField(path, PXR_NS::SdfFieldKeys->TimeSamples);
+    }
+}
+
+/**
  * @brief The layers run, strongest first, flattened into one layer of time codes per second
  * rootTcps, their times mapped to the root's: the anonymous ones, and with them, in flattened
  * mode, the files the scene reads. Adds the files it composes to *usedFiles when given. Null when
- * USD cannot.
+ * USD cannot. The run composes with expressionVariables, but the flattened layer keeps the variable
+ * expressions of its asset paths, and as variables only what the run's anonymous layers author.
  **/
 PXR_NS::SdfLayerRefPtr
 flattenRun(const std::vector<StackItem>& run,
            double rootTcps,
+           const PXR_NS::VtDictionary& expressionVariables,
            std::set<QString>* usedFiles = nullptr)
 {
     PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-root");
 
     root->SetTimeCodesPerSecond(rootTcps);
+    SceneOps::writeRootExpressionVariables(root, expressionVariables);
     std::vector<std::string> paths;
+    PXR_NS::VtDictionary ownVariables;
     for (const StackItem& item : run) {
+        if (!item.external) {
+            ownVariables = PXR_NS::VtDictionaryOver(ownVariables, item.layer->GetExpressionVariables());
+        }
         // The anonymous layers are copies, which are ours to edit; a file is not, and the scene's
         // nodes author no arcs in one.
         const double tcps = item.layer->GetTimeCodesPerSecond();
@@ -441,22 +488,35 @@ flattenRun(const std::vector<StackItem>& run,
 
     // The scene nodes' layers author anchored asset paths, kept as they are; a file's are resolved
     // against the file. The written layers make them relative afterwards when asked.
-    return PXR_NS::UsdUtilsFlattenLayerStack(stage, [](const PXR_NS::SdfLayerHandle& sourceLayer, const std::string& assetPath) {
-        if ( sourceLayer && !SceneOps::isSessionLayer(sourceLayer) ) {
-            return PXR_NS::UsdUtilsFlattenLayerStackResolveAssetPath(sourceLayer, assetPath);
+    // UsdUtilsFlattenLayerStack() would hand over an expression's value in place of the expression.
+    const auto resolve = [](const PXR_NS::UsdFlattenResolveAssetPathContext& context) {
+        if (!context.sourceLayer || SceneOps::isSessionLayer(context.sourceLayer) || PXR_NS::SdfVariableExpression::IsExpression(context.assetPath)) {
+            return context.assetPath;
         }
 
-        return assetPath; }, "natron-usdwrite");
+        return PXR_NS::UsdFlattenLayerStackResolveAssetPath(context.sourceLayer, context.assetPath);
+    };
+    const PXR_NS::SdfLayerRefPtr flattened = PXR_NS::UsdFlattenLayerStack(stage->GetPseudoRoot().GetPrimIndex().GetRootNode().GetLayerStack(),
+                                                                          PXR_NS::UsdFlattenResolveAssetPathAdvancedFn(resolve),
+                                                                          "natron-usdwrite");
+    if (flattened) {
+        SceneOps::writeRootExpressionVariables(flattened, ownVariables);
+        eraseSamplesUnderClips(stage, flattened);
+    }
+
+    return flattened;
 }
 
 /**
  * @brief Bakes into layer the content of the anonymous layers its references and payloads name,
  * as UsdStage::Flatten would, beneath layer's own opinions on the prims holding them: the scene's
  * nodes author those layers, and nothing else writes them. Arcs to files or within the scene stay
- * arcs. Adds the files it composes to *usedFiles. False when USD cannot compose them.
+ * arcs. They compose with expressionVariables. Adds the files it composes to *usedFiles. False when
+ * USD cannot compose them.
  **/
 bool
 bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
+                  const PXR_NS::VtDictionary& expressionVariables,
                   const SessionSamples& samples,
                   std::set<QString>* usedFiles)
 {
@@ -483,6 +543,7 @@ bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
 
     PXR_NS::SdfLayerRefPtr arcs = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-arcs");
     arcs->SetTimeCodesPerSecond(layer->GetTimeCodesPerSecond());
+    SceneOps::writeRootExpressionVariables(arcs, expressionVariables);
     std::vector<PXR_NS::SdfPath> baked;
     for (const PXR_NS::SdfPath& path : primSpecPaths(layer)) {
         if (!path.IsPrimPath()) {
@@ -564,11 +625,12 @@ bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
     return true;
 } // bakeAnonymousArcs
 
-// Lays out items, strongest first, in layers of time codes per second rootTcps. False when USD
-// cannot flatten a run.
+// Lays out items, strongest first, in layers of time codes per second rootTcps, composing them with
+// expressionVariables. False when USD cannot flatten a run.
 bool
 layOutStack(const std::vector<StackItem>& items,
             double rootTcps,
+            const PXR_NS::VtDictionary& expressionVariables,
             StackLayout* layout)
 {
     // A file read twice the same way is one sublayer, where it is strongest.
@@ -579,7 +641,7 @@ layOutStack(const std::vector<StackItem>& items,
         if (run.empty()) {
             return;
         }
-        PXR_NS::SdfLayerRefPtr flattened = flattenRun(run, rootTcps);
+        PXR_NS::SdfLayerRefPtr flattened = flattenRun(run, rootTcps, expressionVariables);
         std::vector<std::size_t> entries;
         std::vector<std::string> sources;
         for (const StackItem& item : run) {
@@ -1105,6 +1167,20 @@ planExport(const ScenePayload& scene,
     // entry, whether it reads a file. The entries hold the regions the items point to.
     std::vector<StackItem> sceneItems;
     std::vector<bool> fileEntries;
+    // The stage configuration composes the files it mutes as if they were not there, which a
+    // layer stack written as layers says by leaving them out. Its population mask and load rules
+    // only a composed stage applies.
+    const SceneLoadSetPtr stageConfig = SceneOps::getStageConfig(scene);
+    const std::vector<std::string> mutedFiles = stageConfig ? stageConfig->getMutedLayers() : std::vector<std::string>();
+    std::set<std::string> mutedFilesLeftOut;
+    const auto isMuted = [&](const StackItem& item) {
+        if (!item.external || !item.layer || !std::binary_search(mutedFiles.begin(), mutedFiles.end(), item.layer->GetIdentifier())) {
+            return false;
+        }
+        mutedFilesLeftOut.insert(item.layer->GetIdentifier());
+
+        return true;
+    };
     for (std::size_t entry = 0; entry < sceneLayers.size(); ++entry) {
         const SceneLayerEntry& layer = sceneLayers[entry];
         fileEntries.push_back(SceneOps::isFileEntry(layer));
@@ -1116,6 +1192,9 @@ planExport(const ScenePayload& scene,
         std::vector<StackItem> entryItems;
         appendLayerStack(layer.layer, toRoot, settings.sessionLayerSamples, &entryItems);
         for (StackItem& item : entryItems) {
+            if (isMuted(item)) {
+                continue;
+            }
             item.region = layer.region.get();
             item.entry = entry;
             sceneItems.push_back(item);
@@ -1197,6 +1276,11 @@ planExport(const ScenePayload& scene,
                         .arg(QString::fromStdString(arc.identifier), QString::fromStdString(arc.holder.GetString())),
                     authorsOf(stackEntries[stack]));
     };
+    const PXR_NS::VtDictionary sceneVariables = SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(scene));
+    // Composition gives the referencing scene's variables priority over the referenced layer's.
+    const auto variablesOf = [&sceneVariables](const WrittenStack& stack) {
+        return stack.source ? PXR_NS::VtDictionaryOver(sceneVariables, stack.source->GetExpressionVariables()) : sceneVariables;
+    };
     if ((exportMode == USDWrite::eExportModeFlattened) && stripContext) {
         // Composed without the context, the written layers' list ops, variant selections and arcs
         // to context prims would compose to nothing: their layer stack is flattened, which keeps
@@ -1213,6 +1297,9 @@ planExport(const ScenePayload& scene,
             std::vector<StackItem> entryItems;
             appendLayerStack(layer.layer, toRoot, settings.sessionLayerSamples, &entryItems);
             for (const StackItem& item : entryItems) {
+                if (isMuted(item)) {
+                    continue;
+                }
                 // A file read twice the same way composes where it is strongest.
                 if (item.external && !seenFiles.insert(std::make_pair(item.layer->GetIdentifier(), std::make_pair(item.toRoot.GetOffset(), item.toRoot.GetScale()))).second) {
                     continue;
@@ -1221,8 +1308,8 @@ planExport(const ScenePayload& scene,
             }
         }
         std::set<QString> usedFiles;
-        stacks[0].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, metadata.timeCodesPerSecond, &usedFiles);
-        if (!stacks[0].layout.output || !bakeAnonymousArcs(stacks[0].layout.output, settings.sessionLayerSamples, &usedFiles)) {
+        stacks[0].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, metadata.timeCodesPerSecond, sceneVariables, &usedFiles);
+        if (!stacks[0].layout.output || !bakeAnonymousArcs(stacks[0].layout.output, sceneVariables, settings.sessionLayerSamples, &usedFiles)) {
             return flattenFailure(0);
         }
         // The flattened file holds what these files author, but the nodes reading them, a USDRead
@@ -1290,7 +1377,7 @@ planExport(const ScenePayload& scene,
                 items.push_back(item);
             }
             std::set<QString> usedFiles;
-            stacks[i].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, stacks[i].tcps, &usedFiles);
+            stacks[i].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, stacks[i].tcps, variablesOf(stacks[i]), &usedFiles);
             if (!stacks[i].layout.output) {
                 return flattenFailure(i);
             }
@@ -1395,7 +1482,7 @@ planExport(const ScenePayload& scene,
                 }
             }
             StackLayout stackLayout;
-            if (!layOutStack(items, stacks[i].tcps, &stackLayout)) {
+            if (!layOutStack(items, stacks[i].tcps, variablesOf(stacks[i]), &stackLayout)) {
                 return flattenFailure(i);
             }
             std::vector<PXR_NS::SdfLayerRefPtr> layers(1, stackLayout.output);
@@ -1515,6 +1602,21 @@ planExport(const ScenePayload& scene,
         if (context != contextReaders.end()) {
             addError(USDWrite::tr("%1 is read above a USDLayerBreak, so it would be overwritten with only the edits after the break: write to another file.").arg(path),
                      join(authorsOf(context->second), authorsOf(fileEntrySets[f])));
+        }
+    }
+    const bool composedWrite = (exportMode == USDWrite::eExportModeFlattened) && !stripContext;
+    if (stageConfig && !composedWrite) {
+        if (stageConfig->hasPopulationMask() || !stageConfig->getEntries().empty()) {
+            plan.warnings.push_back(USDWrite::tr("The scene's stage configuration limits the prims populated or the payloads loaded, "
+                                                 "which a file written as layers cannot hold: it holds every prim and payload. Write "
+                                                 "Flattened to keep only what the configured stage composes."));
+        }
+        if (!mutedFilesLeftOut.empty()) {
+            QStringList files;
+            for (const std::string& file : mutedFilesLeftOut) {
+                files.push_back(QString::fromStdString(file));
+            }
+            plan.warnings.push_back(USDWrite::tr("The stage configuration mutes %1, so the file leaves it out of its layers.").arg(files.join(QString::fromUtf8(", "))));
         }
     }
     plan.layout = layout;

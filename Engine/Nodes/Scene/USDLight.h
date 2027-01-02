@@ -28,10 +28,15 @@
 
 #include "Global/Macros.h"
 
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLightKnobs.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -44,26 +49,81 @@
 #define kUSDLightParamIntensity "intensity"
 #define kUSDLightParamExposure "exposure"
 #define kUSDLightParamNormalize "normalize"
+#define kUSDLightParamDiffuse "diffuse"
+#define kUSDLightParamSpecular "specular"
+#define kUSDLightParamEnableColorTemperature "enableColorTemperature"
+#define kUSDLightParamColorTemperature "colorTemperature"
 #define kUSDLightParamVisibleInRender "visibleInRender"
 #define kUSDLightParamAngle "angle"
 #define kUSDLightParamRadius "radius"
+#define kUSDLightParamLength "length"
+#define kUSDLightParamTreatAsPoint "treatAsPoint"
+#define kUSDLightParamTreatAsLine "treatAsLine"
 #define kUSDLightParamWidth "width"
 #define kUSDLightParamHeight "height"
 #define kUSDLightParamTextureFile "textureFile"
 #define kUSDLightParamCaustics "caustics"
+#define kUSDLightParamLightGroup "lightGroup"
+
+#define kUSDLightParamTextureFormat "textureFormat"
+#define kUSDLightParamGuideRadius "guideRadius"
+#define kUSDLightParamPoleAxis "poleAxis"
+#define kUSDLightParamPortals "portals"
+#define kUSDLightParamFilters "filters"
+
+#define kUSDLightFilterInputCount 16
 
 // The Cycles light input the delegate reads into Light::use_caustics.
 #define kUSDLightCyclesUseCausticsAttribute "inputs:cycles:light:use_caustics"
+
+// A light's group, by which renderers split its lighting into a light-group AOV: the shared input,
+// read by the Utility renderer, and beside it each renderer's own, so no renderer's private name
+// becomes the one the others must read. MoonRay's is the RDL light's label, which hdMoonray reads
+// from "moonray:<attribute>" without the inputs: namespace.
+#define kUSDLightGroupAttribute "inputs:lightgroup"
+#define kUSDLightCyclesGroupAttribute "inputs:cycles:lightgroup"
+#define kUSDLightMoonRayGroupAttribute "moonray:label"
+// Geometry's emission group, which Cycles reads from a primvar.
+#define kUSDLightCyclesGeometryGroupPrimvar "primvars:cycles:lightgroup"
+
+#define kUSDLightPageShapingAndShadow "shapingAndShadowPage"
+#define kUSDLightGroupShape "shapeGroup"
+#define kUSDLightGroupColorTemperature "colorTemperatureGroup"
+#define kUSDLightGroupContribution "contributionGroup"
+#define kUSDLightGroupTransform "transformGroup"
+
+#define kUSDLightParamShapingGroup "shaping"
+#define kUSDLightParamEnableShaping "enableShaping"
+#define kUSDLightParamShapingConeAngle "shapingConeAngle"
+#define kUSDLightParamShapingConeSoftness "shapingConeSoftness"
+#define kUSDLightParamShapingFocus "shapingFocus"
+#define kUSDLightParamShapingFocusTint "shapingFocusTint"
+#define kUSDLightParamShapingIESFile "shapingIESFile"
+#define kUSDLightParamShapingIESAngleScale "shapingIESAngleScale"
+#define kUSDLightParamShapingIESNormalize "shapingIESNormalize"
+
+#define kUSDLightParamShadowGroup "shadow"
+#define kUSDLightParamShadowEnable "shadowEnable"
+#define kUSDLightParamShadowColor "shadowColor"
+#define kUSDLightParamShadowDistance "shadowDistance"
+#define kUSDLightParamShadowFalloff "shadowFalloff"
+#define kUSDLightParamShadowFalloffGamma "shadowFalloffGamma"
 
 NATRON_NAMESPACE_ENTER
 
 struct SceneLayerEdit;
 
 /**
- * @brief Authors a UsdLux light prim -- distant, sphere, rect or dome -- as a scene source. Colour, intensity, exposure and normalize are the light's
- * UsdLux inputs, written unchanged: the colour is in the project working space, with no
- * transform. A dome's texture path is authored whether or not it resolves (it may on the farm or
- * through a pipeline resolver); one that does not resolve here sets a node warning naming it.
+ * @brief Authors a UsdLux light prim -- distant, sphere, rect, disk, cylinder, dome or portal -- as
+ * a scene source, with every input of its schema. The light's inputs are written unchanged: the
+ * colour is in the project working space, with no transform. Boundable lights other than portals
+ * can apply ShapingAPI; ShadowAPI is applied once any shadow input is set. Texture and IES paths
+ * are authored whether or not they resolve (they may on the farm or through a pipeline resolver);
+ * one that does not resolve here sets a node warning naming it.
+ *
+ * Each Filter input's light filters are grafted under the light (SceneNodeAuthoring::
+ * graftLightFilterInputs()), so they move with it, and appended to light:filters after the ones
+ * the Filters knob names, each listed once.
  **/
 class USDLight
     : public NativeEffectBase {
@@ -72,7 +132,16 @@ public:
         eLightTypeDistant = 0,
         eLightTypeSphere,
         eLightTypeRect,
-        eLightTypeDome
+        eLightTypeDisk,
+        eLightTypeCylinder,
+        eLightTypeDome,
+        eLightTypePortal
+    };
+
+    enum PoleAxisEnum {
+        ePoleAxisScene = 0,
+        ePoleAxisY,
+        ePoleAxisZ
     };
 
     enum VisibleInRenderEnum {
@@ -81,12 +150,18 @@ public:
         eVisibleInRenderOff
     };
 
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Filter", .kind = eDataKindScene, .role = InputRole::Variadic, .optional = true, .count = kUSDLightFilterInputCount, .firstNumber = 1 },
+    };
+
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDLIGHT,
         .label = "USDLight",
-        .description = "Create a scene holding one UsdLux light (distant, sphere, rect or dome). "
-                       "Colour, intensity and exposure are written to the light's inputs unchanged; the colour is in the project "
-                       "working space. A dome takes a texture file, authored even when it does not resolve, with a warning. "
+        .description = "Create a scene holding one UsdLux light (distant, sphere, rect, disk, cylinder, dome or portal). "
+                       "Every input of the light's schema is written unchanged; the colour is in the project working space. "
+                       "Area lights can be shaped into spotlights or IES profiles, and any light can carry shadow settings. "
+                       "Texture and IES files are authored even when they do not resolve, with a warning. "
+                       "Light filters connected to the Filter inputs are placed under the light and attached to it. "
                        "Animated knobs are written as time samples.",
         .grouping = PLUGIN_GROUP_USD_LIGHTS,
         .majorVersion = 1,
@@ -94,7 +169,9 @@ public:
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDLight.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
+        .inputs = kInputs,
         .primPathKnob = kSceneParamPrimPath,
+        .disabledOutputsNothing = true,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -124,30 +201,63 @@ private:
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual SceneEvaluationContext getSceneInputContext(int inputNb,
+                                                        const SceneEvaluationContext& ctx,
+                                                        double time,
+                                                        ViewIdx view) const OVERRIDE FINAL;
+
+    virtual void mapSceneInputReach(int inputNb,
+                                    double time,
+                                    ViewIdx view,
+                                    const std::vector<std::string>& in,
+                                    std::vector<std::string>* out) const OVERRIDE FINAL;
+
+    // Only a USDLightFilter: the Filter inputs are the light's only inputs, and any other scene
+    // there is left out with a warning.
+    virtual bool acceptsAutoConnectWith(const NodePtr& selected) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     void refreshKnobVisibility();
 
     LightTypeEnum getLightType() const;
 
-    // The dome texture the knob names, anchored (SceneNodeAuthoring::getAnchoredFilePath), empty for none.
+    // The rect or dome texture the knob names, anchored (SceneNodeAuthoring::getAnchoredFilePath), empty for none.
     std::string getTexturePath() const;
 
+    static bool isShapeable(LightTypeEnum type);
+
+    // inputFilters: the grafted light filters of the Filter inputs, listed after the knob's.
     bool authorLayer(const SceneLayerEdit& edit,
+                     const std::vector<std::string>& inputFilters,
                      std::string* errorMessage) const;
 
     KnobStringWPtr _primPath;
     KnobChoiceWPtr _lightType;
-    KnobColorWPtr _color;
-    KnobDoubleWPtr _intensity;
-    KnobDoubleWPtr _exposure;
-    KnobBoolWPtr _normalize;
     KnobChoiceWPtr _visibleInRender;
     KnobDoubleWPtr _angle;
     KnobDoubleWPtr _radius;
+    KnobDoubleWPtr _length;
+    KnobBoolWPtr _treatAsPoint;
+    KnobBoolWPtr _treatAsLine;
     KnobDoubleWPtr _width;
     KnobDoubleWPtr _height;
     KnobFileWPtr _textureFile;
     KnobBoolWPtr _caustics;
+    KnobChoiceWPtr _textureFormat;
+    KnobDoubleWPtr _guideRadius;
+    KnobChoiceWPtr _poleAxis;
+    PrimSelector _portals;
     SceneTransformKnobs _transform;
+
+    SceneLightKnobs _light;
+
+    // What the last authored layer's portal resolution skipped: the layer is re-emitted unchanged
+    // until a knob changes, so the warning holds as long as that layer does.
+    mutable std::mutex _portalWarningLock;
+    mutable std::string _portalWarning;
+    mutable std::mutex _filterWarningLock;
+    mutable std::string _filterWarning;
+    // Mutable for mapSceneInputReach(), which reads what the last graft of a context named.
+    mutable SceneGraftMemo _graftMemo;
 };
 
 NATRON_NAMESPACE_EXIT

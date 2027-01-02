@@ -73,6 +73,7 @@
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/PropertiesBinWrapper.h"
+#include "Gui/RenderCataloguePanel.h"
 #include "Gui/RenderDialog.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ScriptEditor.h"
@@ -684,6 +685,29 @@ AssetGalleryPanel*
 Gui::getAssetGalleryPanel() const
 {
     return _imp->_assetGalleryPanel;
+}
+
+RenderCataloguePanel*
+Gui::getRenderCataloguePanel() const
+{
+    return _imp->_renderCataloguePanel;
+}
+
+void
+Gui::toggleRenderCatalogueView(ViewerTab* tab)
+{
+    if (_imp->_renderCataloguePanel) {
+        _imp->_renderCataloguePanel->toggleViewer(tab);
+
+        return;
+    }
+    if (!tab) {
+        tab = getActiveViewer();
+    }
+    ViewerInstance* viewer = tab ? tab->getInternalNode() : nullptr;
+    if (viewer && !viewer->getSideSnapshot(0).empty()) {
+        tab->showLiveInput(0);
+    }
 }
 
 MessagesPanel*

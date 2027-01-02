@@ -1,11 +1,11 @@
 [
   {
     "name": "cycles",
-    "version": "9d7eccb94ea5",
+    "version": "f3d22f8d30c3",
     "kind": "archive",
-    "url": "https://github.com/charlesangus/cycles/archive/9d7eccb94ea5ddeae0e81a7c7b3b59589828cb13.tar.gz",
-    "asset": "cycles-9d7eccb94ea5.tar.gz",
-    "sha256": "835438072753f6b76327ba2d489d3c660d4c8d9f129d3d3bde0ab39254b9d13b",
+    "url": "https://github.com/charlesangus/cycles/archive/f3d22f8d30c3e2d3e1bf46cd7e7c49939efd1548.tar.gz",
+    "asset": "cycles-f3d22f8d30c3.tar.gz",
+    "sha256": "56137eea50125295cd33e779f1ab3971fc228d86583a427544d8a5e907be6883",
     "extract": {
       "strip": 1
     }
@@ -31,10 +31,10 @@
   },
   {
     "name": "openmoonray",
-    "version": "ab7c4c7e9b96",
+    "version": "90395fb7bcc6",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
-    "commit": "ab7c4c7e9b9637d33c415feeba1bf7fa16765938",
+    "commit": "90395fb7bcc68068585cc8ed1d6ae162147e887d",
     "allowed_origins": [
       "https://github.com/charlesangus/",
       "https://github.com/dreamworksanimation/",
@@ -64,12 +64,12 @@
       "moonray/moonray_arras/mcrt_messages": "930c1381e15935e94475b62ca76f70ac1fe99307",
       "moonray/moonray_arras/mcrt_dataio": "fe9dc636443901506cea5323b29c2a6c30b2de52",
       "moonray/moonray_arras/mcrt_computation": "c87e479b7011162066f9b1a12f0020e1c664bb52",
-      "moonray/hydra/hdMoonray": "0c331e5a2c12e88fa7367557c6fe0e46f11ba7e2",
+      "moonray/hydra/hdMoonray": "1c872568b6485d99b8e132217d332413a00fb0c1",
       "moonray/materialx_shaders": "9b83c0051418e09869c14e2a86abe788a7ab7dca",
       "rats": "f1278e08878edc6081ca119c03df5d34f0b4b4d5"
     },
-    "asset": "openmoonray-ab7c4c7e9b96.tar.gz",
-    "sha256": "17a3966c39b4ddea2fa9248a37fd3504953ca76198f5e227ea2cc52add17615f"
+    "asset": "openmoonray-90395fb7bcc6.tar.gz",
+    "sha256": "d15c2971b7977d5085b1104eb71174b8dd7bb710d94082f83cd8eb159b6622e8"
   },
   {
     "name": "ccache-storage-http",

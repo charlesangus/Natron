@@ -246,6 +246,7 @@ struct USDPrune::IsolateCache {
         // The Mode and the Keep checkboxes.
         U64 settings = 0;
         std::vector<PXR_NS::SdfPath> targets;
+        std::string warnings;
     };
 
     std::mutex mutex;
@@ -257,7 +258,8 @@ struct USDPrune::IsolateCache {
               const SceneEvaluationContext& context,
               const std::string& pattern,
               U64 settings,
-              std::vector<PXR_NS::SdfPath>* targets)
+              std::vector<PXR_NS::SdfPath>* targets,
+              std::string* warnings)
     {
         std::lock_guard<std::mutex> lock(mutex);
 
@@ -267,6 +269,7 @@ struct USDPrune::IsolateCache {
                 continue;
             }
             *targets = it->targets;
+            *warnings = it->warnings;
             Entry entry = *it;
             entry.context = context.id;
             entry.upstream = upstream;
@@ -285,7 +288,8 @@ struct USDPrune::IsolateCache {
                const SceneEvaluationContext& context,
                const std::string& pattern,
                U64 settings,
-               const std::vector<PXR_NS::SdfPath>& targets)
+               const std::vector<PXR_NS::SdfPath>& targets,
+               const std::string& warnings)
     {
         std::lock_guard<std::mutex> lock(mutex);
 
@@ -297,6 +301,7 @@ struct USDPrune::IsolateCache {
         entry.pattern = pattern;
         entry.settings = settings;
         entry.targets = targets;
+        entry.warnings = warnings;
         entries.push_front(entry);
         if (entries.size() > kIsolateCacheEntries) {
             entries.pop_back();
@@ -464,12 +469,13 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
     const U64 isolateSettings = (U64)mode | (keeps.lights ? 2 : 0) | (keeps.cameras ? 4 : 0) | (keeps.materials ? 8 : 0) | (keeps.renderSettings ? 16 : 0);
     std::vector<PXR_NS::SdfPath> targets;
     bool remembered = false;
+    std::string referenceWarnings;
     if (isolating) {
         // What isolating prunes depends on every loaded prim, not only on where the pattern reaches.
         if (args.context.reach) {
             args.context.reach->add({ std::string("/") });
         }
-        remembered = _isolateCache->find(upstream, args.context, pattern, isolateSettings, &targets);
+        remembered = _isolateCache->find(upstream, args.context, pattern, isolateSettings, &targets, &referenceWarnings);
     }
 
     if (!remembered) {
@@ -487,6 +493,7 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
+        referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(found);
         if (!isolating) {
             if (found.paths.empty() && !isolate && !upstream.isEmpty() && !blank) {
                 *outputScene = upstream;
@@ -537,12 +544,19 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
             if (!findIsolateRoots(stage, matches, reachPaths, !args.context.includesEverything(), keeps, mode == eModeHide, abortedFunc, &targets)) {
                 return eStatusFailed;
             }
-            _isolateCache->store(upstream, args.context, pattern, isolateSettings, targets);
+            _isolateCache->store(upstream, args.context, pattern, isolateSettings, targets, referenceWarnings);
         }
     }
+    const auto reportWarnings = [this, &referenceWarnings]() {
+        if (referenceWarnings.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, referenceWarnings);
+        }
+    };
     if (targets.empty()) {
         *outputScene = upstream;
-        clearPersistentMessage(false);
+        reportWarnings();
 
         return eStatusOK;
     }
@@ -594,7 +608,7 @@ USDPrune::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    reportWarnings();
 
     return eStatusOK;
 } // USDPrune::renderScene

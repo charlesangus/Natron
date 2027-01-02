@@ -89,6 +89,14 @@ try:
         value = v.property("natronSceneSelection") if v is not None else None
         return sorted(str(p) for p in value) if value else []
 
+    def ancestor_of_class(widget, name):
+        w = widget
+        while w is not None:
+            if w.metaObject().className().split("::")[-1] == name:
+                return w
+            w = w.parentWidget()
+        return None
+
     def panel_tree():
         panels = widgets_of("SceneGraphPanel")
         try:
@@ -220,9 +228,7 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows the scene")
         # A hidden panel defers reading its rows, and the default layout does not dock the Scene Graph.
-        home = view()
-        while home is not None and class_name(home) != "TabWidget":
-            home = home.parentWidget()
+        home = ancestor_of_class(view(), "TabWidget")
         require(home is not None, "the scene view is in a pane")
         right = app.getTabWidget(home.objectName()).splitHorizontally()
         require(right is not None, "split the viewer's pane")
@@ -231,7 +237,8 @@ try:
         home = None
         ok = yield ("until", lambda: panel_widget() is not None and panel_widget().isVisible(), POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel shows")
-        ok = yield ("until", lambda: panel_tree() is not None and bool(world_children(panel_tree())), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: panel_tree() is not None and {BOX, BALL} <= set(world_children(panel_tree())),
+                    POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel lists the scene")
         ok = yield ("until", lambda: menu_with("knobPrimPick") is not None, POLL_TIMEOUT_S)
         require(ok, "the Prim Pattern field's menu has Pick in Viewer")

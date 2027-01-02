@@ -39,19 +39,36 @@ PrimSelector::create(KnobHolder* holder,
                      const QString& label,
                      const QString& purpose)
 {
+    page->addKnob(createDetached(holder, scriptName, label, purpose));
+}
+
+KnobStringPtr
+PrimSelector::createDetached(KnobHolder* holder,
+                             const std::string& scriptName,
+                             const QString& label,
+                             const QString& purpose)
+{
     KnobStringPtr knob = AppManager::createKnob<KnobString>(holder, label);
 
     knob->setName(scriptName);
-    knob->setHintToolTip(purpose + QLatin1Char(' ')
-                         + EffectInstance::tr("A USD path expression: absolute prim paths separated by spaces, whose names may "
-                                              "use * (any run of characters) and ? (any one character), such as /World/Geo/*; "
-                                              "// matches at any depth (/World//*, //*Light*); {isa:Mesh} and the other USD "
-                                              "predicates filter by prim; + or a space unites, & intersects, - subtracts and "
-                                              "~ complements, with parentheses for grouping."));
+    knob->setHintToolTip(purpose + QLatin1Char(' ') + getSyntaxToolTip());
     knob->setAnimationEnabled(false);
     knob->setPrimPathHint(KnobString::ePrimPathHintPattern);
-    page->addKnob(knob);
     _knob = knob;
+
+    return knob;
+}
+
+QString
+PrimSelector::getSyntaxToolTip()
+{
+    return EffectInstance::tr("A USD path expression: absolute prim paths separated by spaces, whose names may "
+                              "use * (any run of characters) and ? (any one character), such as /World/Geo/*; "
+                              "// matches at any depth (/World//*, //*Light*); {isa:Mesh} and the other USD "
+                              "predicates filter by prim; + or a space unites, & intersects, - subtracts and "
+                              "~ complements, with parentheses for grouping. /World.collection:name names the "
+                              "members of the collection name on /World, and %name those of the first collection "
+                              "called name in the scene.");
 }
 
 KnobStringPtr
@@ -99,6 +116,7 @@ PrimSelector::getReach(const std::string& expression,
 
     std::vector<std::pair<PXR_NS::SdfPathExpression::Op, int>> stack;
     bool complemented = false;
+    bool references = false;
     bool literalOnly = true;
     std::vector<std::string> prefixes;
     std::vector<std::string> literals;
@@ -117,6 +135,7 @@ PrimSelector::getReach(const std::string& expression,
     };
     auto onReference = [&](const PXR_NS::SdfPathExpression::ExpressionReference&) {
         complemented = true;
+        references = true;
     };
     auto onPattern = [&](const PXR_NS::SdfPathExpression::PathPattern& pattern) {
         const bool literal = pattern.GetComponents().empty() && pattern.GetPredicateExprs().empty() && !pattern.IsProperty()
@@ -142,6 +161,7 @@ PrimSelector::getReach(const std::string& expression,
     }
     reach->prefixes = prefixes;
     reach->literalOnly = literalOnly;
+    reach->references = references;
     if (literalOnly) {
         reach->literals = literals;
     }

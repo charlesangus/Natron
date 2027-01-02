@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Serialization/Bundle/DirectorySource.h"
@@ -67,6 +68,13 @@ inline constexpr std::string_view kBundleManifestMember = "manifest.yaml";
 inline constexpr std::string_view kBundleProjectMember = "project.yaml";
 
 /**
+ * @brief The folder of the bundle's root that holds the project's render catalogue: its index and
+ * the image, thumbnail and graph state of each snapshot. A reader opening a bundle does not check
+ * the CRC-32 of these members, which can run to gigabytes; whoever reads one checks it.
+ **/
+inline constexpr std::string_view kBundleCatalogueFolder = "catalogue/";
+
+/**
  * @brief Thrown when a file is not a readable project bundle. The message is meant for the user.
  **/
 class ProjectBundleError
@@ -95,6 +103,12 @@ enum class ProjectFileKind {
  **/
 ProjectFileKind detectProjectFileKind(const std::string& path);
 ProjectFileKind detectProjectFileKind(std::span<const std::byte> head);
+
+/**
+ * @brief The root of a bundle archive, found as ProjectBundleReader finds it, with a trailing '/'
+ * (empty at the top of the archive). Nothing when the archive has no project.yaml or several.
+ **/
+std::optional<std::string> findBundleRoot(const ZipReader& archive);
 
 class ProjectBundleWriter {
 public:
@@ -130,6 +144,12 @@ public:
     }
 
     /**
+     * @brief Adds a member written after the project's own and left out of the manifest's member
+     * list. The bytes are not copied and must outlive write().
+     **/
+    void addExtraMember(std::string name, std::span<const std::byte> data);
+
+    /**
      * @brief The manifest as write() writes it, with its member list.
      **/
     BundleManifest manifest() const;
@@ -154,6 +174,7 @@ private:
     std::string _projectYaml;
     MemoryBlobStore _blobs;
     BundleManifest _manifest;
+    std::vector<std::pair<std::string, std::span<const std::byte>>> _extraMembers;
 };
 
 class ProjectBundleReader
@@ -225,6 +246,12 @@ public:
      * @brief A member by its name relative to the root.
      **/
     std::optional<std::span<const std::byte>> findMember(std::string_view path) const override;
+
+    /**
+     * @brief The names, relative to the root, of the archive members under folder (which ends with
+     * '/'), in archive order. Empty for a bundle read from a folder.
+     **/
+    std::vector<std::string> archiveMembersUnder(std::string_view folder) const;
 
 private:
     void validate();

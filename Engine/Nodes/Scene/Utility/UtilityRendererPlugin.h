@@ -122,6 +122,13 @@ void defineUtilityRendererTypes();
  **/
 void registerUtilitySceneIndexPlugins();
 
+/**
+ * @brief Has Hydra resolve light and shadow links into prim categories for Cycles and MoonRay, whose own
+ * scene indices do not. Must run after plugInfo.json is registered, for the same reason as
+ * registerUtilitySceneIndexPlugins(), and before the first render index is made.
+ **/
+void registerPathTracerLightLinking();
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Scene_Utility_UtilityRendererPlugin_h

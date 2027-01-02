@@ -349,6 +349,9 @@ public:
      **/
     void pipeViewerInput(const NodeGuiPtr& viewerGui, int inputNB, const NodeGuiPtr& source, bool isASide);
 
+    // Shows a viewer input as a number key does, clearing the side's snapshot as an undoable edit.
+    void showViewerInput(InspectorNode* inspector, int inputNB, bool isASide);
+
     /**
      * @brief In a curve network holding a Curve Viewer node, shows input inputNB of it, connecting
      * the node the input is locked to, or else the single selected curve node, to that input
@@ -388,11 +391,13 @@ public:
      * according to the position of the selected node and its inputs/outputs.
      * This is used when creating a node to position it correctly.
      * It will move the inputs / outputs slightly to fit this node into the nodegraph
-     * so they do not overlap.
+     * so they do not overlap. With connectToSelected false it is placed by the selected node but not
+     * connected to it, nor are the selected node's outputs moved onto it.
      **/
-    void moveNodesForIdealPosition(const NodeGuiPtr &n,
+    void moveNodesForIdealPosition(const NodeGuiPtr& n,
                                    const NodeGuiPtr& selected,
-                                   bool autoConnect);
+                                   bool autoConnect,
+                                   bool connectToSelected = true);
 
     /**
      * @brief For a node that moveNodesForIdealPosition() placed below selected while it had no

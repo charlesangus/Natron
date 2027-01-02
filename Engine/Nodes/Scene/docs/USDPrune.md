@@ -4,7 +4,11 @@ Removes the prims of its scene input that Prim Pattern names, by authoring an
 opinion over them in its own layer; nothing the input authors is deleted. The
 pattern is a list of absolute prim paths separated by spaces, whose names may use
 `*` (any run of characters) and `?` (any one character): `/World/Geo/*` names
-every child of `/World/Geo`. The node does not touch colour.
+every child of `/World/Geo`. A pattern can name the members of a collection, as
+`/World.collection:name` for the collection `name` on `/World` or `%name` for
+the first collection called `name` in the scene; a collection the scene lacks,
+or one that refers to itself, matches nothing and sets a node warning (see
+USDCollection). The node does not touch colour.
 
 Mode sets how the matches are removed:
 

@@ -63,11 +63,11 @@
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoGesture.h"
 #include "Engine/Utils.h" // convertFromPlainText
@@ -101,6 +101,7 @@
 #include "Gui/SceneToolBar.h"
 #include "Gui/SceneTopBar.h"
 #include "Gui/SceneTransformTarget.h"
+#include "Gui/SceneUpstreamWalk.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SequenceFileDialog.h"
 #include "Gui/SpinBox.h"
@@ -153,6 +154,7 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamDownscaleLevel,
     kViewerParamMaxSamples,
     kViewerParamRenderEverything,
+    kViewerParamEnableRenderRegion,
     kViewerParamRefinementPaused,
     kViewerParamApplyCameraExposure,
     kViewerParamPolygonBudget,
@@ -450,42 +452,24 @@ primPathOf(const NodePtr& node)
 
 /**
  * @brief The USDCamera node upstream of node whose prim ends up at primPath in node's scene. A
- * reparenting node moves its inputs' prims, so the path is looked for in its inputs where it
- * came from (SceneReparentNode::mapToInputPath()).
+ * node that moves its inputs' prims maps the path to each input
+ * it came from (ScenePathMapping::mapToInputPath()).
  **/
 NodePtr
 findCameraNode(const NodePtr& node,
-               const std::string& primPath,
-               std::set<Node*>* visited)
+               const std::string& primPath)
 {
-    if (!node || primPath.empty() || !visited->insert(node.get()).second) {
+    if (primPath.empty()) {
         return NodePtr();
     }
-    const bool disabled = node->isNodeDisabled();
-    std::string inputPath = primPath;
-    int inputs = node->getNInputs();
-    if (!disabled) {
-        if (node->getPluginID() == PLUGINID_NATRON_USDCAMERA) {
-            return (primPathOf(node) == primPath) ? node : NodePtr();
-        }
-        if (const SceneReparentNode* reparent = dynamic_cast<const SceneReparentNode*>(node->getEffectInstance().get())) {
-            inputPath = reparent->mapToInputPath(primPath);
-            if (inputPath.empty()) {
-                return NodePtr();
-            }
-            if (reparent->isWrapping()) {
-                inputs = std::min(inputs, 1);
-            }
-        }
-    }
-    for (int i = 0; i < inputs; ++i) {
-        NodePtr found = findCameraNode(node->getInput(i), inputPath, visited);
-        if (found) {
-            return found;
-        }
-    }
 
-    return NodePtr();
+    return SceneUpstreamWalk::findNode(node, primPath, [](const NodePtr& candidate, const std::string& path) {
+        if (candidate->getPluginID() != PLUGINID_NATRON_USDCAMERA) {
+            return SceneUpstreamWalk::eVerdictWalkOn;
+        }
+
+        return (primPathOf(candidate) == path) ? SceneUpstreamWalk::eVerdictFound : SceneUpstreamWalk::eVerdictStop;
+    });
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -1191,6 +1175,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->maxSamplesBox = _imp->sceneTopBar->getMaxSamplesBox();
     _imp->refinementPausedButton = _imp->sceneTopBar->getRefinementPausedButton();
     _imp->renderEverythingButton = _imp->sceneTopBar->getRenderEverythingButton();
+    _imp->renderRegionButton = _imp->sceneTopBar->getRenderRegionButton();
     _imp->refineSamplesLabel = _imp->sceneTopBar->getRefineSamplesLabel();
     _imp->sceneTopBar->hide();
     // The first switch to the 3D view shows the bar: its style sheet polish is done
@@ -1199,6 +1184,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect(_imp->maxSamplesBox, SIGNAL(valueChanged(double)), this, SLOT(onMaxSamplesBoxChanged(double)));
     QObject::connect(_imp->refinementPausedButton, SIGNAL(clicked(bool)), this, SLOT(onRefinementPausedButtonClicked(bool)));
     QObject::connect(_imp->renderEverythingButton, SIGNAL(clicked(bool)), this, SLOT(onRenderEverythingButtonClicked(bool)));
+    QObject::connect(_imp->renderRegionButton, SIGNAL(clicked(bool)), this, SLOT(onRenderRegionButtonClicked(bool)));
     QObject::connect(_imp->sceneTopBar->getPlateButton(), &QAbstractButton::clicked, this, [this](bool on) {
         editViewerKnobs(tr("Plate Enabled"), [this, on]() { _imp->setViewerValue<bool>(kViewerParamPlateEnabled, on); });
         refreshPlateControls();
@@ -1687,6 +1673,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     if (isInspector) {
         QObject::connect( isInspector, SIGNAL(activeInputsChanged()), this, SLOT(onActiveInputsChanged()) );
     }
+    if (const std::shared_ptr<RenderCatalogueJobs> jobs = gui->getApp() ? RenderCatalogueJobs::forApp(gui->getApp().get()) : std::shared_ptr<RenderCatalogueJobs>()) {
+        QObject::connect(jobs.get(), &RenderCatalogueJobs::catalogueChanged, this, &ViewerTab::bindCatalogueMenus, Qt::QueuedConnection);
+        bindCatalogueMenus();
+    }
     QObject::connect(_imp->viewerDisplay, SIGNAL(currentIndexChanged(int)), this,
                      SLOT(onDisplayTransformComboBoxChanged(int)));
     QObject::connect(_imp->viewerView, SIGNAL(currentIndexChanged(int)), this,
@@ -2043,13 +2033,14 @@ ViewerTab::createSceneViewport()
         _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformPolicyTarget>(context));
     }
     _imp->sceneViewport->setCameraNodeProvider([this](const std::string& primPath) -> NodePtr {
-        std::set<Node*> visited;
-
-        return findCameraNode(getSceneViewedNode(), primPath, &visited);
+        return findCameraNode(getSceneViewedNode(), primPath);
     });
     if (Gui* gui = getGui()) {
         _imp->sceneViewport->setUndoHistory(gui->getUndoHistory());
     }
+    QObject::connect(_imp->sceneViewport, &SceneViewport::renderRegionToggleRequested, this, [this]() {
+        onRenderRegionButtonClicked(!_imp->viewerValue<bool>(kViewerParamEnableRenderRegion, false));
+    });
     {
         // Called on the viewport's load thread, and not once the viewport is destroyed.
         const std::weak_ptr<EffectInstance> viewer = _imp->viewerNode->shared_from_this();
@@ -2438,7 +2429,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         _imp->viewerChannels->setCurrentIndex_no_emit(_imp->viewerValue<int>(kViewerParamDisplayChannels, 1));
     } else if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshLayerAndAlphaChannelComboBox();
-    } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput)) {
+    } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput) || (name == kViewerParamASnapshot) || (name == kViewerParamBSnapshot)) {
         refreshInputMenusFromKnobs();
     } else if (name == kViewerParamOperation) {
         refreshCompositingOperatorFromKnob();
@@ -2457,7 +2448,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamEnableRenderRegion) || isMarkerKnob(name)
                || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
@@ -2927,6 +2918,7 @@ ViewerTab::refreshSceneRenderFromKnobs()
     const int maxSamples = _imp->viewerValue<int>(kViewerParamMaxSamples, 0);
     const bool paused = _imp->viewerValue<bool>(kViewerParamRefinementPaused, false);
     const bool everything = _imp->viewerValue<bool>(kViewerParamRenderEverything, false);
+    const bool region = _imp->viewerValue<bool>(kViewerParamEnableRenderRegion, false);
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
@@ -2949,10 +2941,13 @@ ViewerTab::refreshSceneRenderFromKnobs()
         _imp->refinementPausedButton->setChecked(paused);
         _imp->refinementPausedButton->setDown(paused);
     }
+    _imp->renderRegionButton->setChecked(region);
+    _imp->renderRegionButton->setDown(region);
     if (_imp->sceneViewport) {
         _imp->sceneViewport->setMaxSamples(maxSamples);
         _imp->sceneViewport->setRefinementPaused(paused);
         _imp->sceneViewport->setRenderEverything(everything);
+        _imp->sceneViewport->setRenderRegionEnabled(region);
         _imp->sceneViewport->setGeoDisplayOptions(geoOptions);
     }
 }
@@ -2978,6 +2973,15 @@ ViewerTab::onRenderEverythingButtonClicked(bool on)
 {
     editViewerKnobs(tr("Render Everything"), [this, on]() {
         _imp->setViewerValue<bool>(kViewerParamRenderEverything, on);
+    });
+    refreshSceneRenderFromKnobs();
+}
+
+void
+ViewerTab::onRenderRegionButtonClicked(bool on)
+{
+    editViewerKnobs(tr("Enable Render Region"), [this, on]() {
+        _imp->setViewerValue<bool>(kViewerParamEnableRenderRegion, on);
     });
     refreshSceneRenderFromKnobs();
 }

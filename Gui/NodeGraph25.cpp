@@ -731,6 +731,10 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         // A curve network's Curve Viewer took the key.
     } else if ((viewerInput = viewerInputForKey(kShortcutGroupGlobal, kViewerInputAKeys, modifiers, digitKey)) != -1) {
         connectCurrentViewerToSelection(viewerInput, true);
+    } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueToggle, modifiers, digitKey)) {
+        if (getGui()) {
+            getGui()->toggleRenderCatalogueView(getLastSelectedViewer());
+        }
     } else if ((viewerInput = viewerInputForKey(kShortcutGroupGlobal, kViewerInputBKeys, modifiers, digitKey)) != -1) {
         connectCurrentViewerToSelection(viewerInput, false);
     } else if ((viewerInput = viewerInputForKey(kShortcutGroupNodegraph, kViewerInputLockKeys, modifiers, digitKey)) != -1) {

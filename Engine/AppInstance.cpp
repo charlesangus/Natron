@@ -106,6 +106,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Project.h"
 #include "Engine/ProjectTemplate.h"
 #include "Engine/RFV.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/UndoRecorder.h"
@@ -2517,6 +2518,7 @@ AppInstance::startWritersRendering(RenderModeEnum mode,
 
         if (!it->isRestart) {
             notifyRenderStarted(item.sequenceName, item.work.firstFrame, item.work.lastFrame, item.work.frameStep, canPause, item.work.writer, item.process);
+            RenderCatalogueJobs::notifyRenderStarted(this, item.work, item.process, item.savePath);
         } else {
             notifyRenderRestarted(item.work.writer, item.process);
         }

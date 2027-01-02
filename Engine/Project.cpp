@@ -123,6 +123,8 @@
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
 #include "Engine/RectISerialization.h"
+#include "Engine/RenderCatalogue.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/Settings.h"
@@ -132,6 +134,12 @@
 #include "Engine/ViewerProcess.h"
 
 NATRON_NAMESPACE_ENTER
+
+struct PendingCatalogueSave {
+    std::weak_ptr<RenderCatalogue> catalogue;
+    // A RenderCatalogue::BundleSaveOutcome once known, else -1.
+    std::atomic<int> outcome { -1 };
+};
 
 using std::cout; using std::endl;
 using std::make_pair;
@@ -291,6 +299,27 @@ QString
 Project::folderProjectFileName()
 {
     return QString::fromUtf8(Serialization::kBundleProjectMember.data(), (int)Serialization::kBundleProjectMember.size());
+}
+
+std::string
+Project::autoSaveCatalogueMember()
+{
+    return std::string(Serialization::kBundleCatalogueFolder) + "working";
+}
+
+QString
+Project::getRecoveredCatalogueFolder() const
+{
+    QMutexLocker l(&_imp->projectLock);
+
+    return _imp->recoveredCatalogueFolder;
+}
+
+void
+Project::setCatalogueWorkFolder(const QString& folder)
+{
+    QMutexLocker l(&_imp->projectLock);
+    _imp->catalogueWorkFolder = folder;
 }
 
 bool
@@ -722,6 +751,19 @@ Project::restoreFromBundle(const Serialization::ProjectBundleReader& bundle,
     const Serialization::BundleManifest& manifest = bundle.manifest();
     projectSerialization.creationDate = manifest.creationDate;
 
+    QString recoveredCatalogueFolder;
+    if (isAutoSave) {
+        if (const std::optional<std::span<const std::byte>> member = bundle.findMember(autoSaveCatalogueMember())) {
+            recoveredCatalogueFolder = QString::fromUtf8(reinterpret_cast<const char*>(member->data()), (int)member->size());
+        }
+    }
+    {
+        QMutexLocker l(&_imp->projectLock);
+        _imp->recoveredCatalogueFolder = recoveredCatalogueFolder;
+        // Named again by the next auto-saves, even before the catalogue is opened.
+        _imp->catalogueWorkFolder = recoveredCatalogueFolder;
+    }
+
     bool ret = false;
     try {
         FlagSetter __raii_loadingProjectInternal__(true, &_imp->isLoadingProjectInternal, &_imp->isLoadingProjectMutex);
@@ -923,11 +965,12 @@ Project::setSerializationFilter(const std::function<void(Serialization::ProjectS
 }
 
 bool
-Project::saveProject(const QString & path,
-                     const QString & name,
-                     QString* newFilePath)
+Project::saveProject(const QString& path,
+                     const QString& name,
+                     QString* newFilePath,
+                     bool waitForCatalogue)
 {
-    return saveProject_imp(path, name, false, true, newFilePath);
+    return saveProject_imp(path, name, false, true, newFilePath, std::nullopt, false, nullptr, waitForCatalogue);
 }
 
 bool
@@ -947,7 +990,8 @@ Project::saveProject_imp(const QString& path,
                          QString* newFilePath,
                          std::optional<U64> requestedAtSaveGeneration,
                          bool noReplace,
-                         bool* exists)
+                         bool* exists,
+                         bool waitForCatalogue)
 {
     if (exists) {
         *exists = false;
@@ -1034,6 +1078,7 @@ Project::saveProject_imp(const QString& path,
     QString ret;
     bool saved = false;
     std::string error;
+    std::shared_ptr<PendingCatalogueSave> pendingCatalogue;
 
     try {
         if (!autoS) {
@@ -1041,10 +1086,12 @@ Project::saveProject_imp(const QString& path,
             //We are saving, do not autosave.
             _imp->autoSaveTimer->stop();
 
-            ret = saveProjectInternal(path, name, false, updateProjectProperties, noReplace);
+            ret = saveProjectInternal(path, name, false, updateProjectProperties, noReplace, &pendingCatalogue);
 
-            ///We just saved, remove the last auto-save which is now obsolete
-            removeLastAutosave();
+            // A catalogue save still to land removes the auto-save itself once the file is final.
+            if (!pendingCatalogue) {
+                removeLastAutosave();
+            }
 
             //}
         } else {
@@ -1079,6 +1126,11 @@ Project::saveProject_imp(const QString& path,
     }
     Q_EMIT saveFinished();
 
+    if (saved && pendingCatalogue && waitForCatalogue && !waitForCatalogueSave(pendingCatalogue)) {
+        saved = false;
+        error = tr("The project could not be written to %1. It is kept in a temporary file next to it.").arg(ret).toStdString();
+    }
+
     if (!saved && !autoS && !(exists && *exists)) {
         Notifications::error(tr("Save").toStdString(), error);
     }
@@ -1094,6 +1146,62 @@ Project::saveProject_imp(const QString& path,
     // the caller discard work that never reached the disk.
     return saved;
 } // Project::saveProject_imp
+
+bool
+Project::waitForCatalogueSave(const std::shared_ptr<PendingCatalogueSave>& pending)
+{
+    if (!pending) {
+        return true;
+    }
+    if (pending->outcome.load() < 0) {
+        if (const std::shared_ptr<RenderCatalogue> catalogue = pending->catalogue.lock()) {
+            const bool onMainThread = qApp && (QThread::currentThread() == qApp->thread());
+            bool done = false;
+            if (onMainThread) {
+                struct WaitState {
+                    bool done = false;
+                    QEventLoop* loop = nullptr;
+                };
+                const std::shared_ptr<WaitState> state = std::make_shared<WaitState>();
+                QEventLoop loop;
+                state->loop = &loop;
+                const auto quitLoop = [state]() {
+                    state->done = true;
+                    if (state->loop) {
+                        state->loop->quit();
+                    }
+                };
+                catalogue->afterQueuedWrites([quitLoop]() { QMetaObject::invokeMethod(qApp, quitLoop, Qt::QueuedConnection); });
+                // Counted as a main-thread save so that nothing closes or resets the project from
+                // the events this loop processes.
+                ++_imp->mainThreadSaves;
+                loop.exec(QEventLoop::ExcludeUserInputEvents);
+                state->loop = nullptr;
+                done = state->done;
+                if (--_imp->mainThreadSaves == 0) {
+                    Q_EMIT mainThreadSavesEnded();
+                }
+            }
+            if (!done) {
+                catalogue->flush();
+            }
+        }
+    }
+
+    return pending->outcome.load() != static_cast<int>(RenderCatalogue::BundleSaveOutcome::eFailed);
+}
+
+bool
+Project::waitForCatalogueSaves()
+{
+    std::shared_ptr<PendingCatalogueSave> pending;
+    {
+        QMutexLocker l(&_imp->projectLock);
+        pending = _imp->pendingCatalogueSave;
+    }
+
+    return waitForCatalogueSave(pending);
+}
 
 U64
 Project::getSaveGeneration() const
@@ -1211,7 +1319,8 @@ Project::saveProjectInternal(const QString& path,
                              const QString& name,
                              bool autoSave,
                              bool updateProjectProperties,
-                             bool noReplace)
+                             bool noReplace,
+                             std::shared_ptr<PendingCatalogueSave>* pendingCatalogue)
 {
     bool isRenderSave = name.contains( QString::fromUtf8("RENDER_SAVE") );
     QDateTime time = QDateTime::currentDateTime();
@@ -1250,6 +1359,8 @@ Project::saveProjectInternal(const QString& path,
         if (updateProjectProperties) {
             QMutexLocker l(&_imp->projectLock);
             _imp->lastAutoSaveFilePath = filePath;
+            std::lock_guard<std::mutex> serialLocker(_imp->autoSaveSerial->mutex);
+            ++_imp->autoSaveSerial->value;
         }
     } else {
         filePath = path + name;
@@ -1266,6 +1377,20 @@ Project::saveProjectInternal(const QString& path,
         _imp->saveDate->setValue(timeStr.toStdString());
         _imp->lastAuthorName->setValue(generateGUIUserName());
         _imp->natronVersion->setValue(generateUserFriendlyNatronVersionName());
+    }
+
+    // A save the user asks for carries the render catalogue; auto-saves only name the folder its
+    // newest snapshots are in, and copies made for renders leave it out.
+    std::shared_ptr<RenderCatalogue> catalogue;
+    if (!autoSave && updateProjectProperties) {
+        if (const std::shared_ptr<RenderCatalogueJobs> jobs = RenderCatalogueJobs::forApp(getApp().get())) {
+            catalogue = jobs->catalogueToSave();
+        }
+    }
+    std::string catalogueWorkFolder;
+    if (autoSave && !isRenderSave) {
+        QMutexLocker l(&_imp->projectLock);
+        catalogueWorkFolder = _imp->catalogueWorkFolder.toStdString();
     }
 
     try {
@@ -1297,12 +1422,75 @@ Project::saveProjectInternal(const QString& path,
         manifest.author = generateGUIUserName();
         manifest.creationDate = getProjectCreationTime();
         writer.setManifest(manifest);
+        if (!catalogueWorkFolder.empty()) {
+            writer.addExtraMember(autoSaveCatalogueMember(), std::as_bytes(std::span<const char>(catalogueWorkFolder.data(), catalogueWorkFolder.size())));
+        }
 
-        writeProjectFileAtomically(filePath, [&writer](Serialization::ZipOutput& output) { writer.write(output); }, [&]() {
-            if (autoSave) {
-                return;
+        const std::function<void(Serialization::ZipOutput&)> writeArchive = [&writer](Serialization::ZipOutput& output) { writer.write(output); };
+        std::shared_ptr<PendingCatalogueSave> pending;
+        if (catalogue && (catalogue->isLoadPending() || !catalogue->entries().empty())) {
+            // The snapshots can run to gigabytes, so they are copied into the bundle on the
+            // catalogue's writer thread. A new file is published at once without them, so it
+            // exists when the save returns; an existing one keeps its previous contents, catalogue
+            // included, until the whole new bundle replaces it.
+            QString projectArchive = writeProjectFileToTemporary(filePath, writeArchive);
+            if (noReplace || !QFileInfo::exists(filePath)) {
+                try {
+                    const std::unique_lock<std::mutex> publishLock = RenderCatalogue::supersedeSaves(filePath);
+                    publishProjectFile(projectArchive, filePath, noReplace);
+                } catch (...) {
+                    QFile::remove(projectArchive);
+                    throw;
+                }
+                projectArchive = filePath;
             }
-            rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); }, noReplace);
+            pending = std::make_shared<PendingCatalogueSave>();
+            pending->catalogue = catalogue;
+            const std::shared_ptr<ProjectPrivate::AutoSaveSerial> autoSaveSerial = _imp->autoSaveSerial;
+            U64 serial = 0;
+            {
+                std::lock_guard<std::mutex> serialLocker(autoSaveSerial->mutex);
+                serial = autoSaveSerial->value;
+            }
+            const QString lastAutoSave = getLastAutoSaveFilePath();
+            QString autoSaveNextToFile = path;
+            StrUtils::ensureLastPathSeparator(autoSaveNextToFile);
+            autoSaveNextToFile += name + QString::fromUtf8(".autosave");
+            const auto saved = [pending, autoSaveSerial, serial, lastAutoSave, autoSaveNextToFile](RenderCatalogue::BundleSaveOutcome outcome) {
+                if ((outcome == RenderCatalogue::BundleSaveOutcome::eComplete) || (outcome == RenderCatalogue::BundleSaveOutcome::eProjectOnly)) {
+                    // Held while removing, so an auto-save started meanwhile writes after the removal.
+                    std::lock_guard<std::mutex> serialLocker(autoSaveSerial->mutex);
+                    if (autoSaveSerial->value == serial) {
+                        if (!lastAutoSave.isEmpty()) {
+                            QFile::remove(lastAutoSave);
+                        }
+                        QFile::remove(autoSaveNextToFile);
+                    }
+                }
+                pending->outcome.store(static_cast<int>(outcome));
+            };
+            catalogue->saveIntoBundle(projectArchive, filePath, appPTR->getCurrentSettings()->saveVersions(), saved);
+        } else {
+            std::unique_lock<std::mutex> publishLock;
+            if (catalogue) {
+                publishLock = RenderCatalogue::supersedeSaves(filePath);
+            }
+            writeProjectFileAtomically(filePath, writeArchive, [&]() {
+                if (autoSave) {
+                    return;
+                }
+                rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); }, noReplace);
+            if (catalogue) {
+                catalogue->followBundle(filePath);
+            }
+        }
+        if (catalogue) {
+            QMutexLocker l(&_imp->projectLock);
+            _imp->pendingCatalogueSave = pending;
+        }
+        if (pendingCatalogue) {
+            *pendingCatalogue = pending;
+        }
     } catch (const Serialization::YamlError& e) {
         if (!autoSave && updateProjectProperties) {
             _imp->autoSetProjectDirectory(oldProjectPath);
@@ -1331,6 +1519,7 @@ Project::saveProjectInternal(const QString& path,
             _imp->ageSinceLastSave = time;
         }
         emitProjectNameChanged(path + name, false); //< notify the gui so it can update the title
+        Q_EMIT savedByUser(QDir(path).filePath(name));
 
         //Create the lock file corresponding to the project
         createLockFile();
@@ -1537,6 +1726,66 @@ Project::writeProjectFileAtomically(const QString& filePath,
     }
     if (syncError != 0) {
         qWarning() << "Could not sync the directory of" << filePath << ":" << qt_error_string(syncError);
+    }
+}
+
+QString
+Project::writeProjectFileToTemporary(const QString& filePath,
+                                     const std::function<void(Serialization::ZipOutput&)>& writeArchive)
+{
+    QByteArray tmpPath = QFile::encodeName(QFileInfo(filePath).absolutePath()) + "/.natron-new-XXXXXX";
+    const int fd = ::mkostemp(tmpPath.data(), O_CLOEXEC);
+    if (fd == -1) {
+        throw std::runtime_error(tr("Failed to open file %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    bool kept = false;
+    struct Cleanup {
+        int fd;
+        const QByteArray& tmpPath;
+        const bool& kept;
+        ~Cleanup()
+        {
+            ::close(fd);
+            if (!kept) {
+                ::unlink(tmpPath.constData());
+            }
+        }
+    } cleanup { fd, tmpPath, kept };
+
+    struct stat existing;
+    const mode_t mode = (::stat(QFile::encodeName(filePath).constData(), &existing) == 0) ? (existing.st_mode & 07777) : (0666 & ~currentUmask());
+    if (::fchmod(fd, mode) != 0) {
+        throw std::runtime_error(tr("Failed to set permissions on %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    FdOutput output(fd);
+    writeArchive(output);
+    if (::fsync(fd) != 0) {
+        throw std::runtime_error(tr("Failed to write %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    kept = true;
+
+    return QFile::decodeName(tmpPath);
+}
+
+void
+Project::publishProjectFile(const QString& temporaryPath,
+                            const QString& filePath,
+                            bool noReplace)
+{
+    const QByteArray from = QFile::encodeName(temporaryPath);
+    const QByteArray to = QFile::encodeName(filePath);
+    if (noReplace) {
+        publishWithoutReplacing(from, to, filePath);
+    } else if (::rename(from.constData(), to.constData()) != 0) {
+        throw std::runtime_error(tr("Failed to save to %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    const QByteArray dirPath = QFile::encodeName(QFileInfo(filePath).absolutePath());
+    const int dirFd = ::open(dirPath.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd != -1) {
+        if (::fsync(dirFd) != 0) {
+            qWarning() << "Could not sync the directory of" << filePath << ":" << qt_error_string(errno);
+        }
+        ::close(dirFd);
     }
 }
 
@@ -1920,19 +2169,21 @@ Project::triggerAutoSave()
         return;
     }
 
+    {
+        QMutexLocker l(&_imp->isLoadingProjectMutex);
+        if (_imp->isLoadingProject) {
+            return;
+        }
+    }
+
+    Q_EMIT graphEdited();
+
     if ( !hasProjectBeenSavedByUser() && !appPTR->getCurrentSettings()->isAutoSaveEnabledForUnsavedProjects() ) {
         return;
     }
 
     if (getLiveSessionRole() == LiveSessionRole::eClient) {
         return;
-    }
-
-    {
-        QMutexLocker l(&_imp->isLoadingProjectMutex);
-        if (_imp->isLoadingProject) {
-            return;
-        }
     }
 
     _imp->autoSaveTimer->start( appPTR->getCurrentSettings()->getAutoSaveDelayMS() );
@@ -4441,7 +4692,11 @@ Project::doResetEnd(bool aboutToQuit)
     } else {
         clearNodesNonBlocking();
     }
+    Q_EMIT projectClosed();
     invalidateLayerUsers();
+    // Not waited for: a stage being composed is not interrupted, and a released query's worker
+    // reports nowhere and lets go of the closed project's node from the event loop once it ends.
+    SceneCaches::releaseExpressionQueries();
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();
@@ -4467,6 +4722,8 @@ Project::doResetEnd(bool aboutToQuit)
             _imp->autoSetProjectFormat = appPTR->getCurrentSettings()->isAutoProjectFormatEnabled();
             _imp->hasProjectBeenSavedByUser = false;
             _imp->loadedFromFolder = false;
+            _imp->recoveredCatalogueFolder.clear();
+            _imp->catalogueWorkFolder.clear();
             _imp->projectCreationTime = QDateTime::currentDateTime().toMSecsSinceEpoch();
             _imp->setProjectFilename(NATRON_PROJECT_UNTITLED);
             _imp->setProjectPath("");

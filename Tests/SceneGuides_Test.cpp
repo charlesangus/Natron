@@ -44,6 +44,9 @@
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdLux/domeLight_1.h>
+#include <pxr/usd/usdLux/portalLight.h>
+#include <pxr/usd/usdLux/shapingAPI.h>
 #include <pxr/usd/usdVol/openVDBAsset.h>
 #include <pxr/usd/usdVol/volume.h>
 
@@ -266,6 +269,7 @@ TEST(SceneGuides, EachLightTypeHasLinesAtItsPosition)
         { "/Disk", SceneGuides::eGuideKindDiskLight, GfVec3d(5., 30., -2.) },
         { "/Cylinder", SceneGuides::eGuideKindCylinderLight, GfVec3d(5., 40., -2.) },
         { "/Dome", SceneGuides::eGuideKindDomeLight, GfVec3d(5., 50., -2.) },
+        { "/Dome1", SceneGuides::eGuideKindDomeLight, GfVec3d(5., 60., -2.) },
     };
     PXR_NS::UsdLuxDistantLight::Define(stage, PXR_NS::SdfPath("/Distant"));
     PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Sphere")).CreateRadiusAttr().Set(2.f);
@@ -273,6 +277,7 @@ TEST(SceneGuides, EachLightTypeHasLinesAtItsPosition)
     PXR_NS::UsdLuxDiskLight::Define(stage, PXR_NS::SdfPath("/Disk"));
     PXR_NS::UsdLuxCylinderLight::Define(stage, PXR_NS::SdfPath("/Cylinder"));
     PXR_NS::UsdLuxDomeLight::Define(stage, PXR_NS::SdfPath("/Dome"));
+    PXR_NS::UsdLuxDomeLight_1::Define(stage, PXR_NS::SdfPath("/Dome1"));
     for (const Expected& e : expected) {
         PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath(e.path))).AddTranslateOp().Set(e.position);
     }
@@ -344,6 +349,91 @@ TEST(SceneGuides, SizedLightGuidesUseAuthoredSizeInWorldSpace)
             EXPECT_NEAR(sphereBox.GetSize()[axis], 1., 1e-5) << length << " axis " << axis;
         }
         EXPECT_TRUE(hasPoint(guides[1].segments, GfVec3d(-4.5, 0., 0.))) << length;
+    }
+}
+
+TEST(SceneGuides, PortalLightIsItsRectangleWithInwardTicks)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::UsdLuxPortalLight portal = PXR_NS::UsdLuxPortalLight::Define(stage, PXR_NS::SdfPath("/Portal"));
+    portal.CreateWidthAttr().Set(4.f);
+    portal.CreateHeightAttr().Set(2.f);
+    portal.AddTranslateOp().Set(GfVec3d(1., 2., 3.));
+
+    const std::vector<SceneGuides::Guide> guides = guidesOf(stage);
+    ASSERT_EQ(guides.size(), 1u);
+    EXPECT_EQ(guides[0].kind, SceneGuides::eGuideKindPortalLight);
+    EXPECT_STREQ(SceneGuides::getGuideKindName(guides[0].kind), "portalLight");
+    const std::vector<GfVec3d>& segments = guides[0].segments;
+    const GfVec3d at(1., 2., 3.);
+    EXPECT_TRUE(hasPoint(segments, at + GfVec3d(-2., -1., 0.)));
+    EXPECT_TRUE(hasPoint(segments, at + GfVec3d(2., 1., 0.)));
+    // Four edges and four ticks, each tick leaving an edge's midpoint toward the centre.
+    EXPECT_EQ(segments.size(), 16u);
+    EXPECT_TRUE(hasPoint(segments, at + GfVec3d(0., -1., 0.)));
+    EXPECT_TRUE(hasPoint(segments, at + GfVec3d(0., -1. + 0.4, 0.)));
+    EXPECT_TRUE(hasPoint(segments, at + GfVec3d(2. - 0.4, 0., 0.)));
+}
+
+TEST(SceneGuides, ShapedSphereLightDrawsItsConeBelowNinetyDegrees)
+{
+    for (const double angle : { 30., 60. }) {
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+        PXR_NS::UsdLuxSphereLight sphere = PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Sphere"));
+        sphere.CreateRadiusAttr().Set(0.5f);
+        PXR_NS::UsdLuxShapingAPI shaping = PXR_NS::UsdLuxShapingAPI::Apply(sphere.GetPrim());
+        shaping.CreateShapingConeAngleAttr().Set((float)angle);
+
+        const std::vector<SceneGuides::Guide> guides = guidesOf(stage);
+        ASSERT_EQ(guides.size(), 1u);
+        const std::vector<GfVec3d>& segments = guides[0].segments;
+        const double radius = kLength * std::tan(angle * M_PI / 180.);
+        // The circle at the display length, and a line from the origin to each of its four axes.
+        EXPECT_TRUE(hasPoint(segments, GfVec3d(radius, 0., -kLength))) << angle;
+        EXPECT_TRUE(hasPoint(segments, GfVec3d(-radius, 0., -kLength))) << angle;
+        EXPECT_TRUE(hasPoint(segments, GfVec3d(0., radius, -kLength))) << angle;
+        EXPECT_TRUE(hasPoint(segments, GfVec3d(0., -radius, -kLength))) << angle;
+        // Three radius circles of 32 segments, the cone circle, and four lines.
+        EXPECT_EQ(segments.size(), (3u * 32u + 32u + 4u) * 2u) << angle;
+    }
+}
+
+TEST(SceneGuides, ConeSoftnessAddsADashedInnerCircle)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::UsdLuxSphereLight sphere = PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Sphere"));
+    PXR_NS::UsdLuxShapingAPI shaping = PXR_NS::UsdLuxShapingAPI::Apply(sphere.GetPrim());
+    shaping.CreateShapingConeAngleAttr().Set(40.f);
+    const std::size_t hard = guidesOf(stage)[0].segments.size();
+    shaping.CreateShapingConeSoftnessAttr().Set(0.5f);
+
+    const std::vector<GfVec3d>& segments = guidesOf(stage)[0].segments;
+    const double inner = kLength * std::tan(20. * M_PI / 180.);
+    EXPECT_TRUE(hasPoint(segments, GfVec3d(inner, 0., -kLength)));
+    EXPECT_GT(segments.size(), hard);
+    // Eight dashes of four segments each.
+    EXPECT_EQ(segments.size() - hard, 8u * 4u * 2u);
+    // 33.75 degrees falls in the gap after the first dash.
+    const double gap = 33.75 * M_PI / 180.;
+    EXPECT_FALSE(hasPoint(segments, GfVec3d(inner * std::cos(gap), inner * std::sin(gap), -kLength)));
+}
+
+TEST(SceneGuides, NoConeAtNinetyDegreesOrWithoutShaping)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::UsdLuxSphereLight plain = PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Plain"));
+    plain.CreateRadiusAttr().Set(0.5f);
+    PXR_NS::UsdLuxSphereLight wide = PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Wide"));
+    wide.CreateRadiusAttr().Set(0.5f);
+    PXR_NS::UsdLuxShapingAPI::Apply(wide.GetPrim()).CreateShapingConeAngleAttr().Set(90.f);
+    PXR_NS::UsdLuxSphereLight beyond = PXR_NS::UsdLuxSphereLight::Define(stage, PXR_NS::SdfPath("/Beyond"));
+    beyond.CreateRadiusAttr().Set(0.5f);
+    PXR_NS::UsdLuxShapingAPI::Apply(beyond.GetPrim()).CreateShapingConeAngleAttr().Set(120.f);
+
+    const std::vector<SceneGuides::Guide> guides = guidesOf(stage);
+    ASSERT_EQ(guides.size(), 3u);
+    for (const SceneGuides::Guide& guide : guides) {
+        EXPECT_EQ(guide.segments.size(), 3u * 32u * 2u) << guide.path;
     }
 }
 

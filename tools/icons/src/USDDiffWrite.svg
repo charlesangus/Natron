@@ -1,0 +1,17 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="square"
+  stroke-linejoin="miter"
+>
+  <path d="M8.5 1.5l5.5 3.5-5.5 3.5-5.5-3.5z" />
+  <path d="M15.5 1.5l5.5 3.5-5.5 3.5-5.5-3.5z" />
+  <path d="M12 8v4" />
+  <path d="M8.5 11h7L12 14.5z" fill="currentColor" />
+  <path d="M3 16v5h18v-5" />
+</svg>

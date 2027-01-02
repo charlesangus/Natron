@@ -75,6 +75,7 @@ public:
     SpinBox* getMaxSamplesBox() const;
     Button* getRefinementPausedButton() const;
     Button* getRenderEverythingButton() const;
+    Button* getRenderRegionButton() const;
     Label* getRefineSamplesLabel() const;
 
     // The plate controls, enabled only while the view looks through a camera.
@@ -119,6 +120,9 @@ private:
     void fitToolOptions();
     void refreshUVStandIns();
     void refreshView();
+    // Enabled while the tool can be used or is on, so it can always be turned off; the tooltip
+    // says why it is disabled or read-only.
+    void refreshRenderRegionButton();
     void refreshUVTools();
     void refreshPlateEnabled();
 
@@ -137,9 +141,11 @@ private:
     QWidgetAction* _maxSamplesItem;
     QWidgetAction* _refinementPausedItem;
     QWidgetAction* _renderEverythingItem;
+    QWidgetAction* _renderRegionItem;
     QWidgetAction* _refineSamplesItem;
     Button* _refinementPaused;
     Button* _renderEverything;
+    Button* _renderRegion;
     Label* _refineSamples;
     ClippingRow* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;

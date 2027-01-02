@@ -1210,6 +1210,10 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         connectToAInput(8);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerToInput10, modifiers, key)) {
         connectToAInput(9);
+    } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueToggle, modifiers, key)) {
+        if (getGui()) {
+            getGui()->toggleRenderCatalogueView(this);
+        }
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput1, modifiers, key)) {
         connectToBInput(0);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput2, modifiers, key)) {

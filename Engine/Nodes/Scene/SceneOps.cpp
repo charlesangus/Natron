@@ -44,13 +44,21 @@
 #include <unordered_map>
 #include <vector>
 
+#include <pxr/base/tf/notice.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/base/tf/weakBase.h>
+#include <pxr/base/tf/weakPtr.h>
+#include <pxr/usd/sdf/layerTree.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/payload.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
+#include <pxr/usd/usd/collectionAPI.h>
+#include <pxr/usd/usd/notice.h>
+#include <pxr/usd/usdGeom/boundable.h>
+#include <pxr/usd/usdGeom/modelAPI.h>
 
 #include <QCoreApplication>
 #include <QThread>
@@ -63,6 +71,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneComposedCopy.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/SceneLens.h"
@@ -90,13 +99,38 @@ struct InputLink {
     PXR_NS::SdfValueTypeName typeName;
 };
 
+// A prim of an input a graft layer references, and the path it references it at.
+struct GraftEntry {
+    PXR_NS::SdfPath source;
+    PXR_NS::SdfPath grafted;
+    PXR_NS::SdfLayerOffset offset;
+    bool passedThrough = false;
+};
+
 // One input of a re-parenting node, as last grafted.
 struct GraftSlot {
     ScenePayload input;
+    // Whether the reads below are of the input's roots (reparentRoots()), or of the prims of
+    // requestedSources (graftPrims()), of which foundSources are defined.
+    bool readsRoots = true;
+    std::vector<PXR_NS::SdfPath> requestedSources;
+    std::vector<PXR_NS::SdfPath> foundSources;
+    // graftPrims(): whether a link points into the passThroughRoot the input defines.
+    bool passThroughLinked = false;
+    // graftPrims(): whether the passThroughRoot passes through even when no link points into it.
+    bool passThroughForced = false;
     // The input's root prim names, in the composed stage's order.
     std::vector<std::string> rootNames;
-    // The properties of its link index that its stage composes with targets out of their root.
+    // The properties under the read prims whose composed targets leave them: for roots, those of
+    // the link index.
     std::vector<InputLink> links;
+    // What the graft layer references, in authoring order.
+    std::vector<GraftEntry> grafts;
+    // Whether the graft layer authors the input's stage metadata.
+    bool carryMetadata = true;
+    // The timeCodesPerSecond a graft layer not carrying its input's metadata authors, the
+    // consumer's, or 0 for none.
+    double timeCodesPerSecond = 0.;
     // Sublayers input's stack; created once the input has roots.
     PXR_NS::SdfLayerRefPtr wrapper;
     std::string destinationPath;
@@ -107,6 +141,8 @@ struct GraftSlot {
     // The name each root is grafted under, index for index with rootNames; a passed-through
     // root keeps its own.
     std::vector<std::string> childNames;
+    // graftPrims(): SceneGraftPrimsArgs::keepUnmappedTargets.
+    bool keepUnmappedTargets = false;
     // Null layer for an input without roots.
     SceneLayerEntry graft;
     // The load set rootNames, links and passThroughHoldsGprim were read on.
@@ -150,6 +186,15 @@ struct SceneGraftMemo::State {
     // Most recently used first, at most kSceneLayerMemoSlots.
     std::list<MaterialSlot> materials;
     U64 materialSearchCount = 0;
+
+    struct LightFilterSlot {
+        ScenePayload input;
+        SceneLoadSetPtr loadSet;
+        SceneGraftMemo::FoundLightFilters found;
+    };
+    // Most recently used first, at most kSceneLayerMemoSlots for each input of the graft.
+    std::list<LightFilterSlot> lightFilters;
+    U64 lightFilterSearchCount = 0;
 
     GraftContext* find(U64 context)
     {
@@ -440,6 +485,82 @@ namespace {
         return (hash == 0) ? 1 : hash;
     }
 
+    U64
+    foldStageConfig(U64 hash,
+                    const SceneLoadSetPtr& config)
+    {
+        if (!config) {
+            return hash;
+        }
+        ContentHasher h;
+        h.appendU64(hash);
+        h.appendString("stageConfig");
+        h.appendU64(config->getHash());
+        const U64 folded = h.finalize();
+
+        return (folded == 0) ? 1 : folded;
+    }
+
+    // Sets imp's hashes from its layer hashes, stage configuration and open regions.
+    void
+    foldHashes(ScenePayloadImpl* imp)
+    {
+        imp->closedStackHash = foldStageConfig(imp->layersStackHash, imp->stageConfig);
+        imp->contentHash = foldStageConfig(imp->layersContentHash, imp->stageConfig);
+        imp->stackHash = foldOpenRegions(imp->closedStackHash, imp->openRegions);
+    }
+
+    const SceneLoadSetPtr&
+    stageConfigOf(const ScenePayload& payload)
+    {
+        static const SceneLoadSetPtr none;
+
+        return payload.getImpl() ? payload.getImpl()->stageConfig : none;
+    }
+
+    // The stack hash payload would have without a stage configuration.
+    U64
+    layersStackHashOf(const ScenePayload& payload)
+    {
+        const ScenePayloadImpl* imp = payload.getImpl().get();
+
+        return imp ? foldOpenRegions(imp->layersStackHash, imp->openRegions) : 0;
+    }
+
+    U64
+    layersContentHashOf(const ScenePayload& payload)
+    {
+        return payload.getImpl() ? payload.getImpl()->layersContentHash : 0;
+    }
+
+    const std::shared_ptr<const SceneLayerRegionSettings>&
+    explicitMetadataOf(const ScenePayload& payload)
+    {
+        static const std::shared_ptr<const SceneLayerRegionSettings> none;
+
+        return payload.getImpl() ? payload.getImpl()->explicitMetadata : none;
+    }
+
+    std::shared_ptr<const SceneLayerRegionSettings>
+    mergeExplicitMetadata(const std::shared_ptr<const SceneLayerRegionSettings>& weaker,
+                          const std::shared_ptr<const SceneLayerRegionSettings>& stronger)
+    {
+        if (!weaker || !stronger) {
+            return stronger ? stronger : weaker;
+        }
+        std::shared_ptr<SceneLayerRegionSettings> merged = std::make_shared<SceneLayerRegionSettings>(*weaker);
+        merged->mergeFrom(*stronger);
+
+        return merged;
+    }
+
+    bool
+    sameExplicitMetadata(const std::shared_ptr<const SceneLayerRegionSettings>& a,
+                         const std::shared_ptr<const SceneLayerRegionSettings>& b)
+    {
+        return (a == b) || (a && b && (a->hash() == b->hash()));
+    }
+
     // Appends entry as it is, its region untouched, the result's open regions openRegions.
     ScenePayload
     appendRaw(const ScenePayload& base,
@@ -461,16 +582,16 @@ namespace {
         imp->numLayers = base.getNumLayers() + 1;
 
         ContentHasher content;
-        content.appendU64(base.getContentHash());
+        content.appendU64(layersContentHashOf(base));
         content.appendU64(layerHash);
-        imp->contentHash = content.finalize();
+        imp->layersContentHash = content.finalize();
         // 0 stands for the empty stack.
-        if (imp->contentHash == 0) {
-            imp->contentHash = 1;
+        if (imp->layersContentHash == 0) {
+            imp->layersContentHash = 1;
         }
 
         ContentHasher h;
-        h.appendU64(base.getStackHash());
+        h.appendU64(layersStackHashOf(base));
         h.appendU64(layerHash);
         // Each only when set, so a stack without breaks or regions hashes as it would without them.
         if (entry.context) {
@@ -492,15 +613,47 @@ namespace {
         if (entry.mergeTop) {
             h.appendString("mergeTop");
         }
-        imp->closedStackHash = h.finalize();
+        if (entry.overExplicitDefaultPrim) {
+            h.appendString("overExplicitDefaultPrim");
+        }
+        if (entry.overExplicitRenderSettings) {
+            h.appendString("overExplicitRenderSettings");
+        }
+        imp->layersStackHash = h.finalize();
         // 0 stands for the empty stack.
-        if (imp->closedStackHash == 0) {
-            imp->closedStackHash = 1;
+        if (imp->layersStackHash == 0) {
+            imp->layersStackHash = 1;
         }
         imp->openRegions = openRegions;
-        imp->stackHash = foldOpenRegions(imp->closedStackHash, openRegions);
+        imp->stageConfig = stageConfigOf(base);
+        foldHashes(imp.get());
 
         imp->metadata = readLayerMetadata(layer, base.getMetadata());
+        imp->explicitMetadata = mergeExplicitMetadata(explicitMetadataOf(base), entry.explicitMetadata);
+        const SceneLayerRegionSettings& below = getExplicitMetadata(base);
+        const bool replacesDefaultPrim = entry.overExplicitDefaultPrim && below.defaultPrim && layer->HasDefaultPrim();
+        const bool replacesRenderSettings = entry.overExplicitRenderSettings && below.renderSettingsPrimPath
+            && layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdRenderTokens->renderSettingsPrimPath);
+        if (replacesDefaultPrim || replacesRenderSettings) {
+            std::shared_ptr<SceneLayerRegionSettings> replaced = std::make_shared<SceneLayerRegionSettings>(*imp->explicitMetadata);
+            if (replacesDefaultPrim) {
+                replaced->defaultPrim = imp->metadata.defaultPrim;
+            }
+            if (replacesRenderSettings) {
+                replaced->renderSettingsPrimPath = imp->metadata.renderSettingsPrimPath;
+            }
+            imp->explicitMetadata = replaced;
+        }
+        if (imp->explicitMetadata) {
+            const SceneLayerRegionSettings& settings = *imp->explicitMetadata;
+            imp->metadata.upAxis = settings.upAxis.value_or(imp->metadata.upAxis);
+            if (settings.metersPerUnit && (*settings.metersPerUnit > 0.)) {
+                imp->metadata.metersPerUnit = *settings.metersPerUnit;
+            }
+            imp->metadata.timeCodesPerSecond = settings.timeCodesPerSecond.value_or(imp->metadata.timeCodesPerSecond);
+            imp->metadata.defaultPrim = settings.defaultPrim.value_or(imp->metadata.defaultPrim);
+            imp->metadata.renderSettingsPrimPath = settings.renderSettingsPrimPath.value_or(imp->metadata.renderSettingsPrimPath);
+        }
 
         return ScenePayload(imp);
     }
@@ -521,14 +674,43 @@ namespace {
         if (openRegionsOf(payload) == openRegions) {
             return payload;
         }
-        if (payload.isEmpty() && openRegions.empty()) {
+        if (payload.isEmpty() && openRegions.empty() && !stageConfigOf(payload)) {
             return ScenePayload();
         }
-        std::shared_ptr<ScenePayloadImpl> imp = payload.isEmpty() ? std::make_shared<ScenePayloadImpl>() : std::make_shared<ScenePayloadImpl>(*payload.getImpl());
+        std::shared_ptr<ScenePayloadImpl> imp = payload.getImpl() ? std::make_shared<ScenePayloadImpl>(*payload.getImpl()) : std::make_shared<ScenePayloadImpl>();
         imp->openRegions = openRegions;
-        imp->stackHash = foldOpenRegions(imp->closedStackHash, openRegions);
+        foldHashes(imp.get());
 
         return ScenePayload(imp);
+    }
+
+    // payload's layers and open regions configured by config.
+    ScenePayload
+    withStageConfigRaw(const ScenePayload& payload,
+                       const SceneLoadSetPtr& config)
+    {
+        const SceneLoadSetPtr& current = stageConfigOf(payload);
+        if ((current == config) || (current && config && (*current == *config))) {
+            return payload;
+        }
+        if (!payload.getImpl() && !config) {
+            return payload;
+        }
+        std::shared_ptr<ScenePayloadImpl> imp = payload.getImpl() ? std::make_shared<ScenePayloadImpl>(*payload.getImpl()) : std::make_shared<ScenePayloadImpl>();
+        imp->stageConfig = config;
+        foldHashes(imp.get());
+        ScenePayload result(imp);
+        if (!payload.getDrawRules().empty()) {
+            result = result.withDrawRules(payload.getDrawRules());
+        }
+        if (payload.getGeometry()) {
+            result = result.withGeometry(payload.getGeometry());
+        }
+        if (payload.getGeometryBinding()) {
+            result = result.withGeometryBinding(payload.getGeometryBinding());
+        }
+
+        return result;
     }
 
     // payload's links, weakest first.
@@ -591,7 +773,7 @@ namespace {
             result = appendRaw(result, entry, retagAll(links[i]->openRegions));
         }
 
-        return withOpenRegions(result, retagAll(openRegionsOf(payload)));
+        return withStageConfigRaw(withOpenRegions(result, retagAll(openRegionsOf(payload))), stageConfigOf(payload));
     }
 
     U64
@@ -686,6 +868,19 @@ appendEntry(const ScenePayload& base,
     return appendRaw(base, tagged, openRegions);
 }
 
+SceneLoadSetPtr
+getStageConfig(const ScenePayload& payload)
+{
+    return stageConfigOf(payload);
+}
+
+ScenePayload
+withStageConfig(const ScenePayload& payload,
+                const SceneLoadSetPtr& config)
+{
+    return withStageConfigRaw(payload, (config && config->includesEverything()) ? SceneLoadSetPtr() : config);
+}
+
 std::vector<SceneLayerEntry>
 getLayers(const ScenePayload& payload)
 {
@@ -743,7 +938,7 @@ markContext(const ScenePayload& payload)
         result = appendRaw(result, entry, std::vector<SceneLayerRegionPtr>());
     }
 
-    return result;
+    return withStageConfigRaw(result, stageConfigOf(payload));
 }
 
 ScenePayload
@@ -760,6 +955,8 @@ tagComponentPart(const ScenePayload& payload,
     ScenePayload result = appendRaw(stackPrefix(payload, links.size() - 1), entry, links.back()->openRegions);
     std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
     imp->metadata = payload.getMetadata();
+    imp->stageConfig = stageConfigOf(payload);
+    foldHashes(imp.get());
 
     return ScenePayload(imp);
 }
@@ -796,10 +993,13 @@ stripEntries(const ScenePayload& payload,
         }
     }
     if (result.isEmpty()) {
-        return result;
+        return withStageConfigRaw(result, stageConfigOf(payload));
     }
     std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
     imp->metadata = payload.getMetadata();
+    imp->explicitMetadata = explicitMetadataOf(payload);
+    imp->stageConfig = stageConfigOf(payload);
+    foldHashes(imp.get());
 
     return ScenePayload(imp);
 }
@@ -1006,7 +1206,7 @@ claimPreceding(const ScenePayload& payload,
         result = appendRaw(result, entry, links[i]->openRegions);
     }
 
-    return withOpenRegions(result, openRegionsOf(payload));
+    return withStageConfigRaw(withOpenRegions(result, openRegionsOf(payload)), stageConfigOf(payload));
 }
 
 namespace {
@@ -1387,6 +1587,13 @@ getStructureDigest(const ScenePayload& payload)
     hasher.appendString(metadata.defaultPrim);
     hasher.appendDouble(metadata.timeCodesPerSecond);
     hasher.appendString(metadata.renderSettingsPrimPath);
+    const std::vector<SceneLayerCustomDatum>& variables = getExplicitMetadata(payload).expressionVariables;
+    hasher.appendU64(variables.size());
+    for (const SceneLayerCustomDatum& variable : variables) {
+        hasher.appendString(variable.name);
+        hasher.appendString(variable.type);
+        hasher.appendString(variable.text);
+    }
     hasher.appendU64(payload.getNumLayers());
     for (const ScenePayloadImpl* link = payload.getImpl().get(); link; link = link->base.get()) {
         hasher.appendU64(getLayerStructureDigest(link->top));
@@ -1497,6 +1704,27 @@ readLayerMetadata(const PXR_NS::SdfLayerRefPtr& layer,
     return metadata;
 }
 
+const SceneLayerRegionSettings&
+getExplicitMetadata(const ScenePayload& payload)
+{
+    static const SceneLayerRegionSettings none;
+    const std::shared_ptr<const SceneLayerRegionSettings>& settings = explicitMetadataOf(payload);
+
+    return settings ? *settings : none;
+}
+
+PXR_NS::VtDictionary
+getExpressionVariables(const SceneLayerRegionSettings& settings)
+{
+    PXR_NS::VtDictionary variables;
+
+    for (const SceneLayerCustomDatum& datum : settings.expressionVariables) {
+        variables[datum.name] = datum.value;
+    }
+
+    return variables;
+}
+
 std::vector<std::string>
 getSubLayerPaths(const ScenePayload& payload)
 {
@@ -1551,6 +1779,20 @@ writeRootMetadata(const PXR_NS::SdfLayerRefPtr& root,
     }
 }
 
+void
+writeRootExpressionVariables(const PXR_NS::SdfLayerRefPtr& root,
+                             const PXR_NS::VtDictionary& variables)
+{
+    if (!root) {
+        return;
+    }
+    if (variables.empty()) {
+        root->ClearExpressionVariables();
+    } else {
+        root->SetExpressionVariables(variables);
+    }
+}
+
 namespace {
     std::atomic<U64> stageOpenCount(0);
 }
@@ -1576,6 +1818,42 @@ getStageOpenCount()
     return stageOpenCount.load();
 }
 
+namespace {
+    // stage, opened on a root of its own, populating, loading, muting and falling back on what
+    // config sets.
+    PXR_NS::UsdStageRefPtr
+    configureComposed(const PXR_NS::UsdStageRefPtr& stage,
+                      const SceneLoadSetPtr& config)
+    {
+        if (!stage || !config) {
+            return stage;
+        }
+        if (config->hasPopulationMask()) {
+            stage->SetPopulationMask(toPopulationMask(config.get()));
+        }
+        if (!config->getMutedLayers().empty()) {
+            stage->MuteAndUnmuteLayers(toMuteList(config.get()), std::vector<std::string>());
+        }
+        applyLoadSet(stage, config.get());
+        if (!config->getVariantFallbacks().empty()) {
+            const PXR_NS::SdfLayerRefPtr fallbacks = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-fallbacks");
+            if (fallbacks) {
+                stage->GetRootLayer()->InsertSubLayerPath(fallbacks->GetIdentifier(), 0);
+                VariantFallbackSelections authored;
+                applyVariantFallbacks(stage, fallbacks, config->getVariantFallbacks(), PXR_NS::SdfPathVector(1, PXR_NS::SdfPath::AbsoluteRootPath()), &authored);
+            }
+        }
+
+        return stage;
+    }
+
+    PXR_NS::UsdStageRefPtr composeConfigured(const ScenePayload& payload,
+                                             const SceneLoadSetPtr& config,
+                                             LiveTextureSourceList* projectionLensMaps,
+                                             std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections,
+                                             std::vector<SceneLensMaps::Request>* pendingLensMaps);
+} // anonymous namespace
+
 PXR_NS::UsdStageRefPtr
 compose(const ScenePayload& payload,
         LiveTextureSourceList* projectionLensMaps,
@@ -1586,29 +1864,7 @@ compose(const ScenePayload& payload,
         return PXR_NS::UsdStageRefPtr();
     }
 
-    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
-
-    if (!root) {
-        return PXR_NS::UsdStageRefPtr();
-    }
-    root->SetSubLayerPaths(getSubLayerPaths(payload));
-    writeRootMetadata(root, payload.getMetadata(), nullptr);
-    PXR_NS::UsdStageRefPtr stage = openStage(root);
-    if (!stage || !hasDeferredProjections(payload)) {
-        return stage;
-    }
-    // Resolved into a root no stage listens to yet, then composed once more, rather than edited
-    // into the open stage one recomposition per value.
-    PXR_NS::SdfLayerRefPtr resolved = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
-    if (!resolved) {
-        return stage;
-    }
-    resolved->SetSubLayerPaths(getSubLayerPaths(payload));
-    writeRootMetadata(resolved, payload.getMetadata(), nullptr);
-    SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps, 0, getLiveTextures(payload), pendingLensMaps);
-    stage = PXR_NS::UsdStageRefPtr();
-
-    return openStage(resolved);
+    return composeConfigured(payload, getStageConfig(payload), projectionLensMaps, unresolvedProjections, pendingLensMaps);
 }
 
 bool
@@ -1626,6 +1882,45 @@ loadProjectionLensMaps(const ScenePayload& payload,
 
     return SceneLensMapBake::loadMaps(pending, aborted);
 }
+
+namespace {
+    PXR_NS::UsdStageRefPtr
+    composeConfigured(const ScenePayload& payload,
+                      const SceneLoadSetPtr& config,
+                      LiveTextureSourceList* projectionLensMaps,
+                      std::vector<SceneProjectionCameras::Unresolved>* unresolvedProjections,
+                      std::vector<SceneLensMaps::Request>* pendingLensMaps)
+    {
+        // Payloads the configuration leaves out are never read.
+        const PXR_NS::UsdStage::InitialLoadSet load = (config && !config->getEntries().empty()) ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll;
+
+        PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
+
+        if (!root) {
+            return PXR_NS::UsdStageRefPtr();
+        }
+        root->SetSubLayerPaths(getSubLayerPaths(payload));
+        writeRootMetadata(root, payload.getMetadata(), nullptr);
+        writeRootExpressionVariables(root, getExpressionVariables(getExplicitMetadata(payload)));
+        PXR_NS::UsdStageRefPtr stage = configureComposed(openStage(root, load), config);
+        if (!stage || !hasDeferredProjections(payload)) {
+            return stage;
+        }
+        // Resolved into a root no stage listens to yet, then composed once more, rather than edited
+        // into the open stage one recomposition per value.
+        PXR_NS::SdfLayerRefPtr resolved = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
+        if (!resolved) {
+            return stage;
+        }
+        resolved->SetSubLayerPaths(getSubLayerPaths(payload));
+        writeRootMetadata(resolved, payload.getMetadata(), nullptr);
+        writeRootExpressionVariables(resolved, getExpressionVariables(getExplicitMetadata(payload)));
+        SceneProjectionCameras::resolve(stage, resolved, unresolvedProjections, projectionLensMaps, 0, getLiveTextures(payload), pendingLensMaps);
+        stage = PXR_NS::UsdStageRefPtr();
+
+        return configureComposed(openStage(resolved, load), config);
+    }
+} // anonymous namespace
 
 namespace {
     void
@@ -1984,6 +2279,101 @@ frameToTimeCode(const ScenePayload& payload,
     return frame * payload.getMetadata().timeCodesPerSecond / framesPerSecond;
 }
 
+namespace {
+    bool
+    isIdentifierStart(char c)
+    {
+        return std::isalpha((unsigned char)c) || (c == '_');
+    }
+
+    bool
+    isIdentifierChar(char c)
+    {
+        return std::isalnum((unsigned char)c) || (c == '_');
+    }
+
+    // Where an atom of a path expression can begin: what a reference may follow.
+    bool
+    isAtomBoundary(const std::string& text,
+                   std::size_t position)
+    {
+        if (position == 0) {
+            return true;
+        }
+        const char c = text[position - 1];
+
+        return std::isspace((unsigned char)c) || (c == '+') || (c == '&') || (c == '-') || (c == '~') || (c == '(');
+    }
+
+    /**
+     * @brief text with each reference written as USD's grammar has it: %name becomes %:name, and
+     * /path.collection:name becomes %/path:name. Returns false with *errorMessage set when a
+     * reference names a namespaced collection, which USD's grammar cannot reference.
+     **/
+    bool
+    rewriteCollectionReferences(const std::string& text,
+                                std::string* rewritten,
+                                std::string* errorMessage)
+    {
+        static const std::string kCollectionSuffix(".collection:");
+        const auto namespacedError = [&text, errorMessage](const std::string& name) {
+            *errorMessage = "\"" + text + "\" references the collection \"" + name + "\", whose name has namespaces; a collection reference names a single identifier.";
+
+            return false;
+        };
+
+        rewritten->clear();
+        std::size_t i = 0;
+        while (i < text.size()) {
+            const char c = text[i];
+            if ((c == '%') && ((i + 1) < text.size()) && isIdentifierStart(text[i + 1])) {
+                std::size_t end = i + 1;
+                while ((end < text.size()) && (isIdentifierChar(text[end]) || (text[end] == ':'))) {
+                    ++end;
+                }
+                const std::string name = text.substr(i + 1, end - i - 1);
+                if (name == "_") {
+                    rewritten->append("%_");
+                } else if (name.find(':') != std::string::npos) {
+                    return namespacedError(name);
+                } else {
+                    rewritten->append("%:" + name);
+                }
+                i = end;
+                continue;
+            }
+            if ((c == '/') && isAtomBoundary(text, i)) {
+                std::size_t end = i;
+                while ((end < text.size()) && (isIdentifierChar(text[end]) || (text[end] == '/'))) {
+                    ++end;
+                }
+                if ((end > i + 1) && (text[end - 1] != '/') && (text.compare(end, kCollectionSuffix.size(), kCollectionSuffix) == 0)) {
+                    std::size_t nameEnd = end + kCollectionSuffix.size();
+                    while ((nameEnd < text.size()) && (isIdentifierChar(text[nameEnd]) || (text[nameEnd] == ':'))) {
+                        ++nameEnd;
+                    }
+                    const std::string name = text.substr(end + kCollectionSuffix.size(), nameEnd - end - kCollectionSuffix.size());
+                    if (!name.empty() && isIdentifierStart(name[0])) {
+                        if (name.find(':') != std::string::npos) {
+                            return namespacedError(name);
+                        }
+                        rewritten->append("%" + text.substr(i, end - i) + ":" + name);
+                        i = nameEnd;
+                        continue;
+                    }
+                }
+                rewritten->append(text, i, end - i);
+                i = end;
+                continue;
+            }
+            rewritten->push_back(c);
+            ++i;
+        }
+
+        return true;
+    } // rewriteCollectionReferences
+} // anonymous namespace
+
 bool
 parsePrimExpression(const std::string& text,
                     PXR_NS::SdfPathExpression* expression,
@@ -1993,10 +2383,16 @@ parsePrimExpression(const std::string& text,
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
         return true;
     }
+    std::string usdText = text;
+    if ((text.find('%') != std::string::npos) || (text.find(".collection:") != std::string::npos)) {
+        if (!rewriteCollectionReferences(text, &usdText, errorMessage)) {
+            return false;
+        }
+    }
     PXR_NS::SdfPathExpression parsed;
     {
         PXR_NS::TfErrorMark mark;
-        parsed = PXR_NS::SdfPathExpression(text);
+        parsed = PXR_NS::SdfPathExpression(usdText);
         mark.Clear();
     }
     if (!parsed.GetParseError().empty()) {
@@ -2009,14 +2405,348 @@ parsePrimExpression(const std::string& text,
 
         return false;
     }
-    if (parsed.ContainsExpressionReferences()) {
-        *errorMessage = "\"" + text + "\" references a collection (%), which a prim selection cannot resolve.";
-
-        return false;
-    }
     *expression = parsed;
 
     return true;
+}
+
+namespace {
+    /**
+     * Where %name references find their collection on each stage, so that resolving a pattern
+     * does not walk the whole stage per reference. A collection exists through its prim's applied
+     * schemas, and what Traverse() visits through activation, loading and definition: all of
+     * them resync the prim, so only a resync forgets a stage's names. One listener for every
+     * stage, never destroyed: TfNotice::Revoke() does not wait for a delivery already running on
+     * the writing thread, so a listener freed with its stage could be called after it is gone.
+     **/
+    class CollectionNameIndex
+        : public PXR_NS::TfWeakBase {
+    public:
+        static CollectionNameIndex& instance()
+        {
+            static CollectionNameIndex* index = new CollectionNameIndex();
+
+            return *index;
+        }
+
+        // The first collection named name in stage->Traverse() order.
+        PXR_NS::UsdCollectionAPI find(const PXR_NS::UsdStageRefPtr& stage,
+                                      const PXR_NS::TfToken& name)
+        {
+            const PXR_NS::UsdStage* raw = get_pointer(stage);
+            // A pass that does not return saw the stage resync during its search.
+            for (;;) {
+                bool watched = false;
+                bool known = false;
+                PXR_NS::SdfPath path;
+                U64 serial = 0;
+                std::vector<PXR_NS::TfNotice::Key> revoked;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    sweep(&revoked);
+                    const auto found = _stages.find(raw);
+                    if (found != _stages.end()) {
+                        watched = true;
+                        serial = found->second.serial;
+                        const auto named = found->second.names.find(name);
+                        if (named != found->second.names.end()) {
+                            known = true;
+                            path = named->second;
+                        }
+                    }
+                }
+                revoke(&revoked);
+                if (known) {
+                    return path.IsEmpty() ? PXR_NS::UsdCollectionAPI() : PXR_NS::UsdCollectionAPI(stage->GetPrimAtPath(path), name);
+                }
+                if (!watched) {
+                    watch(stage);
+                    continue;
+                }
+                for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+                    if (PXR_NS::UsdCollectionAPI(prim, name)) {
+                        path = prim.GetPath();
+                        break;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(_mutex);
+                const auto found = _stages.find(raw);
+                if ((found == _stages.end()) || (found->second.serial != serial)) {
+                    continue;
+                }
+                found->second.names[name] = path;
+
+                return path.IsEmpty() ? PXR_NS::UsdCollectionAPI() : PXR_NS::UsdCollectionAPI(stage->GetPrimAtPath(path), name);
+            }
+        }
+
+    private:
+        struct StageRecord {
+            PXR_NS::UsdStagePtr stage;
+            PXR_NS::TfNotice::Key key;
+            // Changes on every resync, so a search that spans one is not kept.
+            U64 serial = 0;
+            // The prim holding each name's collection, the empty path for none.
+            std::map<PXR_NS::TfToken, PXR_NS::SdfPath> names;
+        };
+
+        static void revoke(std::vector<PXR_NS::TfNotice::Key>* keys)
+        {
+            for (PXR_NS::TfNotice::Key& key : *keys) {
+                PXR_NS::TfNotice::Revoke(key);
+            }
+        }
+
+        // The listener is registered before the stage's record exists, so no resync can land
+        // between a search reading the record's serial and the listener seeing it.
+        void watch(const PXR_NS::UsdStageRefPtr& stage)
+        {
+            const PXR_NS::UsdStage* raw = get_pointer(stage);
+            PXR_NS::TfNotice::Key noticeKey = PXR_NS::TfNotice::Register(PXR_NS::TfCreateWeakPtr(this), &CollectionNameIndex::changed, PXR_NS::UsdStagePtr(stage));
+            std::vector<PXR_NS::TfNotice::Key> revoked;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                sweep(&revoked);
+                if (_stages.find(raw) == _stages.end()) {
+                    StageRecord record;
+                    record.stage = PXR_NS::UsdStagePtr(stage);
+                    record.key = noticeKey;
+                    record.serial = ++_serial;
+                    _stages.emplace(raw, std::move(record));
+                } else {
+                    revoked.push_back(noticeKey);
+                }
+            }
+            revoke(&revoked);
+        }
+
+        void sweep(std::vector<PXR_NS::TfNotice::Key>* revoked)
+        {
+            for (auto it = _stages.begin(); it != _stages.end();) {
+                if (it->second.stage) {
+                    ++it;
+                    continue;
+                }
+                revoked->push_back(it->second.key);
+                it = _stages.erase(it);
+            }
+        }
+
+        void changed(const PXR_NS::UsdNotice::ObjectsChanged& notice)
+        {
+            if (notice.GetResyncedPaths().empty()) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(_mutex);
+            const auto found = _stages.find(PXR_NS::get_pointer(notice.GetStage()));
+            if (found == _stages.end()) {
+                return;
+            }
+            found->second.serial = ++_serial;
+            found->second.names.clear();
+        }
+
+        std::mutex _mutex;
+        std::map<const PXR_NS::UsdStage*, StageRecord> _stages;
+        U64 _serial = 0;
+    };
+
+    // Resolves the collection references of prim expressions on one stage.
+    class CollectionReferenceResolver {
+    public:
+        CollectionReferenceResolver(const PXR_NS::UsdStageRefPtr& stage,
+                                    std::vector<std::string>* warnings)
+            : _stage(stage)
+            , _warnings(warnings)
+        {
+        }
+
+        // expression with its references resolved; owner holds the collection expression comes from, if any.
+        PXR_NS::SdfPathExpression resolve(const PXR_NS::SdfPathExpression& expression,
+                                          const PXR_NS::UsdPrim& owner)
+        {
+            auto resolveOne = [this, &owner](const PXR_NS::SdfPathExpression::ExpressionReference& ref) {
+                return resolveReference(ref, owner);
+            };
+            return expression.ResolveReferences(resolveOne);
+        }
+
+    private:
+        void warn(const std::string& text)
+        {
+            if (_warnings && (std::find(_warnings->begin(), _warnings->end(), text) == _warnings->end())) {
+                _warnings->push_back(text);
+            }
+        }
+
+        std::string describeChain(const PXR_NS::SdfPath& closing) const
+        {
+            std::string chain;
+            for (const PXR_NS::SdfPath& path : _visiting) {
+                chain += path.GetString() + ", ";
+            }
+
+            return chain + closing.GetString();
+        }
+
+        void warnCycle(const PXR_NS::SdfPath& closing)
+        {
+            warn("Found circular dependency involving the following collections: [" + describeChain(closing) + "]; the reference matches nothing.");
+        }
+
+        PXR_NS::SdfPathExpression resolveReference(const PXR_NS::SdfPathExpression::ExpressionReference& ref,
+                                                   const PXR_NS::UsdPrim& owner)
+        {
+            if ((ref == PXR_NS::SdfPathExpression::ExpressionReference::Weaker()) || ref.name.empty() || !_stage) {
+                return PXR_NS::SdfPathExpression::Nothing();
+            }
+            const PXR_NS::TfToken name(ref.name);
+            PXR_NS::UsdCollectionAPI collection;
+            std::string label;
+            if (ref.path.IsEmpty()) {
+                collection = owner ? PXR_NS::UsdCollectionAPI(owner, name) : CollectionNameIndex::instance().find(_stage, name);
+                label = owner ? (owner.GetPath().GetString() + ".collection:" + ref.name) : ("%" + ref.name);
+            } else {
+                const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(ref.path);
+                if (prim) {
+                    collection = PXR_NS::UsdCollectionAPI(prim, name);
+                }
+                label = ref.path.GetString() + ".collection:" + ref.name;
+            }
+            if (!collection) {
+                warn("No collection " + label + " is on the stage; the reference matches nothing.");
+
+                return PXR_NS::SdfPathExpression::Nothing();
+            }
+
+            return resolveCollection(collection);
+        }
+
+        // Whether collection, on top of _visiting, includes a collection already in the chain.
+        bool findIncludeCycle(const PXR_NS::UsdCollectionAPI& collection)
+        {
+            PXR_NS::SdfPathVector includes;
+            collection.GetIncludesRel().GetTargets(&includes);
+            for (const PXR_NS::SdfPath& path : includes) {
+                PXR_NS::TfToken name;
+                if (!PXR_NS::UsdCollectionAPI::IsCollectionAPIPath(path, &name)) {
+                    continue;
+                }
+                if (std::find(_visiting.begin(), _visiting.end(), path) != _visiting.end()) {
+                    warnCycle(path);
+
+                    return true;
+                }
+                const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(path.GetPrimPath());
+                if (!prim) {
+                    continue;
+                }
+                _visiting.push_back(path);
+                const bool cycle = findIncludeCycle(PXR_NS::UsdCollectionAPI(prim, name));
+                _visiting.pop_back();
+                if (cycle) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Whether collection decides membership by its relationships rather than its expression.
+        static bool usesRelationships(const PXR_NS::UsdCollectionAPI& collection)
+        {
+            PXR_NS::TfToken mode;
+            collection.GetModeAttr().Get(&mode);
+            if (mode == PXR_NS::UsdTokens->expression) {
+                return false;
+            }
+            if (mode == PXR_NS::UsdTokens->relationship) {
+                return true;
+            }
+            PXR_NS::SdfPathVector includes;
+            PXR_NS::SdfPathVector excludes;
+            collection.GetIncludesRel().GetTargets(&includes);
+            collection.GetExcludesRel().GetTargets(&excludes);
+            if (!includes.empty() || !excludes.empty()) {
+                return true;
+            }
+            bool includeRoot = false;
+            collection.GetIncludeRootAttr().Get(&includeRoot);
+            PXR_NS::TfToken rule;
+            collection.GetExpansionRuleAttr().Get(&rule);
+
+            return includeRoot && (rule != PXR_NS::UsdTokens->explicitOnly);
+        }
+
+        PXR_NS::SdfPathExpression resolveCollection(const PXR_NS::UsdCollectionAPI& collection)
+        {
+            const PXR_NS::SdfPath collectionPath = collection.GetCollectionPath();
+            if (std::find(_visiting.begin(), _visiting.end(), collectionPath) != _visiting.end()) {
+                warnCycle(collectionPath);
+
+                return PXR_NS::SdfPathExpression::Nothing();
+            }
+            _visiting.push_back(collectionPath);
+            PXR_NS::SdfPathExpression result = PXR_NS::SdfPathExpression::Nothing();
+            if (usesRelationships(collection)) {
+                // USD warns on its own about the include cycles its query skips; finding them
+                // first keeps the warning on the node.
+                if (!findIncludeCycle(collection)) {
+                    const PXR_NS::UsdCollectionMembershipQuery query = collection.ComputeMembershipQuery();
+                    result = PXR_NS::UsdComputePathExpressionFromCollectionMembershipQueryRuleMap(query.GetAsPathExpansionRuleMap());
+                }
+            } else {
+                PXR_NS::SdfPathExpression membership;
+                if (collection.GetMembershipExpressionAttr().Get(&membership) && !membership.IsEmpty()) {
+                    result = resolve(membership.MakeAbsolute(collection.GetPrim().GetPath()), collection.GetPrim());
+                }
+            }
+            _visiting.pop_back();
+
+            return result;
+        }
+
+        PXR_NS::UsdStageRefPtr _stage;
+        std::vector<std::string>* _warnings;
+        // The collections being resolved, outermost first.
+        std::vector<PXR_NS::SdfPath> _visiting;
+    };
+
+    /**
+     * @brief Links parsed, the parse of expression, on stage, its collection references resolved
+     * there first. Returns false with *errorMessage set when a predicate does not link.
+     **/
+    bool
+    linkOnStage(const PXR_NS::UsdStageRefPtr& stage,
+                const PXR_NS::SdfPathExpression& parsed,
+                const std::string& expression,
+                ScenePredicates::PathEval* eval,
+                std::string* errorMessage,
+                std::vector<std::string>* warnings)
+    {
+        const PXR_NS::SdfPathExpression resolved = parsed.ContainsExpressionReferences() ? resolvePrimExpressionReferences(stage, parsed, warnings) : parsed;
+        std::string linkError;
+        if (!ScenePredicates::link(resolved, ScenePredicates::library(), eval, &linkError)) {
+            *errorMessage = "\"" + expression + "\" can't be evaluated: " + linkError;
+
+            return false;
+        }
+
+        return true;
+    }
+} // anonymous namespace
+
+PXR_NS::SdfPathExpression
+resolvePrimExpressionReferences(const PXR_NS::UsdStageRefPtr& stage,
+                                const PXR_NS::SdfPathExpression& expression,
+                                std::vector<std::string>* warnings)
+{
+    if (!expression.ContainsExpressionReferences()) {
+        return expression;
+    }
+    CollectionReferenceResolver resolver(stage, warnings);
+
+    return resolver.resolve(expression, PXR_NS::UsdPrim());
 }
 
 namespace {
@@ -2029,7 +2759,8 @@ namespace {
                     std::vector<PXR_NS::SdfPath>* paths,
                     std::string* errorMessage,
                     const std::function<bool()>& cancelled,
-                    const PXR_NS::Usd_PrimFlagsPredicate& predicate = PXR_NS::UsdPrimDefaultPredicate)
+                    const PXR_NS::Usd_PrimFlagsPredicate& predicate = PXR_NS::UsdPrimDefaultPredicate,
+                    std::vector<std::string>* warnings = nullptr)
     {
         paths->clear();
         PXR_NS::SdfPathExpression parsed;
@@ -2040,10 +2771,7 @@ namespace {
             return true;
         }
         ScenePredicates::PathEval eval;
-        std::string linkError;
-        if (!ScenePredicates::link(parsed, ScenePredicates::library(), &eval, &linkError)) {
-            *errorMessage = "\"" + expression + "\" can't be evaluated: " + linkError;
-
+        if (!linkOnStage(stage, parsed, expression, &eval, errorMessage, warnings)) {
             return false;
         }
         ScenePredicates::Searcher searcher = eval.MakeIncrementalSearcher(ScenePredicates::PrimOfPath { PXR_NS::UsdStageWeakPtr(stage) });
@@ -2074,14 +2802,16 @@ selectPrims(const PXR_NS::UsdStageRefPtr& stage,
             const std::string& expression,
             std::vector<PXR_NS::SdfPath>* paths,
             std::string* errorMessage,
-            bool traverseInstanceProxies)
+            bool traverseInstanceProxies,
+            std::vector<std::string>* warnings)
 {
     return selectPrimsImpl(stage,
                            expression,
                            paths,
                            errorMessage,
                            std::function<bool()>(),
-                           traverseInstanceProxies ? PXR_NS::UsdTraverseInstanceProxies() : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate));
+                           traverseInstanceProxies ? PXR_NS::UsdTraverseInstanceProxies() : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate),
+                           warnings);
 }
 
 bool
@@ -2089,9 +2819,10 @@ selectPrimsWithPredicate(const PXR_NS::UsdStageRefPtr& stage,
                          const std::string& expression,
                          std::vector<PXR_NS::SdfPath>* paths,
                          std::string* errorMessage,
-                         const PXR_NS::Usd_PrimFlagsPredicate& predicate)
+                         const PXR_NS::Usd_PrimFlagsPredicate& predicate,
+                         std::vector<std::string>* warnings)
 {
-    return selectPrimsImpl(stage, expression, paths, errorMessage, std::function<bool()>(), predicate);
+    return selectPrimsImpl(stage, expression, paths, errorMessage, std::function<bool()>(), predicate, warnings);
 }
 
 bool
@@ -2346,7 +3077,7 @@ namespace {
             return true;
         }
         ScenePredicates::PathEval eval;
-        if (!ScenePredicates::link(parsed, ScenePredicates::library(), &eval, &error)) {
+        if (!linkOnStage(stage, parsed, expression, &eval, &error, nullptr)) {
             return true;
         }
         const PXR_NS::Usd_PrimFlagsPredicate& predicate = drawRulePredicate();
@@ -2401,6 +3132,42 @@ namespace {
         const SceneDrawStates::PathLess less;
         std::sort(matches->begin(), matches->end(), [&less](const SceneDrawRuleMatch& a, const SceneDrawRuleMatch& b) { return less(a.path, b.path); });
     }
+
+    // Matches rule, whose reach is reach, over the whole stage. Returns false when cancelled.
+    bool
+    matchDrawRule(const PXR_NS::UsdStageRefPtr& stage,
+                  const SceneDrawRule& rule,
+                  const PrimSelector::Reach& reach,
+                  std::vector<SceneDrawRuleMatch>* ruleMatches,
+                  const std::function<bool()>& cancelled)
+    {
+        ruleMatches->clear();
+        std::vector<std::string> paths;
+        if (reach.literalOnly) {
+            getLiteralPaths(reach, &paths);
+        } else if (stage) {
+            std::vector<PXR_NS::SdfPath> selected;
+            std::string error;
+            if (!selectPrimsImpl(stage, rule.pattern, &selected, &error, cancelled, drawRulePredicate())) {
+                return !(cancelled && cancelled());
+            }
+            paths.reserve(selected.size());
+            for (const PXR_NS::SdfPath& path : selected) {
+                paths.push_back(path.GetString());
+            }
+        }
+        DrawRuleWalk walk(rule, stage, cancelled);
+        ruleMatches->resize(paths.size());
+        for (std::size_t j = 0; j < paths.size(); ++j) {
+            (*ruleMatches)[j].path = paths[j];
+            if (!walk.match(stage, &(*ruleMatches)[j])) {
+                return false;
+            }
+        }
+        sortMatches(ruleMatches);
+
+        return true;
+    }
 } // anonymous namespace
 
 bool
@@ -2435,36 +3202,11 @@ matchDrawRules(const PXR_NS::UsdStageRefPtr& stage,
             // The node that set the rule reports its own bad pattern.
             continue;
         }
-        std::vector<std::string> paths;
-        if (reach.literalOnly) {
-            getLiteralPaths(reach, &paths);
-        } else if (stage) {
-            std::vector<PXR_NS::SdfPath> selected;
-            if (!selectPrimsImpl(stage, rule.pattern, &selected, &error, cancelled, drawRulePredicate())) {
-                if (cancelled && cancelled()) {
-                    matches->clear();
+        if (!matchDrawRule(stage, rule, reach, &(*matches)[i], cancelled)) {
+            matches->clear();
 
-                    return false;
-                }
-                continue;
-            }
-            paths.reserve(selected.size());
-            for (const PXR_NS::SdfPath& path : selected) {
-                paths.push_back(path.GetString());
-            }
+            return false;
         }
-        DrawRuleWalk walk(rule, stage, cancelled);
-        std::vector<SceneDrawRuleMatch>& ruleMatches = (*matches)[i];
-        ruleMatches.resize(paths.size());
-        for (std::size_t j = 0; j < paths.size(); ++j) {
-            ruleMatches[j].path = paths[j];
-            if (!walk.match(stage, &ruleMatches[j])) {
-                matches->clear();
-
-                return false;
-            }
-        }
-        sortMatches(&ruleMatches);
     }
 
     return true;
@@ -2499,6 +3241,14 @@ rematchDrawRulesUnder(const PXR_NS::UsdStageRefPtr& stage,
         PrimSelector::Reach reach;
         std::string error;
         if (PrimSelector::isBlank(rule.pattern) || !PrimSelector::getReach(rule.pattern, &reach, &error)) {
+            continue;
+        }
+        if (reach.references) {
+            // A load can bring in, or change, the collection a reference names, which moves its
+            // matches anywhere on the stage, not only under the loads.
+            if (!matchDrawRule(stage, rule, reach, &(*matches)[i], cancelled)) {
+                return false;
+            }
             continue;
         }
         DrawRuleWalk walk(rule, stage, cancelled);
@@ -2730,8 +3480,12 @@ loadChangeReaches(const SceneLoadSet* from,
     }
     // A changed rule changes the effective rule of its own path, of what lies below it and of
     // its ancestors. An ancestor's own payload is the only thing of an ancestor that loads, and
-    // getLoadReach() has already widened every prefix to the outermost payload above it.
-    for (const std::string& path : SceneLoadSet::getChangedPaths(from, to)) {
+    // getLoadReach() has already widened every prefix to the outermost payload above it. A
+    // population path that differs populates its ancestors as well, so it reaches them the same way.
+    std::vector<std::string> changedPaths = SceneLoadSet::getChangedPaths(from, to);
+    const std::vector<std::string> maskChanges = SceneLoadSet::getMaskChangedPaths(from, to);
+    changedPaths.insert(changedPaths.end(), maskChanges.begin(), maskChanges.end());
+    for (const std::string& path : changedPaths) {
         const PXR_NS::SdfPath changed(path);
         for (const std::string& prefix : prefixes) {
             const PXR_NS::SdfPath reach(prefix);
@@ -3298,6 +4052,29 @@ exportLayersText(const std::vector<PXR_NS::SdfLayerRefPtr>& layers)
     return text;
 }
 
+namespace {
+    // The prim fields that hold composition arcs, ordering or the prim's identity rather than
+    // values: a composed definition takes none of them.
+    const std::set<PXR_NS::TfToken>&
+    arcFieldKeys()
+    {
+        static const std::set<PXR_NS::TfToken> fields = {
+            PXR_NS::SdfFieldKeys->Specifier,
+            PXR_NS::SdfFieldKeys->TypeName,
+            PXR_NS::SdfFieldKeys->References,
+            PXR_NS::SdfFieldKeys->Payload,
+            PXR_NS::SdfFieldKeys->InheritPaths,
+            PXR_NS::SdfFieldKeys->Specializes,
+            PXR_NS::SdfFieldKeys->VariantSetNames,
+            PXR_NS::SdfFieldKeys->VariantSelection,
+            PXR_NS::SdfFieldKeys->PrimOrder,
+            PXR_NS::SdfFieldKeys->PropertyOrder,
+        };
+
+        return fields;
+    }
+} // anonymous namespace
+
 PXR_NS::UsdStageRefPtr
 beginPrimDefinition(const PXR_NS::UsdPrim& prim)
 {
@@ -3321,18 +4098,7 @@ beginPrimDefinition(const PXR_NS::UsdPrim& prim)
     if (!copy) {
         return definition;
     }
-    static const std::set<PXR_NS::TfToken> arcFields = {
-        PXR_NS::SdfFieldKeys->Specifier,
-        PXR_NS::SdfFieldKeys->TypeName,
-        PXR_NS::SdfFieldKeys->References,
-        PXR_NS::SdfFieldKeys->Payload,
-        PXR_NS::SdfFieldKeys->InheritPaths,
-        PXR_NS::SdfFieldKeys->Specializes,
-        PXR_NS::SdfFieldKeys->VariantSetNames,
-        PXR_NS::SdfFieldKeys->VariantSelection,
-        PXR_NS::SdfFieldKeys->PrimOrder,
-        PXR_NS::SdfFieldKeys->PropertyOrder,
-    };
+    const std::set<PXR_NS::TfToken>& arcFields = arcFieldKeys();
     for (const auto& field : prim.GetAllAuthoredMetadata()) {
         if (arcFields.find(field.first) == arcFields.end()) {
             copy.SetMetadata(field.first, field.second);
@@ -3367,6 +4133,1024 @@ exportDefinitionText(const PXR_NS::UsdStageRefPtr& definition)
 
     return text;
 }
+
+namespace {
+    void
+    addDiffEntry(ScenePrimDiff* diff,
+                 const std::string& name,
+                 ScenePrimDiff::Kind kind,
+                 const std::string& field,
+                 double timeCode = 0.)
+    {
+        ScenePrimDiff::Entry entry;
+
+        entry.name = name;
+        entry.kind = kind;
+        entry.field = field;
+        entry.timeCode = timeCode;
+        diff->entries.push_back(std::move(entry));
+    }
+
+    // Compares the metadata either side authors by composed value, so a field authored on one side
+    // to what the other side's fallback gives is no difference.
+    void
+    diffMetadata(const PXR_NS::UsdObject& a,
+                 const PXR_NS::UsdObject& b,
+                 const std::string& name,
+                 const std::set<PXR_NS::TfToken>& skipped,
+                 ScenePrimDiff* diff)
+    {
+        const PXR_NS::UsdMetadataValueMap authoredA = a.GetAllAuthoredMetadata();
+        const PXR_NS::UsdMetadataValueMap authoredB = b.GetAllAuthoredMetadata();
+        std::set<std::string> keys;
+
+        for (const auto& item : authoredA) {
+            keys.insert(item.first.GetString());
+        }
+        for (const auto& item : authoredB) {
+            keys.insert(item.first.GetString());
+        }
+        for (const std::string& key : keys) {
+            const PXR_NS::TfToken token(key);
+
+            if (skipped.find(token) != skipped.end()) {
+                continue;
+            }
+            PXR_NS::VtValue valueA;
+            PXR_NS::VtValue valueB;
+            a.GetMetadata(token, &valueA);
+            b.GetMetadata(token, &valueB);
+            if (valueA == valueB) {
+                continue;
+            }
+            const bool inA = (authoredA.find(token) != authoredA.end());
+            const bool inB = (authoredB.find(token) != authoredB.end());
+            const ScenePrimDiff::Kind kind = (inA && inB) ? ScenePrimDiff::eChanged : (inB ? ScenePrimDiff::eAdded : ScenePrimDiff::eRemoved);
+            addDiffEntry(diff, name, kind, key);
+        }
+    }
+
+    bool
+    resolvesOverTime(const PXR_NS::UsdAttribute& attribute)
+    {
+        switch (attribute.GetResolveInfo().GetSource()) {
+        case PXR_NS::UsdResolveInfoSourceNone:
+        case PXR_NS::UsdResolveInfoSourceFallback:
+        case PXR_NS::UsdResolveInfoSourceDefault:
+            return false;
+        default:
+            return true;
+        }
+    }
+
+    std::vector<double>
+    diffTimeCodes(const PXR_NS::UsdAttribute& a,
+                  const PXR_NS::UsdAttribute& b,
+                  const SceneDiffTimes& times)
+    {
+        std::vector<double> timeCodes = times.timeCodes;
+
+        if (times.hasRange) {
+            timeCodes.push_back(times.firstTimeCode);
+            timeCodes.push_back(times.lastTimeCode);
+            const PXR_NS::GfInterval interval(times.firstTimeCode, times.lastTimeCode);
+            std::vector<double> authored;
+            a.GetTimeSamplesInInterval(interval, &authored);
+            timeCodes.insert(timeCodes.end(), authored.begin(), authored.end());
+            authored.clear();
+            b.GetTimeSamplesInInterval(interval, &authored);
+            timeCodes.insert(timeCodes.end(), authored.begin(), authored.end());
+        }
+        std::sort(timeCodes.begin(), timeCodes.end());
+        timeCodes.erase(std::unique(timeCodes.begin(), timeCodes.end()), timeCodes.end());
+
+        return timeCodes;
+    }
+
+    void
+    diffAttributeValues(const PXR_NS::UsdAttribute& a,
+                        const PXR_NS::UsdAttribute& b,
+                        const std::string& name,
+                        const SceneDiffTimes& times,
+                        ScenePrimDiff* diff)
+    {
+        PXR_NS::VtValue defaultA;
+        PXR_NS::VtValue defaultB;
+        a.Get(&defaultA, PXR_NS::UsdTimeCode::Default());
+        b.Get(&defaultB, PXR_NS::UsdTimeCode::Default());
+        if (defaultA != defaultB) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "default");
+        }
+        // Where neither side resolves to samples, every time reads the default compared above.
+        if (resolvesOverTime(a) || resolvesOverTime(b)) {
+            std::vector<double> timeCodes = diffTimeCodes(a, b, times);
+            // A value that cannot vary reads the same at every time, so one time tells.
+            if ((timeCodes.size() > 1) && !a.ValueMightBeTimeVarying() && !b.ValueMightBeTimeVarying()) {
+                timeCodes.resize(1);
+            }
+            for (double timeCode : timeCodes) {
+                PXR_NS::VtValue valueA;
+                PXR_NS::VtValue valueB;
+                a.Get(&valueA, PXR_NS::UsdTimeCode(timeCode));
+                b.Get(&valueB, PXR_NS::UsdTimeCode(timeCode));
+                if (valueA != valueB) {
+                    addDiffEntry(diff, name, ScenePrimDiff::eChanged, "timeSamples", timeCode);
+                    break;
+                }
+            }
+        }
+    }
+
+    void
+    diffAttribute(const PXR_NS::UsdAttribute& a,
+                  const PXR_NS::UsdAttribute& b,
+                  const std::string& name,
+                  const SceneDiffTimes& times,
+                  bool compareValues,
+                  ScenePrimDiff* diff)
+    {
+        if (a.GetTypeName() != b.GetTypeName()) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "typeName");
+        }
+        if (compareValues) {
+            diffAttributeValues(a, b, name, times, diff);
+        }
+        PXR_NS::SdfPathVector connectionsA;
+        PXR_NS::SdfPathVector connectionsB;
+        a.GetConnections(&connectionsA);
+        b.GetConnections(&connectionsB);
+        if (connectionsA != connectionsB) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "connections");
+        }
+    }
+
+    const std::set<PXR_NS::TfToken>&
+    primDiffSkippedFields()
+    {
+        static const std::set<PXR_NS::TfToken> fields = [] {
+            std::set<PXR_NS::TfToken> skipped = arcFieldKeys();
+            skipped.insert(PXR_NS::SdfFieldKeys->Active);
+
+            return skipped;
+        }();
+
+        return fields;
+    }
+
+    const std::set<PXR_NS::TfToken>&
+    propertyDiffSkippedFields()
+    {
+        static const std::set<PXR_NS::TfToken> fields = {
+            PXR_NS::SdfFieldKeys->TypeName,
+            PXR_NS::SdfFieldKeys->Default,
+            PXR_NS::SdfFieldKeys->TimeSamples,
+            PXR_NS::SdfFieldKeys->TargetPaths,
+            PXR_NS::SdfFieldKeys->ConnectionPaths,
+        };
+
+        return fields;
+    }
+
+    PXR_NS::UsdPrim
+    diffPrimAt(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& path)
+    {
+        return stage ? stage->GetPrimAtPath(path) : PXR_NS::UsdPrim();
+    }
+} // anonymous namespace
+
+bool
+diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
+         const std::string& pathA,
+         const PXR_NS::UsdStageRefPtr& stageB,
+         const std::string& pathB,
+         const SceneDiffTimes& times,
+         ScenePrimDiff* diff,
+         bool compareAttributeValues)
+{
+    *diff = ScenePrimDiff();
+    if (!PXR_NS::SdfPath::IsValidPathString(pathA) || !PXR_NS::SdfPath::IsValidPathString(pathB)) {
+        return false;
+    }
+    const PXR_NS::SdfPath primPathA(pathA);
+    const PXR_NS::SdfPath primPathB(pathB);
+
+    if (!primPathA.IsAbsolutePath() || !primPathA.IsPrimPath() || !primPathB.IsAbsolutePath() || !primPathB.IsPrimPath()) {
+        return false;
+    }
+    const PXR_NS::UsdPrim a = diffPrimAt(stageA, primPathA);
+    const PXR_NS::UsdPrim b = diffPrimAt(stageB, primPathB);
+
+    diff->presentA = bool(a);
+    diff->presentB = bool(b);
+    if (!a || !b) {
+        if (a || b) {
+            addDiffEntry(diff, std::string(), b ? ScenePrimDiff::eAdded : ScenePrimDiff::eRemoved, std::string());
+        }
+
+        return true;
+    }
+    if ((get_pointer(stageA) == get_pointer(stageB)) && (primPathA == primPathB)) {
+        return true;
+    }
+    if (a.GetTypeName() != b.GetTypeName()) {
+        addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "typeName");
+    }
+    if (a.GetSpecifier() != b.GetSpecifier()) {
+        addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "specifier");
+    }
+    if (a.IsActive() != b.IsActive()) {
+        addDiffEntry(diff, std::string(), ScenePrimDiff::eChanged, "active");
+    }
+    diffMetadata(a, b, std::string(), primDiffSkippedFields(), diff);
+    // The composed apiSchemas value keeps the list-op form each side authored, so the same
+    // schemas prepended on one side and listed explicitly on the other would compare unequal.
+    if (a.GetAppliedSchemas() == b.GetAppliedSchemas()) {
+        const std::string& apiSchemas = PXR_NS::UsdTokens->apiSchemas.GetString();
+        const auto sameSchemas = [&apiSchemas](const ScenePrimDiff::Entry& entry) {
+            return entry.name.empty() && (entry.field == apiSchemas);
+        };
+        diff->entries.erase(std::remove_if(diff->entries.begin(), diff->entries.end(), sameSchemas), diff->entries.end());
+    }
+
+    std::set<std::string> names;
+    for (const PXR_NS::TfToken& name : a.GetPropertyNames()) {
+        names.insert(name.GetString());
+    }
+    for (const PXR_NS::TfToken& name : b.GetPropertyNames()) {
+        names.insert(name.GetString());
+    }
+    for (const std::string& name : names) {
+        const PXR_NS::TfToken token(name);
+        const PXR_NS::UsdProperty propertyA = a.GetProperty(token);
+        const PXR_NS::UsdProperty propertyB = b.GetProperty(token);
+
+        if (!propertyA.IsDefined() || !propertyB.IsDefined()) {
+            if (propertyA.IsDefined() || propertyB.IsDefined()) {
+                addDiffEntry(diff, name, propertyB.IsDefined() ? ScenePrimDiff::eAdded : ScenePrimDiff::eRemoved, std::string());
+            }
+            continue;
+        }
+        const PXR_NS::UsdAttribute attributeA = propertyA.As<PXR_NS::UsdAttribute>();
+        const PXR_NS::UsdAttribute attributeB = propertyB.As<PXR_NS::UsdAttribute>();
+
+        if (bool(attributeA) != bool(attributeB)) {
+            addDiffEntry(diff, name, ScenePrimDiff::eChanged, "propertyType");
+            continue;
+        }
+        if (attributeA) {
+            diffAttribute(attributeA, attributeB, name, times, compareAttributeValues, diff);
+        } else {
+            PXR_NS::SdfPathVector targetsA;
+            PXR_NS::SdfPathVector targetsB;
+            propertyA.As<PXR_NS::UsdRelationship>().GetTargets(&targetsA);
+            propertyB.As<PXR_NS::UsdRelationship>().GetTargets(&targetsB);
+            if (targetsA != targetsB) {
+                addDiffEntry(diff, name, ScenePrimDiff::eChanged, "targets");
+            }
+        }
+        diffMetadata(propertyA, propertyB, name, propertyDiffSkippedFields(), diff);
+    }
+
+    return true;
+}
+
+namespace {
+    const PXR_NS::Usd_PrimFlagsPredicate&
+    diffWalkPredicate()
+    {
+        static const PXR_NS::Usd_PrimFlagsPredicate predicate = PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimAllPrimsPredicate);
+
+        return predicate;
+    }
+
+    std::vector<PXR_NS::UsdPrim>
+    diffChildren(const PXR_NS::UsdPrim& prim)
+    {
+        std::vector<PXR_NS::UsdPrim> children;
+
+        if (prim) {
+            for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(diffWalkPredicate())) {
+                children.push_back(child);
+            }
+        }
+
+        return children;
+    }
+
+    std::vector<PXR_NS::TfToken>
+    diffChildNames(const PXR_NS::UsdPrim& prim)
+    {
+        std::vector<PXR_NS::TfToken> names;
+
+        for (const PXR_NS::UsdPrim& child : diffChildren(prim)) {
+            names.push_back(child.GetName());
+        }
+
+        return names;
+    }
+
+    void
+    dropInstancingEntries(ScenePrimDiff* diff)
+    {
+        const std::string& instanceable = PXR_NS::SdfFieldKeys->Instanceable.GetString();
+        const auto dropped = [&instanceable](const ScenePrimDiff::Entry& entry) {
+            return entry.name.empty() && (entry.field == instanceable);
+        };
+
+        diff->entries.erase(std::remove_if(diff->entries.begin(), diff->entries.end(), dropped), diff->entries.end());
+    }
+
+    void
+    addPrimOrderEntry(SceneStageDiff* diff,
+                      const std::string& path)
+    {
+        if (diff->prims.empty() || (diff->prims.back().path != path)) {
+            SceneStageDiff::Prim prim;
+
+            prim.path = path;
+            prim.diff.presentA = true;
+            prim.diff.presentB = true;
+            diff->prims.push_back(std::move(prim));
+        }
+        std::vector<ScenePrimDiff::Entry>& entries = diff->prims.back().diff.entries;
+        ScenePrimDiff::Entry entry;
+
+        entry.kind = ScenePrimDiff::eChanged;
+        entry.field = "primOrder";
+        const auto isProperty = [](const ScenePrimDiff::Entry& other) {
+            return !other.name.empty();
+        };
+
+        entries.insert(std::find_if(entries.begin(), entries.end(), isProperty), std::move(entry));
+    }
+
+    struct StageDiffWalk {
+        PXR_NS::UsdStageRefPtr base;
+        PXR_NS::UsdStageRefPtr layer;
+        const SceneDiffTimes* times = nullptr;
+        const std::function<bool()>* aborted = nullptr;
+        SceneStageDiff* diff = nullptr;
+        // Whether anything differs under the instances of a Base prototype and a Layer prototype.
+        std::map<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>, bool> prototypesDiffer;
+        bool stopped = false;
+    };
+
+    void
+    walkStages(StageDiffWalk& walk,
+               const PXR_NS::UsdPrim& base,
+               const PXR_NS::UsdPrim& layer,
+               const PXR_NS::SdfPath& path)
+    {
+        if (*walk.aborted && (*walk.aborted)()) {
+            walk.stopped = true;
+
+            return;
+        }
+        const std::string pathString = path.GetString();
+
+        if (!path.IsAbsoluteRootPath()) {
+            SceneStageDiff::Prim prim;
+
+            prim.path = pathString;
+            diffPrim(walk.base, pathString, walk.layer, pathString, *walk.times, &prim.diff);
+            dropInstancingEntries(&prim.diff);
+            if (!prim.diff.entries.empty()) {
+                walk.diff->prims.push_back(std::move(prim));
+            }
+            if (!base || !layer || !layer.IsActive()) {
+                return;
+            }
+        }
+        std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath> prototypes;
+        const bool instances = base.IsInstance() && layer.IsInstance();
+        if (instances) {
+            prototypes = std::make_pair(base.GetPrototype().GetPath(), layer.GetPrototype().GetPath());
+            const auto found = walk.prototypesDiffer.find(prototypes);
+            if ((found != walk.prototypesDiffer.end()) && !found->second) {
+                return;
+            }
+        }
+        const std::size_t before = walk.diff->prims.size();
+        std::map<PXR_NS::TfToken, PXR_NS::UsdPrim> baseByName;
+        std::map<PXR_NS::TfToken, PXR_NS::UsdPrim> layerByName;
+        const std::vector<PXR_NS::UsdPrim> baseChildren = diffChildren(base);
+        const std::vector<PXR_NS::UsdPrim> layerChildren = diffChildren(layer);
+
+        for (const PXR_NS::UsdPrim& child : baseChildren) {
+            baseByName.emplace(child.GetName(), child);
+        }
+        for (const PXR_NS::UsdPrim& child : layerChildren) {
+            layerByName.emplace(child.GetName(), child);
+        }
+        std::vector<PXR_NS::TfToken> layerOrder;
+        std::vector<PXR_NS::TfToken> baseOrder;
+        for (const PXR_NS::UsdPrim& child : layerChildren) {
+            if (child.IsActive() || (baseByName.count(child.GetName()) != 0)) {
+                layerOrder.push_back(child.GetName());
+            }
+        }
+        for (const PXR_NS::UsdPrim& child : baseChildren) {
+            if (child.IsActive() || (layerByName.count(child.GetName()) != 0)) {
+                baseOrder.push_back(child.GetName());
+            }
+        }
+        const std::set<PXR_NS::TfToken> inLayer(layerOrder.begin(), layerOrder.end());
+        const std::set<PXR_NS::TfToken> inBase(baseOrder.begin(), baseOrder.end());
+
+        // Composition lists a prim's children from the weakest layer up, each stronger layer
+        // appending the names it adds, so a delta over Base gives this order without a primOrder.
+        std::vector<PXR_NS::TfToken> composedOrder;
+        for (const PXR_NS::TfToken& name : baseOrder) {
+            if (inLayer.count(name) != 0) {
+                composedOrder.push_back(name);
+            }
+        }
+        for (const PXR_NS::TfToken& name : layerOrder) {
+            if (inBase.count(name) == 0) {
+                composedOrder.push_back(name);
+            }
+        }
+        const bool reordered = (composedOrder != layerOrder);
+        if (reordered) {
+            addPrimOrderEntry(walk.diff, pathString);
+        }
+        for (const PXR_NS::TfToken& name : layerOrder) {
+            const auto found = baseByName.find(name);
+            walkStages(walk, (found != baseByName.end()) ? found->second : PXR_NS::UsdPrim(), layerByName[name], path.AppendChild(name));
+            if (walk.stopped) {
+                return;
+            }
+        }
+        for (const PXR_NS::TfToken& name : baseOrder) {
+            if (inLayer.count(name) == 0) {
+                walkStages(walk, baseByName[name], PXR_NS::UsdPrim(), path.AppendChild(name));
+                if (walk.stopped) {
+                    return;
+                }
+            }
+        }
+        if (instances) {
+            walk.prototypesDiffer[prototypes] = reordered || (walk.diff->prims.size() != before);
+        }
+    } // walkStages
+
+    std::vector<std::string>
+    differingStageFields(const SceneMetadata& base,
+                         const SceneMetadata& layer)
+    {
+        std::vector<std::string> fields;
+
+        if (base.upAxis != layer.upAxis) {
+            fields.push_back(PXR_NS::UsdGeomTokens->upAxis.GetString());
+        }
+        if (base.metersPerUnit != layer.metersPerUnit) {
+            fields.push_back(PXR_NS::UsdGeomTokens->metersPerUnit.GetString());
+        }
+        if (base.timeCodesPerSecond != layer.timeCodesPerSecond) {
+            fields.push_back(PXR_NS::SdfFieldKeys->TimeCodesPerSecond.GetString());
+        }
+        if (base.defaultPrim != layer.defaultPrim) {
+            fields.push_back(PXR_NS::SdfFieldKeys->DefaultPrim.GetString());
+        }
+        if (base.renderSettingsPrimPath != layer.renderSettingsPrimPath) {
+            fields.push_back(PXR_NS::UsdRenderTokens->renderSettingsPrimPath.GetString());
+        }
+
+        return fields;
+    }
+} // anonymous namespace
+
+bool
+diffStages(const PXR_NS::UsdStageRefPtr& base,
+           const PXR_NS::UsdStageRefPtr& layer,
+           const SceneDiffTimes& times,
+           const std::function<bool()>& aborted,
+           SceneStageDiff* diff)
+{
+    *diff = SceneStageDiff();
+    if (!base || !layer) {
+        return false;
+    }
+    if (get_pointer(base) == get_pointer(layer)) {
+        return true;
+    }
+    diff->stageFields = differingStageFields(readLayerMetadata(PXR_NS::SdfLayerRefPtr(base->GetRootLayer()), SceneMetadata()),
+                                             readLayerMetadata(PXR_NS::SdfLayerRefPtr(layer->GetRootLayer()), SceneMetadata()));
+
+    StageDiffWalk walk;
+    walk.base = base;
+    walk.layer = layer;
+    walk.times = &times;
+    walk.aborted = &aborted;
+    walk.diff = diff;
+    walkStages(walk, base->GetPseudoRoot(), layer->GetPseudoRoot(), PXR_NS::SdfPath::AbsoluteRootPath());
+
+    return !walk.stopped;
+}
+
+namespace {
+    std::string
+    cannotRemoveWarning(const std::string& field,
+                        const std::string& path)
+    {
+        return field + " on " + path + " cannot be removed by a layer";
+    }
+
+    struct DeltaWriter {
+        PXR_NS::UsdStageRefPtr base;
+        PXR_NS::UsdStageRefPtr layerStage;
+        const SceneDiffTimes* times = nullptr;
+        PXR_NS::SdfLayerRefPtr layer;
+        std::vector<std::string>* warnings = nullptr;
+        const std::function<bool()>* aborted = nullptr;
+        std::set<PXR_NS::SdfPath> deinstanced;
+
+        void warn(const std::string& warning) const
+        {
+            if (warnings) {
+                warnings->push_back(warning);
+            }
+        }
+
+        bool stop() const
+        {
+            return *aborted && (*aborted)();
+        }
+    };
+
+    // Opinions under an instance are ignored while it stays one, since its descendants come from
+    // the prototype, which the instance's own layer stack does not author.
+    void
+    deinstanceAround(DeltaWriter& writer,
+                     const PXR_NS::SdfPath& path,
+                     bool includeSelf)
+    {
+        const PXR_NS::SdfPath start = includeSelf ? path : path.GetParentPath();
+        const PXR_NS::UsdPrim startPrim = writer.base->GetPrimAtPath(start);
+
+        if (!startPrim || (!startPrim.IsInstance() && !startPrim.IsInstanceProxy())) {
+            return;
+        }
+        std::vector<PXR_NS::SdfPath> instances;
+        for (PXR_NS::SdfPath ancestor = start; ancestor.IsPrimPath(); ancestor = ancestor.GetParentPath()) {
+            const PXR_NS::UsdPrim prim = writer.base->GetPrimAtPath(ancestor);
+            if (prim && prim.IsInstance() && (writer.deinstanced.count(ancestor) == 0)) {
+                instances.push_back(ancestor);
+            }
+        }
+        for (auto it = instances.rbegin(); it != instances.rend(); ++it) {
+            writer.deinstanced.insert(*it);
+            const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(writer.layer, *it);
+            if (spec) {
+                spec->SetInstanceable(false);
+                writer.warn("Instance " + it->GetString() + " is written as a plain prim, since prims inside it differ");
+            } else {
+                writer.warn(it->GetString() + " cannot be written to the layer");
+            }
+        }
+    }
+
+    bool
+    writeSubtree(DeltaWriter& writer,
+                 ComposedCopy::Copier& copier,
+                 const PXR_NS::UsdPrim& root)
+    {
+        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root, diffWalkPredicate())) {
+            if (writer.stop()) {
+                return false;
+            }
+            if (!copier.copyPrim(prim, prim.GetPath())) {
+                writer.warn(copier.failedPath().GetString() + " cannot be written to the layer");
+                continue;
+            }
+            if (prim.GetSpecifier() != PXR_NS::SdfSpecifierDef) {
+                const PXR_NS::SdfPrimSpecHandle spec = writer.layer->GetPrimAtPath(prim.GetPath());
+                if (spec) {
+                    spec->SetSpecifier(prim.GetSpecifier());
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // The specs of object's opinions, strongest first.
+    std::vector<PXR_NS::SdfSpecHandle>
+    opinionStack(const PXR_NS::UsdObject& object)
+    {
+        std::vector<PXR_NS::SdfSpecHandle> stack;
+
+        if (object.Is<PXR_NS::UsdPrim>()) {
+            for (const PXR_NS::SdfPrimSpecHandle& spec : object.As<PXR_NS::UsdPrim>().GetPrimStack()) {
+                stack.push_back(spec);
+            }
+        } else if (object.Is<PXR_NS::UsdProperty>()) {
+            for (const PXR_NS::SdfPropertySpecHandle& spec : object.As<PXR_NS::UsdProperty>().GetPropertyStack()) {
+                stack.push_back(spec);
+            }
+        }
+
+        return stack;
+    }
+
+    /**
+     * @brief value, found at keyPath inside the composed metadata of key, with its relative asset
+     * paths made absolute against the layer of the strongest opinion holding it. Each entry of a
+     * dictionary is anchored on its own, since the entries merge from different layers.
+     **/
+    PXR_NS::VtValue
+    anchorMetadata(const PXR_NS::VtValue& value,
+                   const PXR_NS::TfToken& key,
+                   const std::vector<PXR_NS::SdfSpecHandle>& stack,
+                   std::vector<std::string>* keyPath)
+    {
+        if (value.IsHolding<PXR_NS::VtDictionary>()) {
+            PXR_NS::VtDictionary dictionary = value.UncheckedGet<PXR_NS::VtDictionary>();
+            for (auto& item : dictionary) {
+                keyPath->push_back(item.first);
+                item.second = anchorMetadata(item.second, key, stack, keyPath);
+                keyPath->pop_back();
+            }
+
+            return PXR_NS::VtValue(dictionary);
+        }
+        if (!value.IsHolding<PXR_NS::SdfAssetPath>() && !value.IsHolding<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>()) {
+            return value;
+        }
+        for (const PXR_NS::SdfSpecHandle& spec : stack) {
+            if (!spec || !spec->HasInfo(key)) {
+                continue;
+            }
+            PXR_NS::VtValue opinion = spec->GetInfo(key);
+            bool found = true;
+            for (const std::string& entry : *keyPath) {
+                if (!opinion.IsHolding<PXR_NS::VtDictionary>()) {
+                    found = false;
+                    break;
+                }
+                const PXR_NS::VtDictionary& dictionary = opinion.UncheckedGet<PXR_NS::VtDictionary>();
+                const auto inner = dictionary.find(entry);
+                if (inner == dictionary.end()) {
+                    found = false;
+                    break;
+                }
+                PXR_NS::VtValue next = inner->second;
+                opinion.Swap(next);
+            }
+            if (found) {
+                return ComposedCopy::anchorAssets(value, spec->GetLayer());
+            }
+        }
+
+        return value;
+    }
+
+    // Writes Layer's metadata value for key, warning about dictionary keys only Base has, since a
+    // dictionary opinion merges with the weaker ones rather than replacing them.
+    void
+    writeMetadata(DeltaWriter& writer,
+                  const PXR_NS::UsdObject& base,
+                  const PXR_NS::UsdObject& layer,
+                  const PXR_NS::TfToken& key,
+                  const PXR_NS::SdfSpecHandle& spec,
+                  const std::string& label)
+    {
+        if (!spec->GetSchema().IsValidFieldForSpec(key, spec->GetSpecType())) {
+            return;
+        }
+        PXR_NS::VtValue value;
+        if (!layer.GetMetadata(key, &value)) {
+            return;
+        }
+        std::vector<std::string> keyPath;
+        spec->SetInfo(key, anchorMetadata(value, key, opinionStack(layer), &keyPath));
+
+        PXR_NS::VtValue baseValue;
+        if (base && base.GetMetadata(key, &baseValue) && baseValue.IsHolding<PXR_NS::VtDictionary>() && value.IsHolding<PXR_NS::VtDictionary>()) {
+            const PXR_NS::VtDictionary& layerDictionary = value.UncheckedGet<PXR_NS::VtDictionary>();
+            for (const auto& item : baseValue.UncheckedGet<PXR_NS::VtDictionary>()) {
+                if (layerDictionary.find(item.first) == layerDictionary.end()) {
+                    writer.warn(cannotRemoveWarning(key.GetString() + ":" + item.first, label));
+                }
+            }
+        }
+    }
+
+    void
+    winningAnchors(const PXR_NS::UsdAttribute& attribute,
+                   PXR_NS::SdfLayerHandle* defaultAnchor,
+                   PXR_NS::SdfLayerHandle* samplesAnchor)
+    {
+        for (const PXR_NS::SdfPropertySpecHandle& opinion : attribute.GetPropertyStack()) {
+            if (!*defaultAnchor && opinion->HasDefaultValue()) {
+                *defaultAnchor = opinion->GetLayer();
+            }
+            if (!*samplesAnchor && (opinion->GetLayer()->GetNumTimeSamplesForPath(opinion->GetPath()) > 0)) {
+                *samplesAnchor = opinion->GetLayer();
+            }
+        }
+    }
+
+    // A default in a stronger layer hides the time samples of weaker ones, so an animated side
+    // always gets samples written alongside any default.
+    void
+    writeAttributeValues(DeltaWriter& writer,
+                         const PXR_NS::UsdAttribute& base,
+                         const PXR_NS::UsdAttribute& layer,
+                         const PXR_NS::SdfAttributeSpecHandle& spec,
+                         bool writeDefault)
+    {
+        PXR_NS::SdfLayerHandle defaultAnchor;
+        PXR_NS::SdfLayerHandle samplesAnchor;
+
+        winningAnchors(layer, &defaultAnchor, &samplesAnchor);
+        if (writeDefault) {
+            PXR_NS::VtValue value;
+            spec->SetDefaultValue(layer.Get(&value, PXR_NS::UsdTimeCode::Default()) ? ComposedCopy::anchorAssets(value, defaultAnchor) : PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
+        }
+        if (!resolvesOverTime(base) && !resolvesOverTime(layer)) {
+            return;
+        }
+        std::vector<double> timeCodes = diffTimeCodes(base, layer, *writer.times);
+        if (timeCodes.empty()) {
+            std::vector<double> authored;
+            base.GetTimeSamples(&authored);
+            timeCodes = authored;
+            authored.clear();
+            layer.GetTimeSamples(&authored);
+            timeCodes.insert(timeCodes.end(), authored.begin(), authored.end());
+            std::sort(timeCodes.begin(), timeCodes.end());
+            timeCodes.erase(std::unique(timeCodes.begin(), timeCodes.end()), timeCodes.end());
+        }
+        if (!samplesAnchor) {
+            samplesAnchor = defaultAnchor;
+        }
+        for (double timeCode : timeCodes) {
+            PXR_NS::VtValue value;
+            writer.layer->SetTimeSample(spec->GetPath(), timeCode, layer.Get(&value, PXR_NS::UsdTimeCode(timeCode)) ? ComposedCopy::anchorAssets(value, samplesAnchor) : PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
+        }
+    }
+
+    PXR_NS::SdfAttributeSpecHandle
+    attributeSpecFor(DeltaWriter& writer,
+                     const PXR_NS::SdfPrimSpecHandle& primSpec,
+                     const PXR_NS::UsdAttribute& attribute)
+    {
+        const PXR_NS::SdfAttributeSpecHandle existing = writer.layer->GetAttributeAtPath(primSpec->GetPath().AppendProperty(attribute.GetName()));
+
+        if (existing) {
+            return existing;
+        }
+
+        return PXR_NS::SdfAttributeSpec::New(primSpec, attribute.GetName().GetString(), attribute.GetTypeName(), attribute.GetVariability(), attribute.IsCustom());
+    }
+
+    PXR_NS::SdfRelationshipSpecHandle
+    relationshipSpecFor(DeltaWriter& writer,
+                        const PXR_NS::SdfPrimSpecHandle& primSpec,
+                        const PXR_NS::UsdRelationship& relationship)
+    {
+        const PXR_NS::SdfRelationshipSpecHandle existing = writer.layer->GetRelationshipAtPath(primSpec->GetPath().AppendProperty(relationship.GetName()));
+
+        if (existing) {
+            return existing;
+        }
+
+        return PXR_NS::SdfRelationshipSpec::New(primSpec, relationship.GetName().GetString(), relationship.IsCustom());
+    }
+
+    bool
+    isPropertyMetadataWritten(const std::string& field)
+    {
+        static const std::set<std::string> handled = {
+            "",
+            "default",
+            "timeSamples",
+            "typeName",
+            "targets",
+            "connections",
+            "propertyType",
+            "custom",
+            "variability",
+        };
+
+        return handled.count(field) == 0;
+    }
+
+    void
+    writeProperty(DeltaWriter& writer,
+                  ComposedCopy::Copier& copier,
+                  const PXR_NS::SdfPrimSpecHandle& primSpec,
+                  const PXR_NS::UsdPrim& basePrim,
+                  const PXR_NS::UsdPrim& layerPrim,
+                  const std::string& name,
+                  const std::vector<const ScenePrimDiff::Entry*>& entries)
+    {
+        const PXR_NS::TfToken token(name);
+        const PXR_NS::UsdProperty base = basePrim.GetProperty(token);
+        const PXR_NS::UsdProperty layer = layerPrim.GetProperty(token);
+        const std::string label = primSpec->GetPath().AppendProperty(token).GetString();
+        std::set<std::string> fields;
+
+        for (const ScenePrimDiff::Entry* entry : entries) {
+            if (entry->field.empty()) {
+                if (entry->kind == ScenePrimDiff::eAdded) {
+                    // A property only a type's schema gives already composes from the written type.
+                    if (layer.IsAuthored() && !copier.copyProperty(layer, primSpec)) {
+                        writer.warn(copier.failedPath().GetString() + " cannot be written to the layer");
+                    }
+                } else if (base.IsAuthored()) {
+                    if (base.Is<PXR_NS::UsdAttribute>()) {
+                        const PXR_NS::SdfAttributeSpecHandle spec = attributeSpecFor(writer, primSpec, base.As<PXR_NS::UsdAttribute>());
+                        if (spec) {
+                            spec->SetDefaultValue(PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
+                        }
+                    } else {
+                        const PXR_NS::SdfRelationshipSpecHandle spec = relationshipSpecFor(writer, primSpec, base.As<PXR_NS::UsdRelationship>());
+                        if (spec) {
+                            spec->GetTargetPathList().ClearEditsAndMakeExplicit();
+                        }
+                    }
+                }
+
+                return;
+            }
+            fields.insert(entry->field);
+            if ((entry->kind == ScenePrimDiff::eRemoved) && isPropertyMetadataWritten(entry->field)) {
+                writer.warn(cannotRemoveWarning(entry->field, label));
+            }
+        }
+        if (fields.count("propertyType") != 0) {
+            writer.warn("propertyType on " + label + " cannot be changed by a layer");
+
+            return;
+        }
+        PXR_NS::SdfSpecHandle spec;
+        if (layer.Is<PXR_NS::UsdAttribute>()) {
+            const PXR_NS::UsdAttribute attribute = layer.As<PXR_NS::UsdAttribute>();
+            const PXR_NS::SdfAttributeSpecHandle attributeSpec = attributeSpecFor(writer, primSpec, attribute);
+            if (!attributeSpec) {
+                writer.warn(label + " cannot be written to the layer");
+
+                return;
+            }
+            const bool typeChanged = (fields.count("typeName") != 0);
+            if (typeChanged || (fields.count("default") != 0) || (fields.count("timeSamples") != 0)) {
+                writeAttributeValues(writer, base.As<PXR_NS::UsdAttribute>(), attribute, attributeSpec, typeChanged || (fields.count("default") != 0));
+            }
+            if (fields.count("connections") != 0) {
+                PXR_NS::SdfPathVector sources;
+                attribute.GetConnections(&sources);
+                attributeSpec->GetConnectionPathList().ClearEditsAndMakeExplicit();
+                attributeSpec->GetConnectionPathList().GetExplicitItems() = sources;
+            }
+            spec = attributeSpec;
+        } else {
+            const PXR_NS::UsdRelationship relationship = layer.As<PXR_NS::UsdRelationship>();
+            const PXR_NS::SdfRelationshipSpecHandle relationshipSpec = relationshipSpecFor(writer, primSpec, relationship);
+            if (!relationshipSpec) {
+                writer.warn(label + " cannot be written to the layer");
+
+                return;
+            }
+            if (fields.count("targets") != 0) {
+                PXR_NS::SdfPathVector targets;
+                relationship.GetTargets(&targets);
+                relationshipSpec->GetTargetPathList().ClearEditsAndMakeExplicit();
+                relationshipSpec->GetTargetPathList().GetExplicitItems() = targets;
+            }
+            spec = relationshipSpec;
+        }
+        for (const ScenePrimDiff::Entry* entry : entries) {
+            if ((entry->kind != ScenePrimDiff::eRemoved) && isPropertyMetadataWritten(entry->field)) {
+                writeMetadata(writer, base, layer, PXR_NS::TfToken(entry->field), spec, label);
+            }
+        }
+    } // writeProperty
+
+    void
+    writeChangedPrim(DeltaWriter& writer,
+                     ComposedCopy::Copier& copier,
+                     const PXR_NS::SdfPath& path,
+                     const ScenePrimDiff& diff)
+    {
+        const PXR_NS::UsdPrim basePrim = writer.base->GetPrimAtPath(path);
+        const PXR_NS::UsdPrim layerPrim = writer.layerStage->GetPrimAtPath(path);
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(writer.layer, path);
+        const std::string label = path.GetString();
+
+        if (!basePrim || !layerPrim || !spec) {
+            writer.warn(label + " cannot be written to the layer");
+
+            return;
+        }
+        std::map<std::string, std::vector<const ScenePrimDiff::Entry*>> properties;
+        for (const ScenePrimDiff::Entry& entry : diff.entries) {
+            if (!entry.name.empty()) {
+                properties[entry.name].push_back(&entry);
+                continue;
+            }
+            if (entry.field == "typeName") {
+                if (layerPrim.GetTypeName().IsEmpty()) {
+                    writer.warn(cannotRemoveWarning(entry.field, label));
+                } else {
+                    spec->SetTypeName(layerPrim.GetTypeName().GetString());
+                }
+            } else if (entry.field == "specifier") {
+                if (layerPrim.GetSpecifier() == PXR_NS::SdfSpecifierOver) {
+                    writer.warn(cannotRemoveWarning(entry.field, label));
+                } else {
+                    spec->SetSpecifier(layerPrim.GetSpecifier());
+                }
+            } else if (entry.field == "active") {
+                spec->SetActive(layerPrim.IsActive());
+            } else if (entry.field == "primOrder") {
+                spec->SetNameChildrenOrder(diffChildNames(layerPrim));
+            } else if (entry.field == PXR_NS::UsdTokens->apiSchemas.GetString()) {
+                PXR_NS::SdfTokenListOp schemas;
+                schemas.SetExplicitItems(layerPrim.GetAppliedSchemas());
+                spec->SetInfo(PXR_NS::UsdTokens->apiSchemas, PXR_NS::VtValue(schemas));
+            } else if (entry.kind == ScenePrimDiff::eRemoved) {
+                writer.warn(cannotRemoveWarning(entry.field, label));
+            } else {
+                writeMetadata(writer, basePrim, layerPrim, PXR_NS::TfToken(entry.field), spec, label);
+            }
+        }
+        for (const auto& property : properties) {
+            writeProperty(writer, copier, spec, basePrim, layerPrim, property.first, property.second);
+        }
+    } // writeChangedPrim
+} // anonymous namespace
+
+bool
+authorDelta(const PXR_NS::UsdStageRefPtr& base,
+            const PXR_NS::UsdStageRefPtr& layerStage,
+            const SceneStageDiff& diff,
+            const SceneDiffTimes& times,
+            const PXR_NS::SdfLayerRefPtr& layer,
+            std::vector<std::string>* warnings,
+            const std::function<bool()>& aborted)
+{
+    if (!base || !layerStage || !layer) {
+        return false;
+    }
+    DeltaWriter writer;
+    writer.base = base;
+    writer.layerStage = layerStage;
+    writer.times = &times;
+    writer.layer = layer;
+    writer.warnings = warnings;
+    writer.aborted = &aborted;
+
+    // The delta's opinions are expressed in Layer's units, so a reader needs its up axis and
+    // meters per unit even when Base's match.
+    const SceneMetadata layerMetadata = readLayerMetadata(PXR_NS::SdfLayerRefPtr(layerStage->GetRootLayer()), SceneMetadata());
+    if (!diff.stageFields.empty()) {
+        const SceneMetadata baseMetadata = readLayerMetadata(PXR_NS::SdfLayerRefPtr(base->GetRootLayer()), SceneMetadata());
+        writeRootMetadata(layer, layerMetadata, &baseMetadata);
+    }
+    const PXR_NS::SdfPath& rootPath = PXR_NS::SdfPath::AbsoluteRootPath();
+    layer->SetField(rootPath, PXR_NS::UsdGeomTokens->upAxis,
+                    (layerMetadata.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
+    layer->SetField(rootPath, PXR_NS::UsdGeomTokens->metersPerUnit, layerMetadata.metersPerUnit);
+
+    ComposedCopy::Copier copier(layer);
+    PXR_NS::SdfChangeBlock changeBlock;
+    for (const SceneStageDiff::Prim& prim : diff.prims) {
+        if (writer.stop()) {
+            return false;
+        }
+        const PXR_NS::SdfPath path(prim.path);
+        if (path.IsAbsoluteRootPath()) {
+            layer->SetRootPrimOrder(diffChildNames(layerStage->GetPseudoRoot()));
+            continue;
+        }
+        if (!path.IsAbsolutePath() || !path.IsPrimPath()) {
+            continue;
+        }
+        const bool reordered = std::any_of(prim.diff.entries.begin(), prim.diff.entries.end(), [](const ScenePrimDiff::Entry& entry) {
+            return entry.name.empty() && (entry.field == "primOrder");
+        });
+        deinstanceAround(writer, path, reordered);
+        if (prim.diff.presentB && !prim.diff.presentA) {
+            if (!writeSubtree(writer, copier, layerStage->GetPrimAtPath(path))) {
+                return false;
+            }
+        } else if (prim.diff.presentA && !prim.diff.presentB) {
+            const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, path);
+            if (spec) {
+                spec->SetActive(false);
+            } else {
+                writer.warn(prim.path + " cannot be written to the layer");
+            }
+        } else if (prim.diff.presentA && prim.diff.presentB) {
+            writeChangedPrim(writer, copier, path, prim.diff);
+        }
+    }
+
+    return true;
+} // authorDelta
 
 NodePtr
 authoringNodeOf(const PXR_NS::UsdAttribute& attribute,
@@ -3833,11 +5617,324 @@ readAttribute(const SceneStage& stage,
     }
     const PXR_NS::UsdTimeCode time(frameToTimeCode(stage.getPayload(), frame, framesPerSecond));
 
+    const PXR_NS::UsdResolveInfo resolveInfo = usdAttribute.GetResolveInfo(time);
+
     attribute->typeName = usdAttribute.GetTypeName().GetAsToken().GetString();
     usdAttribute.Get(&attribute->value, time);
-    attribute->source = valueSourceOf(usdAttribute.GetResolveInfo(time).GetSource());
+    attribute->source = valueSourceOf(resolveInfo.GetSource());
+    // ValueIsBlocked() sees only a blocked default; a block among the samples resolves to them,
+    // with no value at the times it covers.
+    attribute->blocked = resolveInfo.ValueIsBlocked()
+        || (attribute->value.IsEmpty() && ((attribute->source == eSceneValueSourceTimeSamples) || (attribute->source == eSceneValueSourceValueClips)));
     attribute->author.node = authoringNodeOf(usdAttribute, time, &attribute->author.layerIdentifier);
     attribute->author.schemaFallback = (attribute->source == eSceneValueSourceFallback);
+
+    return true;
+}
+
+namespace {
+    PXR_NS::TfTokenVector
+    boundPurposes()
+    {
+        return { PXR_NS::UsdGeomTokens->default_, PXR_NS::UsdGeomTokens->render };
+    }
+
+    double
+    timeCodeToFrame(const ScenePayload& payload,
+                    double timeCode,
+                    double framesPerSecond)
+    {
+        const double timeCodesPerSecond = payload.getMetadata().timeCodesPerSecond;
+
+        if ((framesPerSecond <= 0.) || (timeCodesPerSecond <= 0.)) {
+            return timeCode;
+        }
+
+        return timeCode * framesPerSecond / timeCodesPerSecond;
+    }
+} // anonymous namespace
+
+bool
+readComputed(const SceneStage& stage,
+             const std::string& primPath,
+             double frame,
+             double framesPerSecond,
+             SceneComputedValue which,
+             ScenePrimAttribute* attribute)
+{
+    const PXR_NS::UsdPrim prim = primAt(stage, primPath);
+
+    if (!prim) {
+        return false;
+    }
+    const PXR_NS::UsdTimeCode time(frameToTimeCode(stage.getPayload(), frame, framesPerSecond));
+    const bool xformable = prim.IsA<PXR_NS::UsdGeomXformable>();
+    const bool imageable = prim.IsA<PXR_NS::UsdGeomImageable>();
+
+    *attribute = ScenePrimAttribute();
+    attribute->source = eSceneValueSourceComputed;
+    switch (which) {
+    case eSceneComputedWorldTransform: {
+        if (!xformable) {
+            return false;
+        }
+        PXR_NS::UsdGeomXformCache cache(time);
+        attribute->typeName = "matrix4d";
+        attribute->value = PXR_NS::VtValue(cache.GetLocalToWorldTransform(prim));
+
+        return true;
+    }
+    case eSceneComputedLocalTransform: {
+        if (!xformable) {
+            return false;
+        }
+        PXR_NS::UsdGeomXformCache cache(time);
+        bool resetsXformStack = false;
+        attribute->typeName = "matrix4d";
+        attribute->value = PXR_NS::VtValue(cache.GetLocalTransformation(prim, &resetsXformStack));
+
+        return true;
+    }
+    case eSceneComputedVisibility:
+        if (!imageable) {
+            return false;
+        }
+        attribute->typeName = "token";
+        attribute->value = PXR_NS::VtValue(PXR_NS::UsdGeomImageable(prim).ComputeVisibility(time));
+
+        return true;
+    case eSceneComputedPurpose:
+        if (!imageable) {
+            return false;
+        }
+        attribute->typeName = "token";
+        attribute->value = PXR_NS::VtValue(PXR_NS::UsdGeomImageable(prim).ComputePurpose());
+
+        return true;
+    case eSceneComputedMaterialAllPurposes:
+    case eSceneComputedMaterialPreview: {
+        if (!imageable) {
+            return false;
+        }
+        const PXR_NS::TfToken purpose = (which == eSceneComputedMaterialPreview) ? PXR_NS::UsdShadeTokens->preview : PXR_NS::UsdShadeTokens->allPurpose;
+        PXR_NS::UsdRelationship binding;
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(purpose, &binding);
+        attribute->typeName = "string";
+        attribute->value = PXR_NS::VtValue(material ? material.GetPath().GetString() : std::string());
+        if (material && binding) {
+            attribute->author = authorOfLayer(targetsLayer(binding), false);
+        }
+
+        return true;
+    }
+    }
+
+    return false;
+}
+
+bool
+mayHaveBounds(const SceneStage& stage,
+              const std::string& primPath)
+{
+    const PXR_NS::UsdPrim prim = primAt(stage, primPath);
+
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomXformable>()) {
+        return false;
+    }
+    if (prim.IsA<PXR_NS::UsdGeomBoundable>() || isUnloadedPayload(prim) || PXR_NS::UsdGeomModelAPI(prim).GetExtentsHintAttr().HasAuthoredValue()) {
+        return true;
+    }
+    const auto children = prim.GetFilteredChildren(PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+
+    return children.begin() != children.end();
+}
+
+namespace {
+    // The bound cache keeps what it completed, so computing the subtrees one at a time first lets
+    // a cancel land between them, and the prim's own bound then only sums them.
+    const int kBoundWarmDepth = 2;
+    const int kBoundWarmCalls = 4096;
+
+    bool
+    warmBounds(PXR_NS::UsdGeomBBoxCache* cache,
+               const PXR_NS::UsdPrim& prim,
+               int depth,
+               int* calls,
+               const std::function<bool()>& cancelled)
+    {
+        if (depth > 0) {
+            for (const PXR_NS::UsdPrim& child : prim.GetFilteredChildren(PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate))) {
+                if (cancelled()) {
+                    return false;
+                }
+                if (*calls >= kBoundWarmCalls) {
+                    break;
+                }
+                if (!warmBounds(cache, child, depth - 1, calls, cancelled)) {
+                    return false;
+                }
+            }
+        }
+        if (cancelled()) {
+            return false;
+        }
+        ++*calls;
+        cache->ComputeUntransformedBound(prim);
+
+        return true;
+    }
+
+    const std::size_t kPayloadWalkPollEvery = 1024;
+
+    // Load rules alone cannot tell, as they name paths whether or not a payload sits there. Each
+    // prototype is walked once rather than through every instance proxy of it.
+    bool
+    findUnloadedPayloadBelow(const PXR_NS::UsdPrim& prim,
+                             const std::function<bool()>& cancelled,
+                             bool* found)
+    {
+        *found = false;
+        if (prim.GetStage()->GetLoadRules().IsLoadedWithAllDescendants(prim.GetPath())) {
+            return true;
+        }
+        const PXR_NS::Usd_PrimFlagsPredicate predicate = PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract;
+        std::vector<PXR_NS::UsdPrim> roots { prim.IsInstanceProxy() ? prim.GetPrimInPrototype() : prim };
+        std::set<PXR_NS::SdfPath> prototypes;
+        std::size_t visited = 0;
+
+        while (!roots.empty()) {
+            const PXR_NS::UsdPrim root = roots.back();
+            roots.pop_back();
+            for (const PXR_NS::UsdPrim& below : PXR_NS::UsdPrimRange(root, predicate)) {
+                if (((++visited % kPayloadWalkPollEvery) == 0) && cancelled()) {
+                    return false;
+                }
+                if (isUnloadedPayload(below)) {
+                    *found = true;
+
+                    return true;
+                }
+                if (below.IsInstance()) {
+                    const PXR_NS::UsdPrim prototype = below.GetPrototype();
+                    if (prototype && prototypes.insert(prototype.GetPath()).second) {
+                        roots.push_back(prototype);
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+} // anonymous namespace
+
+bool
+computeBounds(const PXR_NS::UsdStageRefPtr& stage,
+              const std::string& primPath,
+              double timeCode,
+              const std::function<bool()>& cancelled,
+              SceneComputedBounds* bounds)
+{
+    *bounds = SceneComputedBounds();
+    const PXR_NS::UsdPrim prim = (stage && PXR_NS::SdfPath::IsValidPathString(primPath)) ? stage->GetPrimAtPath(PXR_NS::SdfPath(primPath)) : PXR_NS::UsdPrim();
+
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomXformable>()) {
+        return !cancelled();
+    }
+    PXR_NS::UsdGeomBBoxCache cache(PXR_NS::UsdTimeCode(timeCode), boundPurposes(), /*useExtentsHint*/ true);
+    int calls = 0;
+
+    if (!warmBounds(&cache, prim, kBoundWarmDepth, &calls, cancelled)) {
+        return false;
+    }
+    const PXR_NS::GfRange3d local = cache.ComputeUntransformedBound(prim).ComputeAlignedRange();
+    if (local.IsEmpty()) {
+        return !cancelled();
+    }
+    if (cancelled()) {
+        return false;
+    }
+    const PXR_NS::GfRange3d world = cache.ComputeWorldBound(prim).ComputeAlignedRange();
+    if (!findUnloadedPayloadBelow(prim, cancelled, &bounds->loadedPrimsOnly)) {
+        return false;
+    }
+    bounds->local = local;
+    bounds->world = world;
+
+    return true;
+}
+
+bool
+decomposeTransform(const PXR_NS::VtValue& value,
+                   PXR_NS::VtValue* translate,
+                   PXR_NS::VtValue* rotate,
+                   PXR_NS::VtValue* scale)
+{
+    if (!value.IsHolding<PXR_NS::GfMatrix4d>()) {
+        return false;
+    }
+    const PXR_NS::GfMatrix4d& matrix = value.UncheckedGet<PXR_NS::GfMatrix4d>();
+    // M = r * s * r^T * u * t: u is the rotation, r * s * r^T the stretch, whose diagonal is the
+    // scale once the shear it also holds is dropped.
+    PXR_NS::GfMatrix4d r, u, p;
+    PXR_NS::GfVec3d s, t;
+
+    *translate = PXR_NS::VtValue(matrix.ExtractTranslation());
+    if (!matrix.Factor(&r, &s, &u, &t, &p)) {
+        *rotate = PXR_NS::VtValue();
+        *scale = PXR_NS::VtValue();
+
+        return true;
+    }
+    const PXR_NS::GfMatrix4d stretch = r * PXR_NS::GfMatrix4d(1.).SetScale(s) * r.GetTranspose();
+    // Decompose() takes the axis applied last first, and XYZ applies X first.
+    const PXR_NS::GfVec3d angles = u.ExtractRotation().Decompose(PXR_NS::GfVec3d::ZAxis(), PXR_NS::GfVec3d::YAxis(), PXR_NS::GfVec3d::XAxis());
+
+    *rotate = PXR_NS::VtValue(PXR_NS::GfVec3d(angles[2], angles[1], angles[0]));
+    *scale = PXR_NS::VtValue(PXR_NS::GfVec3d(stretch[0][0], stretch[1][1], stretch[2][2]));
+
+    return true;
+}
+
+std::vector<double>
+getTimeSampleCodes(const SceneStage& stage,
+                   const std::string& primPath,
+                   const std::string& name)
+{
+    std::vector<double> timeCodes;
+    const PXR_NS::UsdPrim prim = primAt(stage, primPath);
+    const PXR_NS::UsdAttribute usdAttribute = prim ? prim.GetAttribute(PXR_NS::TfToken(name)) : PXR_NS::UsdAttribute();
+
+    if (usdAttribute.IsDefined()) {
+        usdAttribute.GetTimeSamples(&timeCodes);
+    }
+
+    return timeCodes;
+}
+
+bool
+readTimeSamples(const SceneStage& stage,
+                const std::string& primPath,
+                const std::string& name,
+                const std::vector<double>& timeCodes,
+                double framesPerSecond,
+                std::vector<SceneTimeSample>* samples)
+{
+    const PXR_NS::UsdPrim prim = primAt(stage, primPath);
+    const PXR_NS::UsdAttribute usdAttribute = prim ? prim.GetAttribute(PXR_NS::TfToken(name)) : PXR_NS::UsdAttribute();
+
+    if (!usdAttribute.IsDefined()) {
+        return false;
+    }
+    samples->reserve(samples->size() + timeCodes.size());
+    for (double timeCode : timeCodes) {
+        const PXR_NS::UsdTimeCode time(timeCode);
+        SceneTimeSample sample;
+        sample.timeCode = timeCode;
+        sample.frame = timeCodeToFrame(stage.getPayload(), timeCode, framesPerSecond);
+        usdAttribute.Get(&sample.value, time);
+        sample.source = valueSourceOf(usdAttribute.GetResolveInfo(time).GetSource());
+        samples->push_back(std::move(sample));
+    }
 
     return true;
 }
@@ -3903,6 +6000,36 @@ readMetadata(const SceneStage& stage,
         metadata->prototypePath = prim.GetPrototype().GetPath().GetString();
     } else if (prim.IsInstanceProxy()) {
         metadata->prototypePath = prim.GetPrimInPrototype().GetPath().GetString();
+    }
+
+    return true;
+}
+
+bool
+readPropertyMetadata(const SceneStage& stage,
+                     const std::string& primPath,
+                     const std::string& name,
+                     ScenePrimMetadata* metadata)
+{
+    const PXR_NS::UsdPrim prim = primAt(stage, primPath);
+    const PXR_NS::UsdProperty property = prim ? prim.GetProperty(PXR_NS::TfToken(name)) : PXR_NS::UsdProperty();
+
+    if (!property.IsDefined()) {
+        return false;
+    }
+    const PXR_NS::UsdMetadataValueMap all = property.GetAllMetadata();
+    const PXR_NS::SdfPropertySpecHandleVector stack = property.GetPropertyStack();
+
+    metadata->fields.reserve(all.size());
+    for (const auto& item : all) {
+        PXR_NS::SdfLayerHandle layer;
+        for (const PXR_NS::SdfPropertySpecHandle& spec : stack) {
+            if (spec && spec->HasField(item.first)) {
+                layer = spec->GetLayer();
+                break;
+            }
+        }
+        metadata->fields.push_back({ item.first.GetString(), item.second, authorOfLayer(layer, true) });
     }
 
     return true;
@@ -4007,6 +6134,126 @@ flattenPropertyInto(const PXR_NS::UsdStageRefPtr& definition,
     }
 }
 
+namespace {
+    // The composed tree rather than the authored sublayer paths: it leaves muted layers out,
+    // resolves expression variables, and carries the offsets composition applied.
+    void
+    appendLayerTreeRows(const PXR_NS::SdfLayerTreeHandle& tree,
+                        const PXR_NS::SdfLayerOffset& offset,
+                        int depth,
+                        const PXR_NS::SdfPath& specPath,
+                        std::vector<SceneLayerStackRow>* rows)
+    {
+        if (!tree) {
+            return;
+        }
+        const PXR_NS::SdfLayerHandle& layer = tree->GetLayer();
+        const PXR_NS::SdfLayerOffset layerOffset = offset * tree->GetOffset();
+        SceneLayerStackRow row;
+
+        row.depth = depth;
+        row.layerIdentifier = layer ? layer->GetIdentifier() : std::string();
+        row.owner = getLayerOwner(layer);
+        row.offset = layerOffset.GetOffset();
+        row.scale = layerOffset.GetScale();
+        row.holdsSpec = layer && !specPath.IsEmpty() && layer->HasSpec(specPath);
+        rows->push_back(std::move(row));
+        for (const PXR_NS::SdfLayerTreeHandle& child : tree->GetChildTrees()) {
+            appendLayerTreeRows(child, offset, depth + 1, specPath, rows);
+        }
+    }
+
+    void
+    appendLayerStackRows(const PXR_NS::PcpLayerStackPtr& layerStack,
+                         const PXR_NS::SdfLayerOffset& offset,
+                         int depth,
+                         const PXR_NS::SdfPath& specPath,
+                         std::vector<SceneLayerStackRow>* rows)
+    {
+        if (layerStack) {
+            appendLayerTreeRows(layerStack->GetSessionLayerTree(), offset, depth, specPath, rows);
+            appendLayerTreeRows(layerStack->GetLayerTree(), offset, depth, specPath, rows);
+        }
+    }
+
+    PXR_NS::UsdPrim
+    layerStackPrim(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::string& primPath)
+    {
+        if (!stage || !PXR_NS::SdfPath::IsValidPathString(primPath)) {
+            return PXR_NS::UsdPrim();
+        }
+
+        return stage->GetPrimAtPath(PXR_NS::SdfPath(primPath));
+    }
+} // anonymous namespace
+
+void
+getStageLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                       const std::string& primPath,
+                       std::vector<SceneLayerStackRow>* rows)
+{
+    if (!stage) {
+        return;
+    }
+    const PXR_NS::UsdPrim prim = layerStackPrim(stage, primPath);
+    const PXR_NS::SdfPath specPath = (prim && !prim.IsPseudoRoot()) ? prim.GetPath() : PXR_NS::SdfPath();
+    // Every prim's root node, the pseudo-root's included, sits in the stage's own layer stack.
+    const PXR_NS::PcpNodeRef root = stage->GetPseudoRoot().GetPrimIndex().GetRootNode();
+
+    if (root) {
+        appendLayerStackRows(root.GetLayerStack(), PXR_NS::SdfLayerOffset(), 0, specPath, rows);
+    }
+}
+
+void
+getArcLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::string& primPath,
+                     std::vector<SceneLayerStackRow>* rows)
+{
+    const PXR_NS::UsdPrim prim = layerStackPrim(stage, primPath);
+
+    if (!prim || prim.IsPseudoRoot() || prim.IsPrototype()) {
+        return;
+    }
+    const PXR_NS::UsdPrim composed = prim.IsInstanceProxy() ? prim.GetPrimInPrototype() : prim;
+    PXR_NS::UsdPrimCompositionQuery query(composed);
+    std::set<const void*> listed;
+
+    for (const PXR_NS::UsdPrimCompositionQueryArc& arc : query.GetCompositionArcs()) {
+        const PXR_NS::PcpNodeRef node = arc.GetTargetNode();
+        const PXR_NS::PcpLayerStackPtr layerStack = node.GetLayerStack();
+        if (!layerStack || !listed.insert(get_pointer(layerStack)).second || (arc.GetArcType() == PXR_NS::PcpArcTypeRoot)) {
+            continue;
+        }
+        SceneLayerStackRow header;
+        header.isArc = true;
+        header.arcType = arcTypeOf(arc.GetArcType());
+        header.arcTarget = arc.GetTargetPrimPath().GetString();
+        const PXR_NS::SdfLayerOffset offset = node.GetMapToRoot().Evaluate().GetTimeOffset();
+        header.offset = offset.GetOffset();
+        header.scale = offset.GetScale();
+        rows->push_back(std::move(header));
+        appendLayerStackRows(layerStack, offset, 1, node.GetPath(), rows);
+    }
+}
+
+void
+getStageLayerStackRows(const SceneStage& stage,
+                       const std::string& primPath,
+                       std::vector<SceneLayerStackRow>* rows)
+{
+    getStageLayerStackRows(stage.getStage(), primPath, rows);
+}
+
+void
+getArcLayerStackRows(const SceneStage& stage,
+                     const std::string& primPath,
+                     std::vector<SceneLayerStackRow>* rows)
+{
+    getArcLayerStackRows(stage.getStage(), primPath, rows);
+}
+
 std::vector<const void*>
 getLayerIdentities(const std::vector<PXR_NS::SdfLayerRefPtr>& layers)
 {
@@ -4025,8 +6272,8 @@ namespace {
     sameLoadSet(const SceneLoadSetPtr& a,
                 const SceneLoadSetPtr& b)
     {
-        const bool aEverything = !a || a->getEntries().empty();
-        const bool bEverything = !b || b->getEntries().empty();
+        const bool aEverything = !a || a->includesEverything();
+        const bool bEverything = !b || b->includesEverything();
 
         if (aEverything || bEverything) {
             return aEverything == bEverything;
@@ -4175,32 +6422,73 @@ namespace {
         return true;
     }
 
-    // Where path lies once slot's roots are grafted under destination; the empty path when it lies
-    // under none of them.
-    PXR_NS::SdfPath
-    graftedPathOf(const GraftSlot& slot,
-                  const PXR_NS::SdfPath& destination,
-                  const PXR_NS::SdfPath& path)
+    // The deepest of slot's grafts whose source holds path, the first of them on a tie; null when
+    // none does.
+    const GraftEntry*
+    graftHolding(const GraftSlot& slot,
+                 const PXR_NS::SdfPath& path)
     {
-        const PXR_NS::SdfPath root = rootPrimOf(path);
+        const GraftEntry* found = NULL;
 
-        if (root.IsEmpty()) {
-            return root;
-        }
-        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
-            if (slot.rootNames[i] == root.GetName()) {
-                return path.ReplacePrefix(root, graftedRootOf(slot, destination, i));
+        for (const GraftEntry& graft : slot.grafts) {
+            if (path.HasPrefix(graft.source) && (!found || (graft.source.GetPathElementCount() > found->source.GetPathElementCount()))) {
+                found = &graft;
             }
         }
 
-        return PXR_NS::SdfPath();
+        return found;
+    }
+
+    // Where target lies in the grafted copy of owner, the graft holding the property pointing at
+    // it: inside owner's source it moves with owner, elsewhere with the graft holding it. The empty
+    // path when no graft of slot holds it.
+    PXR_NS::SdfPath
+    graftedTargetOf(const GraftSlot& slot,
+                    const GraftEntry& owner,
+                    const PXR_NS::SdfPath& target)
+    {
+        if (target.HasPrefix(owner.source)) {
+            return target.ReplacePrefix(owner.source, owner.grafted);
+        }
+        const GraftEntry* holding = graftHolding(slot, target);
+
+        return holding ? target.ReplacePrefix(holding->source, holding->grafted) : PXR_NS::SdfPath();
+    }
+
+    bool
+    leavesGraft(const GraftEntry& graft,
+                const std::vector<PXR_NS::SdfPath>& targets)
+    {
+        for (const PXR_NS::SdfPath& target : targets) {
+            if (!target.HasPrefix(graft.source)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool
+    sameGrafts(const std::vector<GraftEntry>& a,
+               const std::vector<GraftEntry>& b)
+    {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if ((a[i].source != b[i].source) || (a[i].grafted != b[i].grafted) || (a[i].offset != b[i].offset) || (a[i].passedThrough != b[i].passedThrough)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Copies onto layer the stage metadata input's layers author, each field from the strongest
-    // layer authoring it. Fields no layer authors stay unauthored, so a layer stack composing layer
-    // falls back for them as it would for input's own layers: an unauthored timeCodesPerSecond
-    // takes the composing stack's rate, and an unauthored upAxis does not override a stronger one
-    // merged in later.
+    // layer authoring it, unless a USDConfigureLayer set it. Fields no layer authors stay
+    // unauthored, so a layer stack composing layer falls back for them as it would for input's own
+    // layers: an unauthored timeCodesPerSecond takes the composing stack's rate, and an unauthored
+    // upAxis does not override a stronger one merged in later.
     void
     carryAuthoredMetadata(const ScenePayload& input,
                           const PXR_NS::SdfLayerRefPtr& layer)
@@ -4227,6 +6515,31 @@ namespace {
                 hasTimeCodesPerSecond = true;
             }
         }
+        const SceneLayerRegionSettings& settings = getExplicitMetadata(input);
+        if (settings.upAxis) {
+            layer->SetField(root, PXR_NS::UsdGeomTokens->upAxis, (*settings.upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
+        }
+        if (settings.metersPerUnit && (*settings.metersPerUnit > 0.)) {
+            layer->SetField(root, PXR_NS::UsdGeomTokens->metersPerUnit, *settings.metersPerUnit);
+        }
+        if (settings.timeCodesPerSecond) {
+            layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
+        }
+    }
+
+    // settings without the fields naming a prim, null when nothing else is set.
+    std::shared_ptr<const SceneLayerRegionSettings>
+    withoutPrimPaths(const SceneLayerRegionSettings& settings)
+    {
+        std::shared_ptr<SceneLayerRegionSettings> result = std::make_shared<SceneLayerRegionSettings>(settings);
+
+        result->defaultPrim.reset();
+        result->renderSettingsPrimPath.reset();
+        if (result->isEmpty()) {
+            result.reset();
+        }
+
+        return result;
     }
 
     // The root layer of the layer stack a graft layer references: it sublayers input's stack,
@@ -4242,6 +6555,7 @@ namespace {
         }
         wrapper->SetSubLayerPaths(getSubLayerPaths(input));
         carryAuthoredMetadata(input, wrapper);
+        writeRootExpressionVariables(wrapper, getExpressionVariables(getExplicitMetadata(input)));
         wrapper->SetPermissionToEdit(false);
 
         return wrapper;
@@ -4274,13 +6588,12 @@ namespace {
         return layer;
     }
 
-    // Defines destination/<child name> for each of slot's roots, or /<root> for a passed-through
-    // one, referencing the root in slot's wrapper. Everything above the children is an "over": the
-    // structure layer defines it, and an over sent or withdrawn with this layer changes no prim's
-    // definition, so swapping this layer resyncs only the grafted roots.
+    // Defines each graft's path in slot, referencing its source in slot's wrapper. Everything above
+    // the grafts is an "over": the structure layer or the base defines it, and an over sent or
+    // withdrawn with this layer changes no prim's definition, so swapping this layer resyncs only
+    // the grafted prims.
     PXR_NS::SdfLayerRefPtr
     authorGraftLayer(const GraftSlot& slot,
-                     const PXR_NS::SdfPath& destination,
                      const std::string& tag)
     {
         PXR_NS::SdfLayerRefPtr layer = createNodeLayer(tag + "-graft");
@@ -4291,41 +6604,54 @@ namespace {
         // Graft layers sit in the consumer's stack, which scales each one's time samples by its
         // timeCodesPerSecond against the stage's; carrying the input's keeps the wrapper's samples
         // at the rate they were authored for.
-        carryAuthoredMetadata(slot.input, layer);
+        if (slot.carryMetadata) {
+            carryAuthoredMetadata(slot.input, layer);
+        } else if (slot.timeCodesPerSecond > 0.) {
+            // Unauthored, the layer would take USD's fallback of 24, and the consumer's stack would
+            // scale its references' offsets by the consumer's rate over that.
+            layer->SetTimeCodesPerSecond(slot.timeCodesPerSecond);
+        }
         const std::string& wrapperIdentifier = slot.wrapper->GetIdentifier();
-        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
-            const PXR_NS::SdfPrimSpecHandle child = PXR_NS::SdfCreatePrimInLayer(layer, graftedRootOf(slot, destination, i));
+        for (const GraftEntry& graft : slot.grafts) {
+            const PXR_NS::SdfPrimSpecHandle child = PXR_NS::SdfCreatePrimInLayer(layer, graft.grafted);
             if (!child) {
                 return PXR_NS::SdfLayerRefPtr();
             }
             child->SetSpecifier(PXR_NS::SdfSpecifierDef);
-            child->GetReferenceList().Prepend(PXR_NS::SdfReference(wrapperIdentifier, PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot.rootNames[i]))));
+            child->GetReferenceList().Prepend(PXR_NS::SdfReference(wrapperIdentifier, graft.source, graft.offset));
         }
-        // The reference drops the targets that leave the root; an explicit list here, stronger
+        // The reference drops the targets that leave its source; an explicit list here, stronger
         // than the reference, stands in for its whole list.
         for (const InputLink& link : slot.links) {
-            const PXR_NS::SdfPath property = graftedPathOf(slot, destination, link.property);
-            const PXR_NS::SdfPrimSpecHandle owner = property.IsEmpty() ? PXR_NS::SdfPrimSpecHandle() : PXR_NS::SdfCreatePrimInLayer(layer, property.GetPrimPath());
-            if (!owner) {
-                return PXR_NS::SdfLayerRefPtr();
-            }
-            std::vector<PXR_NS::SdfPath> targets;
-            for (const PXR_NS::SdfPath& target : link.targets) {
-                const PXR_NS::SdfPath grafted = graftedPathOf(slot, destination, target);
-                if (!grafted.IsEmpty()) {
-                    targets.push_back(grafted);
+            for (const GraftEntry& graft : slot.grafts) {
+                if (!link.property.HasPrefix(graft.source) || !leavesGraft(graft, link.targets)) {
+                    continue;
                 }
-            }
-            if (link.isConnection) {
-                if (!PXR_NS::SdfAttributeSpec::New(owner, property.GetName(), link.typeName, link.variability, link.custom)) {
+                const PXR_NS::SdfPath property = link.property.ReplacePrefix(graft.source, graft.grafted);
+                const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, property.GetPrimPath());
+                if (!owner) {
                     return PXR_NS::SdfLayerRefPtr();
                 }
-                layer->SetField(property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
-            } else {
-                if (!PXR_NS::SdfRelationshipSpec::New(owner, property.GetName(), link.custom)) {
-                    return PXR_NS::SdfLayerRefPtr();
+                std::vector<PXR_NS::SdfPath> targets;
+                for (const PXR_NS::SdfPath& target : link.targets) {
+                    const PXR_NS::SdfPath grafted = graftedTargetOf(slot, graft, target);
+                    if (!grafted.IsEmpty()) {
+                        targets.push_back(grafted);
+                    } else if (slot.keepUnmappedTargets) {
+                        targets.push_back(target);
+                    }
                 }
-                layer->SetField(property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
+                if (link.isConnection) {
+                    if (!layer->GetAttributeAtPath(property) && !PXR_NS::SdfAttributeSpec::New(owner, property.GetName(), link.typeName, link.variability, link.custom)) {
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+                    layer->SetField(property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
+                } else {
+                    if (!layer->GetRelationshipAtPath(property) && !PXR_NS::SdfRelationshipSpec::New(owner, property.GetName(), link.custom)) {
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+                    layer->SetField(property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(targets));
+                }
             }
         }
         layer->SetPermissionToEdit(false);
@@ -4349,15 +6675,28 @@ namespace {
         return onlyOvers;
     }
 
-    // The first slot for input not yet consumed whose reads were made on *loadSet, when set, and
-    // whose graft layer is one for graft's destination, pass-through root, names and links, when
-    // set. With consumed, marks it consumed, so two inputs connected to the same stack each keep
-    // a slot of their own.
+    // Whether slot's reads are of the prims probe reads.
+    bool
+    sameRead(const GraftSlot& slot,
+             const GraftSlot& probe)
+    {
+        if (slot.readsRoots != probe.readsRoots) {
+            return false;
+        }
+
+        return slot.readsRoots || ((slot.requestedSources == probe.requestedSources) && (slot.passThroughRoot == probe.passThroughRoot) && (slot.passThroughForced == probe.passThroughForced));
+    }
+
+    // The first slot for input not yet consumed whose reads were made on *loadSet, when set, of
+    // the prims read reads, when set, and whose graft layer is one for graft's grafts, names, links
+    // and metadata, when set. With consumed, marks it consumed, so two inputs connected to the same
+    // stack each keep a slot of their own.
     const GraftSlot*
     findSlot(const std::vector<GraftSlot>& slots,
              std::vector<bool>* consumed,
              const ScenePayload& input,
              const SceneLoadSetPtr* loadSet,
+             const GraftSlot* read,
              const GraftSlot* graft)
     {
         for (std::size_t i = 0; i < slots.size(); ++i) {
@@ -4368,7 +6707,10 @@ namespace {
             if (loadSet && !sameLoadSet(slot.loadSet, *loadSet)) {
                 continue;
             }
-            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.childNames != graft->childNames) || !sameLinks(slot.links, graft->links))) {
+            if (read && !sameRead(slot, *read)) {
+                continue;
+            }
+            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.keepUnmappedTargets != graft->keepUnmappedTargets) || (slot.childNames != graft->childNames) || (slot.carryMetadata != graft->carryMetadata) || (slot.timeCodesPerSecond != graft->timeCodesPerSecond) || !sameGrafts(slot.grafts, graft->grafts) || !sameLinks(slot.links, graft->links))) {
                 continue;
             }
             if (consumed) {
@@ -4389,10 +6731,11 @@ namespace {
                    std::vector<bool>* consumed,
                    const ScenePayload& input,
                    const SceneLoadSetPtr* loadSet,
+                   const GraftSlot* read,
                    const GraftSlot* graft)
     {
         if (context) {
-            if (const GraftSlot* found = findSlot(context->slots, consumed, input, loadSet, graft)) {
+            if (const GraftSlot* found = findSlot(context->slots, consumed, input, loadSet, read, graft)) {
                 return found;
             }
         }
@@ -4400,12 +6743,186 @@ namespace {
             if (&other == context) {
                 continue;
             }
-            if (const GraftSlot* found = findSlot(other.slots, NULL, input, loadSet, graft)) {
+            if (const GraftSlot* found = findSlot(other.slots, NULL, input, loadSet, read, graft)) {
                 return found;
             }
         }
 
         return NULL;
+    }
+
+    // Takes from state, or authors, the graft layer of each of slots with grafts. Counts the layers
+    // authored in *authored.
+    bool
+    authorGraftLayers(SceneGraftMemo::State& state,
+                      const GraftContext* memoized,
+                      std::vector<GraftSlot>* slots,
+                      const std::string& tag,
+                      const std::string& failure,
+                      U64* authored,
+                      std::string* errorMessage)
+    {
+        std::vector<bool> consumed(memoized ? memoized->slots.size() : 0, false);
+
+        for (GraftSlot& slot : *slots) {
+            if (slot.grafts.empty()) {
+                continue;
+            }
+            if (const GraftSlot* previous = findSlotShared(state, memoized, &consumed, slot.input, NULL, NULL, &slot)) {
+                slot.wrapper = previous->wrapper;
+                slot.graft = previous->graft;
+                continue;
+            }
+            if (!slot.wrapper) {
+                slot.wrapper = createWrapper(slot.input, tag);
+            }
+            PXR_NS::SdfLayerRefPtr layer = slot.wrapper ? authorGraftLayer(slot, tag) : PXR_NS::SdfLayerRefPtr();
+            if (!layer) {
+                if (errorMessage) {
+                    *errorMessage = failure;
+                }
+
+                return false;
+            }
+            ++*authored;
+            ++s_layersAuthoredOnThread;
+
+            std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
+            dependencies->layers.push_back(slot.wrapper);
+            dependencies->stacks.push_back(slot.input);
+
+            ContentHasher h;
+            h.appendString("graft");
+            h.appendU64(slot.input.getStackHash());
+            h.appendString(slot.destinationPath);
+            h.appendString(slot.passThroughRoot);
+            h.appendBool(slot.keepUnmappedTargets);
+            h.appendBool(slot.carryMetadata);
+            h.appendDouble(slot.timeCodesPerSecond);
+            h.appendU64(slot.grafts.size());
+            for (const GraftEntry& graft : slot.grafts) {
+                h.appendString(graft.source.GetString());
+                h.appendString(graft.grafted.GetString());
+                h.appendDouble(graft.offset.GetOffset());
+                h.appendDouble(graft.offset.GetScale());
+                h.appendBool(graft.passedThrough);
+            }
+            // The links read depend on the load set: two evaluations reading different ones author
+            // different layers on the same stack.
+            h.appendU64(slot.links.size());
+            for (const InputLink& link : slot.links) {
+                h.appendString(link.property.GetString());
+                h.appendU64(link.targets.size());
+                for (const PXR_NS::SdfPath& target : link.targets) {
+                    h.appendString(target.GetString());
+                }
+            }
+            slot.graft.layer = layer;
+            slot.graft.hash = h.finalize();
+            slot.graft.dependencies = dependencies;
+        }
+
+        return true;
+    }
+
+    // base with the graft layer of each of slots that has one, attributed to author.
+    ScenePayload
+    appendGraftLayers(const ScenePayload& base,
+                      const std::vector<GraftSlot>& slots,
+                      const NodePtr& author,
+                      bool keepExplicitMetadata)
+    {
+        const std::string authorName = author ? author->getFullyQualifiedName() : std::string();
+        ScenePayload result = base;
+
+        for (const GraftSlot& slot : slots) {
+            if (slot.graft.layer) {
+                SceneLayerEntry graft = slot.graft;
+                graft.author = author;
+                graft.authorName = authorName;
+                if (keepExplicitMetadata) {
+                    graft.explicitMetadata = withoutPrimPaths(getExplicitMetadata(slot.input));
+                }
+                result = appendEntry(result, graft);
+            }
+        }
+
+        return result;
+    }
+
+    // Commits slots and result as what context last grafted, taking another context's output for
+    // the same stack, adds each input's reach to the context it was read on, and fills grafts and
+    // unmappedLinks, when given. Returns the output committed.
+    ScenePayload
+    commitGrafts(SceneGraftMemo::State& state,
+                 const SceneEvaluationContext& context,
+                 const std::vector<SceneEvaluationContext>& inputContexts,
+                 std::vector<GraftSlot>* slots,
+                 ScenePayload result,
+                 U64 graftLayersAuthored,
+                 const std::vector<std::vector<std::string>>& reaches,
+                 std::vector<SceneRootGraft>* grafts,
+                 std::vector<SceneUnmappedLink>* unmappedLinks)
+    {
+        for (const GraftContext& other : state.contexts) {
+            if (result.isSameStack(other.output)) {
+                result = other.output;
+                break;
+            }
+        }
+        GraftContext& committed = state.use(context.id);
+        committed.slots.swap(*slots);
+        committed.output = result;
+        state.graftLayerAuthorCount += graftLayersAuthored;
+        for (std::size_t i = 0; i < reaches.size(); ++i) {
+            const SceneEvaluationContext& inputContext = (i < inputContexts.size()) ? inputContexts[i] : context;
+            if (inputContext.reach && !reaches[i].empty()) {
+                inputContext.reach->add(reaches[i]);
+            }
+        }
+
+        if (grafts) {
+            grafts->clear();
+            for (std::size_t i = 0; i < committed.slots.size(); ++i) {
+                const GraftSlot& slot = committed.slots[i];
+                for (const GraftEntry& entry : slot.grafts) {
+                    SceneRootGraft graft;
+                    graft.inputIndex = i;
+                    graft.sourcePath = entry.source.GetString();
+                    graft.graftedPath = entry.grafted.GetString();
+                    graft.passedThrough = entry.passedThrough;
+                    graft.holdsGprim = entry.passedThrough && slot.passThroughHoldsGprim;
+                    grafts->push_back(graft);
+                }
+            }
+        }
+        if (unmappedLinks) {
+            unmappedLinks->clear();
+            for (std::size_t i = 0; i < committed.slots.size(); ++i) {
+                const GraftSlot& slot = committed.slots[i];
+                if (slot.keepUnmappedTargets) {
+                    continue;
+                }
+                for (const InputLink& link : slot.links) {
+                    for (const GraftEntry& owner : slot.grafts) {
+                        if (!link.property.HasPrefix(owner.source) || !leavesGraft(owner, link.targets)) {
+                            continue;
+                        }
+                        for (const PXR_NS::SdfPath& target : link.targets) {
+                            if (graftedTargetOf(slot, owner, target).IsEmpty()) {
+                                SceneUnmappedLink unmapped;
+                                unmapped.inputIndex = i;
+                                unmapped.propertyPath = link.property.ReplacePrefix(owner.source, owner.grafted).GetString();
+                                unmapped.targetPath = target.GetString();
+                                unmappedLinks->push_back(unmapped);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return result;
     }
 } // anonymous namespace
 
@@ -4462,7 +6979,7 @@ reparentRoots(const SceneReparentArgs& args,
         slot.passThroughRoot = args.passThroughRoot;
         slot.loadSet = inputContext.loadSet;
         bool gprimChecked = false;
-        if (const GraftSlot* previous = findSlotShared(state, memoized, &readConsumed, slot.input, &inputContext.loadSet, NULL)) {
+        if (const GraftSlot* previous = findSlotShared(state, memoized, &readConsumed, slot.input, &inputContext.loadSet, &slot, NULL)) {
             slot.rootNames = previous->rootNames;
             slot.links = previous->links;
             slot.wrapper = previous->wrapper;
@@ -4473,7 +6990,7 @@ reparentRoots(const SceneReparentArgs& args,
                 gprimChecked = true;
             }
         } else {
-            if (const GraftSlot* other = findSlotShared(state, memoized, NULL, slot.input, NULL, NULL)) {
+            if (const GraftSlot* other = findSlotShared(state, memoized, NULL, slot.input, NULL, NULL, NULL)) {
                 slot.wrapper = other->wrapper;
             }
             if (!readInput(slot.input, inputContext.loadSet, &slot.rootNames, &slot.links, &slot.readReach, errorMessage)) {
@@ -4523,6 +7040,13 @@ reparentRoots(const SceneReparentArgs& args,
             slot.childNames.push_back(name);
             taken.insert(name);
         }
+        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
+            GraftEntry graft;
+            graft.source = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot.rootNames[i]));
+            graft.grafted = graftedRootOf(slot, destination, i);
+            graft.passedThrough = isPassedThrough(slot, i);
+            slot.grafts.push_back(graft);
+        }
     }
 
     SceneLayerEntry structure = state.structure;
@@ -4547,56 +7071,8 @@ reparentRoots(const SceneReparentArgs& args,
     }
 
     U64 graftLayersAuthored = 0;
-    std::vector<bool> graftConsumed(memoizedSlots, false);
-    for (GraftSlot& slot : slots) {
-        if (slot.rootNames.empty()) {
-            continue;
-        }
-        if (const GraftSlot* previous = findSlotShared(state, memoized, &graftConsumed, slot.input, NULL, &slot)) {
-            slot.wrapper = previous->wrapper;
-            slot.graft = previous->graft;
-            continue;
-        }
-        if (!slot.wrapper) {
-            slot.wrapper = createWrapper(slot.input, args.layerTag);
-        }
-        PXR_NS::SdfLayerRefPtr layer = slot.wrapper ? authorGraftLayer(slot, destination, args.layerTag) : PXR_NS::SdfLayerRefPtr();
-        if (!layer) {
-            if (errorMessage) {
-                *errorMessage = "Could not author the grafts under " + args.destinationPath + ".";
-            }
-
-            return false;
-        }
-        ++graftLayersAuthored;
-        ++s_layersAuthoredOnThread;
-
-        std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
-        dependencies->layers.push_back(slot.wrapper);
-        dependencies->stacks.push_back(slot.input);
-
-        ContentHasher h;
-        h.appendString("graft");
-        h.appendU64(slot.input.getStackHash());
-        h.appendString(slot.destinationPath);
-        h.appendString(slot.passThroughRoot);
-        for (std::size_t i = 0; i < slot.rootNames.size(); ++i) {
-            h.appendString(slot.rootNames[i]);
-            h.appendString(slot.childNames[i]);
-        }
-        // The links read depend on the load set: two evaluations reading different ones author
-        // different layers on the same stack.
-        h.appendU64(slot.links.size());
-        for (const InputLink& link : slot.links) {
-            h.appendString(link.property.GetString());
-            h.appendU64(link.targets.size());
-            for (const PXR_NS::SdfPath& target : link.targets) {
-                h.appendString(target.GetString());
-            }
-        }
-        slot.graft.layer = layer;
-        slot.graft.hash = h.finalize();
-        slot.graft.dependencies = dependencies;
+    if (!authorGraftLayers(state, memoized, &slots, args.layerTag, "Could not author the grafts under " + args.destinationPath + ".", &graftLayersAuthored, errorMessage)) {
+        return false;
     }
 
     // Last, as the overrides memo commits what it authors: everything that can fail before it has.
@@ -4636,74 +7112,358 @@ reparentRoots(const SceneReparentArgs& args,
         return entry;
     };
     // A payload of its own: the inputs are reached only through the graft layers' references.
-    ScenePayload result = appendEntry(ScenePayload(), attributed(structure));
+    ScenePayload base = appendEntry(ScenePayload(), attributed(structure));
     if (overrides.layer) {
-        result = appendEntry(result, attributed(overrides));
+        base = appendEntry(base, attributed(overrides));
     }
-    for (const GraftSlot& slot : slots) {
-        if (slot.graft.layer) {
-            result = appendEntry(result, attributed(slot.graft));
-        }
-    }
-    for (const GraftContext& other : state.contexts) {
-        if (result.isSameStack(other.output)) {
-            result = other.output;
-            break;
-        }
-    }
+    const ScenePayload result = appendGraftLayers(base, slots, args.author, args.keepExplicitMetadata);
 
     state.structurePath = args.destinationPath;
     state.structureDestinationType = args.destinationType;
     state.structureAncestorType = args.ancestorType;
     state.structure = structure;
-    // memoized is not read past here: use() may move or evict entries.
-    GraftContext& committed = state.use(context.id);
-    committed.slots.swap(slots);
-    committed.output = result;
-    state.graftLayerAuthorCount += graftLayersAuthored;
-    for (std::size_t i = 0; i < reaches.size(); ++i) {
-        const SceneEvaluationContext& inputContext = (i < args.inputContexts.size()) ? args.inputContexts[i] : context;
-        if (inputContext.reach && !reaches[i].empty()) {
-            inputContext.reach->add(reaches[i]);
-        }
-    }
+    // memoized is not read past here: commitGrafts() may move or evict entries.
+    *output = commitGrafts(state, context, args.inputContexts, &slots, result, graftLayersAuthored, reaches, grafts, unmappedLinks);
 
-    if (grafts) {
-        grafts->clear();
-        for (std::size_t i = 0; i < committed.slots.size(); ++i) {
-            const GraftSlot& slot = committed.slots[i];
-            for (std::size_t j = 0; j < slot.rootNames.size(); ++j) {
-                SceneRootGraft graft;
-                graft.inputIndex = i;
-                graft.sourcePath = "/" + slot.rootNames[j];
-                graft.graftedPath = graftedRootOf(slot, destination, j).GetString();
-                graft.passedThrough = isPassedThrough(slot, j);
-                graft.holdsGprim = graft.passedThrough && slot.passThroughHoldsGprim;
-                grafts->push_back(graft);
-            }
-        }
-    }
-    if (unmappedLinks) {
-        unmappedLinks->clear();
-        for (std::size_t i = 0; i < committed.slots.size(); ++i) {
-            const GraftSlot& slot = committed.slots[i];
-            for (const InputLink& link : slot.links) {
-                for (const PXR_NS::SdfPath& target : link.targets) {
-                    if (graftedPathOf(slot, destination, target).IsEmpty()) {
-                        SceneUnmappedLink unmapped;
-                        unmapped.inputIndex = i;
-                        unmapped.propertyPath = graftedPathOf(slot, destination, link.property).GetString();
-                        unmapped.targetPath = target.GetString();
-                        unmappedLinks->push_back(unmapped);
+    return true;
+} // reparentRoots
+
+namespace {
+    // Adds to *links the properties at or under prim, the source of a graft, with a relationship
+    // target or attribute connection out of source, each listed once.
+    void
+    collectGraftLinks(const PXR_NS::UsdPrim& prim,
+                      const PXR_NS::SdfPath& source,
+                      std::map<PXR_NS::SdfPath, InputLink>* links)
+    {
+        for (const PXR_NS::UsdPrim& descendant : PXR_NS::UsdPrimRange(prim)) {
+            for (const PXR_NS::UsdProperty& property : descendant.GetAuthoredProperties()) {
+                if (links->count(property.GetPath())) {
+                    continue;
+                }
+                InputLink link;
+                link.property = property.GetPath();
+                if (property.Is<PXR_NS::UsdRelationship>()) {
+                    const PXR_NS::UsdRelationship relationship = property.As<PXR_NS::UsdRelationship>();
+                    relationship.GetTargets(&link.targets);
+                    link.custom = relationship.IsCustom();
+                } else if (property.Is<PXR_NS::UsdAttribute>()) {
+                    const PXR_NS::UsdAttribute attribute = property.As<PXR_NS::UsdAttribute>();
+                    if (!attribute.HasAuthoredConnections()) {
+                        continue;
                     }
+                    attribute.GetConnections(&link.targets);
+                    link.isConnection = true;
+                    link.custom = attribute.IsCustom();
+                    link.variability = attribute.GetVariability();
+                    link.typeName = attribute.GetTypeName();
+                } else {
+                    continue;
+                }
+                GraftEntry graft;
+                graft.source = source;
+                if (leavesGraft(graft, link.targets)) {
+                    (*links)[link.property] = link;
                 }
             }
         }
     }
-    *output = result;
+
+    // Reads slot's requestedSources on its input's stage composed with its load set: which are
+    // defined, the links out of them, and whether one points into the passThroughRoot the input
+    // defines, under no defined source, which then passes through with its own links. Pure overs
+    // and classes define nothing to graft, as for roots.
+    bool
+    readGraftSources(GraftSlot* slot,
+                     std::string* errorMessage)
+    {
+        if (slot->input.isEmpty()) {
+            return true;
+        }
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(slot->input, slot->loadSet, errorMessage);
+        if (!lease.isValid()) {
+            return false;
+        }
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        std::map<PXR_NS::SdfPath, InputLink> links;
+        std::vector<std::string> reachPrefixes;
+        for (const PXR_NS::SdfPath& source : slot->requestedSources) {
+            reachPrefixes.push_back(source.GetString());
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(source);
+            if (!prim || !prim.IsDefined() || prim.IsAbstract()) {
+                continue;
+            }
+            slot->foundSources.push_back(source);
+            collectGraftLinks(prim, source, &links);
+        }
+        if (!slot->passThroughRoot.empty()) {
+            const PXR_NS::SdfPath root = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot->passThroughRoot));
+            const PXR_NS::UsdPrim rootPrim = stage->GetPrimAtPath(root);
+            if (rootPrim && rootPrim.IsDefined() && !rootPrim.IsAbstract()) {
+                slot->passThroughLinked = slot->passThroughForced;
+                for (const std::pair<const PXR_NS::SdfPath, InputLink>& link : links) {
+                    for (const PXR_NS::SdfPath& target : link.second.targets) {
+                        const bool grafted = std::any_of(slot->foundSources.begin(), slot->foundSources.end(), [&target](const PXR_NS::SdfPath& source) { return target.HasPrefix(source); });
+                        if (target.HasPrefix(root) && !grafted) {
+                            slot->passThroughLinked = true;
+                        }
+                    }
+                }
+            }
+            if (slot->passThroughLinked) {
+                collectGraftLinks(rootPrim, root, &links);
+                if (!rootHoldsGprim(slot->input, slot->loadSet, slot->passThroughRoot, &slot->passThroughHoldsGprim, &slot->passThroughReach, errorMessage)) {
+                    return false;
+                }
+            }
+        }
+        for (std::pair<const PXR_NS::SdfPath, InputLink>& link : links) {
+            slot->links.push_back(std::move(link.second));
+        }
+        slot->readReach = getLoadReach(stage, reachPrefixes);
+
+        return true;
+    }
+
+    // Whether path can be grafted from or at: an absolute prim path without variant selections,
+    // which / is not.
+    bool
+    isGraftPath(const PXR_NS::SdfPath& path)
+    {
+        return path.IsAbsolutePath() && path.IsPrimPath() && !path.ContainsPrimVariantSelection();
+    }
+} // anonymous namespace
+
+bool
+graftPrims(const SceneGraftPrimsArgs& args,
+           SceneGraftMemo* memo,
+           ScenePayload* output,
+           std::vector<SceneRootGraft>* grafts,
+           std::vector<SceneUnmappedLink>* unmappedLinks,
+           std::string* errorMessage)
+{
+    if (!memo || !output) {
+        return false;
+    }
+    if (!checkUsdRuntime(errorMessage)) {
+        return false;
+    }
+    for (const SceneGraftPrim& graft : args.grafts) {
+        std::string problem;
+        if (graft.inputIndex >= args.inputs.size()) {
+            problem = "The graft of " + graft.sourcePath.GetString() + " names input " + std::to_string(graft.inputIndex + 1) + ", which there is not.";
+        } else if (!isGraftPath(graft.sourcePath)) {
+            problem = "\"" + graft.sourcePath.GetString() + "\" is not an absolute prim path to graft from.";
+        } else if (!isGraftPath(graft.graftedPath)) {
+            problem = "\"" + graft.graftedPath.GetString() + "\" is not an absolute prim path to graft at.";
+        }
+        if (!problem.empty()) {
+            if (errorMessage) {
+                *errorMessage = problem;
+            }
+
+            return false;
+        }
+    }
+
+    // Reading the inputs' stages and layers: no layer reload may run meanwhile. Taken before the
+    // memo's mutex, so a thread waiting on the mutex holds no write off.
+    SceneWriteBarrier::ReadScope read;
+    SceneGraftMemo::State& state = memo->getState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const SceneEvaluationContext& context = SceneEvaluationContext::current();
+    const GraftContext* memoized = state.find(context.id);
+
+    std::vector<GraftSlot> slots(args.inputs.size());
+    std::vector<bool> readConsumed(memoized ? memoized->slots.size() : 0, false);
+    std::vector<std::vector<std::string>> reaches(args.inputs.size());
+    for (std::size_t i = 0; i < args.inputs.size(); ++i) {
+        GraftSlot& slot = slots[i];
+        const SceneEvaluationContext& inputContext = (i < args.inputContexts.size()) ? args.inputContexts[i] : context;
+        slot.input = args.inputs[i];
+        slot.readsRoots = false;
+        slot.carryMetadata = args.carryInputMetadata;
+        slot.timeCodesPerSecond = args.carryInputMetadata ? 0. : args.base.getMetadata().timeCodesPerSecond;
+        slot.passThroughRoot = args.passThroughRoot;
+        slot.passThroughForced = args.passThroughForced;
+        slot.keepUnmappedTargets = args.keepUnmappedTargets;
+        slot.loadSet = inputContext.loadSet;
+        for (const SceneGraftPrim& graft : args.grafts) {
+            if (graft.inputIndex == i) {
+                slot.requestedSources.push_back(graft.sourcePath);
+            }
+        }
+        std::sort(slot.requestedSources.begin(), slot.requestedSources.end());
+        slot.requestedSources.erase(std::unique(slot.requestedSources.begin(), slot.requestedSources.end()), slot.requestedSources.end());
+        if (slot.requestedSources.empty()) {
+            continue;
+        }
+        if (const GraftSlot* previous = findSlotShared(state, memoized, &readConsumed, slot.input, &inputContext.loadSet, &slot, NULL)) {
+            slot.foundSources = previous->foundSources;
+            slot.passThroughLinked = previous->passThroughLinked;
+            slot.passThroughHoldsGprim = previous->passThroughHoldsGprim;
+            slot.links = previous->links;
+            slot.wrapper = previous->wrapper;
+            slot.readReach = previous->readReach;
+            slot.passThroughReach = previous->passThroughReach;
+        } else {
+            if (const GraftSlot* other = findSlotShared(state, memoized, NULL, slot.input, NULL, NULL, NULL)) {
+                slot.wrapper = other->wrapper;
+            }
+            if (!readGraftSources(&slot, errorMessage)) {
+                return false;
+            }
+            ++state.inputReadCount;
+        }
+        reaches[i].insert(reaches[i].end(), slot.readReach.begin(), slot.readReach.end());
+        reaches[i].insert(reaches[i].end(), slot.passThroughReach.begin(), slot.passThroughReach.end());
+        for (const SceneGraftPrim& graft : args.grafts) {
+            if ((graft.inputIndex == i) && std::binary_search(slot.foundSources.begin(), slot.foundSources.end(), graft.sourcePath)) {
+                GraftEntry entry;
+                entry.source = graft.sourcePath;
+                entry.grafted = graft.graftedPath;
+                entry.offset = graft.layerOffset;
+                slot.grafts.push_back(entry);
+            }
+        }
+        if (slot.passThroughLinked) {
+            GraftEntry entry;
+            entry.source = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(slot.passThroughRoot));
+            entry.grafted = entry.source;
+            entry.passedThrough = true;
+            slot.grafts.push_back(entry);
+        }
+    }
+
+    U64 graftLayersAuthored = 0;
+    if (!authorGraftLayers(state, memoized, &slots, args.layerTag, "Could not author the grafted prims.", &graftLayersAuthored, errorMessage)) {
+        return false;
+    }
+    const ScenePayload result = appendGraftLayers(args.base, slots, args.author, false);
+    // memoized is not read past here: commitGrafts() may move or evict entries.
+    *output = commitGrafts(state, context, args.inputContexts, &slots, result, graftLayersAuthored, reaches, grafts, unmappedLinks);
 
     return true;
-} // reparentRoots
+} // graftPrims
+
+namespace {
+    // Adds layer and every layer it sublayers, as far as they are open, to *layers.
+    void
+    collectStackLayers(const PXR_NS::SdfLayerHandle& layer,
+                       std::set<const PXR_NS::SdfLayer*>* layers)
+    {
+        // Handles are compared through their pointers: TfWeakPtr's operator== recurses under C++20.
+        if (!layer || !layers->insert(PXR_NS::get_pointer(layer)).second) {
+            return;
+        }
+        for (const std::string& subLayerPath : layer->GetSubLayerPaths()) {
+            collectStackLayers(PXR_NS::SdfLayer::FindRelativeToLayer(layer, subLayerPath), layers);
+        }
+    }
+
+    std::set<const PXR_NS::SdfLayer*>
+    localStackLayers(const ScenePayload& payload,
+                     const PXR_NS::UsdStageRefPtr& stage)
+    {
+        std::set<const PXR_NS::SdfLayer*> local;
+        for (const SceneLayerEntry& entry : getLayers(payload)) {
+            collectStackLayers(entry.layer, &local);
+        }
+        if (stage) {
+            for (const PXR_NS::SdfLayerHandle& layer : stage->GetLayerStack(false)) {
+                collectStackLayers(layer, &local);
+            }
+        }
+
+        return local;
+    }
+} // anonymous namespace
+
+std::set<std::string>
+getLocalStackIdentifiers(const ScenePayload& payload,
+                         const PXR_NS::UsdStageRefPtr& stage)
+{
+    std::set<std::string> identifiers;
+    for (const PXR_NS::SdfLayer* layer : localStackLayers(payload, stage)) {
+        identifiers.insert(layer->GetIdentifier());
+    }
+
+    return identifiers;
+}
+
+bool
+canRelocate(const ScenePayload& payload,
+            const PXR_NS::UsdStageRefPtr& stage,
+            const PXR_NS::SdfPath& source,
+            const PXR_NS::SdfPath& target,
+            std::string* reason)
+{
+    const auto refuse = [reason](const std::string& why) {
+        if (reason) {
+            *reason = why;
+        }
+
+        return false;
+    };
+    const std::string sourceText = source.GetString();
+
+    if (!stage) {
+        return refuse("There is no scene to relocate " + sourceText + " in.");
+    }
+    if (source.IsAbsoluteRootPath()) {
+        return refuse("The pseudo-root / cannot be relocated.");
+    }
+    if (!isGraftPath(source)) {
+        return refuse("\"" + sourceText + "\" is not an absolute prim path.");
+    }
+    if (source.IsRootPrimPath()) {
+        return refuse(sourceText + " is a root prim, which USD cannot relocate.");
+    }
+    if (!isGraftPath(target)) {
+        return refuse("\"" + target.GetString() + "\" is not an absolute prim path to relocate " + sourceText + " to.");
+    }
+    if (target.HasPrefix(source)) {
+        return refuse(sourceText + " cannot be relocated to " + target.GetString() + ", at or under itself.");
+    }
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(source);
+    if (!prim || !prim.IsDefined()) {
+        return refuse("There is no prim at " + sourceText + " to relocate.");
+    }
+    if (prim.IsInstanceProxy()) {
+        return refuse(sourceText + " is inside an instance, which USD cannot relocate.");
+    }
+    if (prim.IsPrototype() || prim.IsInPrototype()) {
+        return refuse(sourceText + " is an instance prototype, which USD cannot relocate.");
+    }
+
+    // USD ignores every opinion the local stack holds at or below a relocate's source, so a prim it
+    // defines or overrides there, a sublayered file's included, would lose them. A layer holding a
+    // spec below the source holds one at it too, since Sdf keeps every spec's parent.
+    const std::set<const PXR_NS::SdfLayer*> local = localStackLayers(payload, stage);
+    for (const PXR_NS::SdfLayer* layer : local) {
+        if (layer->HasSpec(source)) {
+            return refuse(sourceText + " has opinions in the scene's own layers (" + layer->GetDisplayName() + "), not only through a reference or payload, so it cannot be relocated.");
+        }
+    }
+    // A variant of an ancestor authored in the local stack holds opinions at the source's path too.
+    for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
+        if (spec && local.count(PXR_NS::get_pointer(spec->GetLayer())) && (spec->GetPath().StripAllVariantSelections() == source)) {
+            return refuse(sourceText + " has opinions in a variant of the scene's own layers (" + spec->GetLayer()->GetDisplayName() + "), not only through a reference or payload, so it cannot be relocated.");
+        }
+    }
+
+    return true;
+} // canRelocate
+
+void
+authorRelocates(const PXR_NS::SdfLayerRefPtr& layer,
+                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& relocates)
+{
+    if (!layer) {
+        return;
+    }
+    layer->SetRelocates(PXR_NS::SdfRelocates(relocates.begin(), relocates.end()));
+}
 
 namespace {
     // path as the absolute root or an absolute prim path; the empty path when it is neither.
@@ -4765,6 +7525,23 @@ namespace {
         return SceneLoadSet::minimal(entries);
     }
 
+    // mapped, rules of loadSet moved onto an input's paths, with the masks of loadSet that name no
+    // prim. The population mask is not moved with them: the input populates every prim, which
+    // composes more than the output shows but loads no payload the rules leave out.
+    SceneLoadSetPtr
+    withPathFreeMasks(const SceneLoadSetPtr& mapped,
+                      const SceneLoadSetPtr& loadSet)
+    {
+        if (!loadSet || (mapped == loadSet)) {
+            return mapped;
+        }
+        SceneLoadSet::Masks masks = loadSet->getMasks();
+        masks.populationMasked = false;
+        masks.populationPaths.clear();
+
+        return SceneLoadSet::withMasks(mapped, masks);
+    }
+
     void
     addOnce(const std::string& path,
             std::vector<std::string>* out)
@@ -4793,11 +7570,11 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
-                const std::string& destinationPath,
-                const std::string& passThroughRoot,
-                bool autoRename)
+static SceneLoadSetPtr
+mapGraftRules(const SceneLoadSetPtr& loadSet,
+              const std::string& destinationPath,
+              const std::string& passThroughRoot,
+              bool autoRename)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -4857,7 +7634,16 @@ mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
     }
 
     return makeMappedLoadSet(entries);
-} // mapGraftLoadSet
+} // mapGraftRules
+
+SceneLoadSetPtr
+mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::string& destinationPath,
+                const std::string& passThroughRoot,
+                bool autoRename)
+{
+    return withPathFreeMasks(mapGraftRules(loadSet, destinationPath, passThroughRoot, autoRename), loadSet);
+}
 
 void
 mapGraftReach(SceneGraftMemo* memo,
@@ -4916,61 +7702,338 @@ mapGraftReach(SceneGraftMemo* memo,
     }
 } // mapGraftReach
 
-SceneLoadSetPtr
-mapWrapLoadSet(const SceneLoadSetPtr& loadSet,
-               const std::string& wrappedPath,
-               const std::string& movedPath)
+namespace {
+    // The prims the last graftPrims() of memo for context put in for input inputIndex, passed
+    // through roots left out.
+    std::vector<GraftEntry>
+    getLastPrimGrafts(SceneGraftMemo* memo,
+                      U64 context,
+                      std::size_t inputIndex)
+    {
+        std::vector<GraftEntry> grafts;
+        if (!memo) {
+            return grafts;
+        }
+        SceneGraftMemo::State& state = memo->getState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        const GraftContext* grafted = state.find(context);
+        if (!grafted || (inputIndex >= grafted->slots.size()) || grafted->slots[inputIndex].readsRoots) {
+            return grafts;
+        }
+        for (const GraftEntry& entry : grafted->slots[inputIndex].grafts) {
+            if (!entry.passedThrough) {
+                grafts.push_back(entry);
+            }
+        }
+
+        return grafts;
+    }
+} // anonymous namespace
+
+static SceneLoadSetPtr
+mapGraftPrimsRules(SceneGraftMemo* memo,
+                   U64 contextId,
+                   std::size_t inputIndex,
+                   const SceneLoadSetPtr& loadSet,
+                   const std::string& destinationPath)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
     }
-    const PXR_NS::SdfPath wrapped = loadSetPath(wrappedPath);
-    const PXR_NS::SdfPath moved = loadSetPath(movedPath);
-    if (wrapped.IsEmpty() || wrapped.IsAbsoluteRootPath() || moved.IsEmpty() || moved.IsAbsoluteRootPath() || !hasValidPaths(*loadSet)) {
+    const PXR_NS::SdfPath destination = loadSetPath(destinationPath);
+    if (destination.IsEmpty() || destination.IsAbsoluteRootPath() || !hasValidPaths(*loadSet)) {
         return SceneLoadSetPtr();
     }
-
-    // The wrapped prim is deactivated where it was: only its moved copy loads.
-    std::vector<SceneLoadSet::Entry> entries;
+    const std::vector<GraftEntry> grafts = getLastPrimGrafts(memo, contextId, inputIndex);
     for (const SceneLoadSet::Entry& entry : loadSet->getEntries()) {
         const PXR_NS::SdfPath path(entry.path);
-        if (!path.HasPrefix(wrapped) && !path.HasPrefix(moved)) {
-            entries.push_back(entry);
+        if ((path == destination) || !path.HasPrefix(destination)) {
+            continue;
+        }
+        const bool accounted = std::any_of(grafts.begin(), grafts.end(), [&path](const GraftEntry& graft) {
+            return path.HasPrefix(graft.grafted);
+        });
+        // The rule may be for a prim of this input that lands there once read.
+        if (!accounted) {
+            return SceneLoadSetPtr();
         }
     }
-    appendMovedSubtree(*loadSet, moved, wrapped, &entries);
+    const SceneLoadSet::RuleEnum destinationRule = (loadSet->getRuleAt(destinationPath) == SceneLoadSet::eRuleAll) ? SceneLoadSet::eRuleAll : SceneLoadSet::eRuleNone;
+    std::vector<SceneLoadSet::Entry> entries(1, SceneLoadSet::Entry { std::string("/"), destinationRule });
+    for (const GraftEntry& graft : grafts) {
+        appendMovedSubtree(*loadSet, graft.grafted, graft.source, &entries);
+    }
 
     return makeMappedLoadSet(entries);
+} // mapGraftPrimsRules
+
+SceneLoadSetPtr
+mapGraftPrimsLoadSet(SceneGraftMemo* memo,
+                     U64 contextId,
+                     std::size_t inputIndex,
+                     const SceneLoadSetPtr& loadSet,
+                     const std::string& destinationPath)
+{
+    return withPathFreeMasks(mapGraftPrimsRules(memo, contextId, inputIndex, loadSet, destinationPath), loadSet);
 }
 
 void
-mapWrapReach(const std::string& wrappedPath,
-             const std::string& movedPath,
-             const std::vector<std::string>& in,
-             std::vector<std::string>* out)
+mapGraftPrimsReach(SceneGraftMemo* memo,
+                   std::size_t inputIndex,
+                   const std::string& destinationPath,
+                   const std::vector<std::string>& in,
+                   std::vector<std::string>* out)
 {
     out->clear();
-    const PXR_NS::SdfPath wrapped = loadSetPath(wrappedPath);
-    const PXR_NS::SdfPath moved = loadSetPath(movedPath);
+    if (in.empty()) {
+        return;
+    }
+    const PXR_NS::SdfPath destination = loadSetPath(destinationPath);
+    if (destination.IsEmpty() || destination.IsAbsoluteRootPath()) {
+        out->push_back("/");
+
+        return;
+    }
+    const std::vector<GraftEntry> grafts = getLastPrimGrafts(memo, SceneEvaluationContext::current().id, inputIndex);
     for (const std::string& prefix : in) {
         const PXR_NS::SdfPath path = loadSetPath(prefix);
-        if (path.IsEmpty() || wrapped.IsEmpty() || moved.IsEmpty()) {
-            addOnce("/", out);
-        } else if (path.HasPrefix(wrapped)) {
-            addOnce(path.ReplacePrefix(wrapped, moved).GetString(), out);
-        } else if (wrapped.HasPrefix(path)) {
-            addOnce(prefix, out);
-            addOnce(movedPath, out);
+        const std::vector<GraftEntry>::const_iterator holding = path.IsEmpty() ? grafts.end() : std::find_if(grafts.begin(), grafts.end(), [&path](const GraftEntry& graft) {
+            return path.HasPrefix(graft.source);
+        });
+        if (holding != grafts.end()) {
+            addOnce(path.ReplacePrefix(holding->source, holding->grafted).GetString(), out);
         } else {
-            addOnce(prefix, out);
+            addOnce(destinationPath, out);
         }
     }
+} // mapGraftPrimsReach
+
+namespace {
+    // loadSet, which an output with source moved to target is evaluated on, as the input is read
+    // with; null for a set that includes everything or paths that are not prim paths.
+    SceneLoadSetPtr
+    mapMoveLoadSet(const SceneLoadSetPtr& loadSet,
+                   const PXR_NS::SdfPath& source,
+                   const PXR_NS::SdfPath& target)
+    {
+        if (source.IsEmpty() || source.IsAbsoluteRootPath() || target.IsEmpty() || target.IsAbsoluteRootPath()) {
+            return SceneLoadSetPtr();
+        }
+
+        // The source is deactivated where it was: only its moved copy loads.
+        std::vector<SceneLoadSet::Entry> entries;
+        for (const SceneLoadSet::Entry& entry : loadSet->getEntries()) {
+            const PXR_NS::SdfPath path(entry.path);
+            if (!path.HasPrefix(source) && !path.HasPrefix(target)) {
+                entries.push_back(entry);
+            }
+        }
+        appendMovedSubtree(*loadSet, target, source, &entries);
+
+        return makeMappedLoadSet(entries);
+    }
+
+    void
+    mapMoveReach(const PXR_NS::SdfPath& source,
+                 const PXR_NS::SdfPath& target,
+                 const std::vector<std::string>& in,
+                 std::vector<std::string>* out)
+    {
+        for (const std::string& prefix : in) {
+            const PXR_NS::SdfPath path = loadSetPath(prefix);
+            if (path.IsEmpty() || source.IsEmpty() || target.IsEmpty()) {
+                addOnce("/", out);
+            } else if (path.HasPrefix(source)) {
+                addOnce(path.ReplacePrefix(source, target).GetString(), out);
+            } else if (source.HasPrefix(path)) {
+                addOnce(prefix, out);
+                addOnce(target.GetString(), out);
+            } else {
+                addOnce(prefix, out);
+            }
+        }
+    }
+} // anonymous namespace
+
+static SceneLoadSetPtr
+mapMovesRules(const SceneLoadSetPtr& loadSet,
+              const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+{
+    if (!loadSet || loadSet->getEntries().empty() || !hasValidPaths(*loadSet)) {
+        return SceneLoadSetPtr();
+    }
+
+    SceneLoadSetPtr mapped = loadSet;
+    for (std::size_t i = moves.size(); (i > 0) && mapped; --i) {
+        mapped = mapMoveLoadSet(mapped, moves[i - 1].first, moves[i - 1].second);
+    }
+
+    return mapped;
 }
 
 SceneLoadSetPtr
-mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
-                    const std::string& targetPath,
-                    const std::string& sourcePath)
+mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+{
+    return withPathFreeMasks(mapMovesRules(loadSet, moves), loadSet);
+}
+
+void
+mapMovesReach(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+              const std::vector<std::string>& in,
+              std::vector<std::string>* out)
+{
+    std::vector<std::string> current = in;
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+        std::vector<std::string> next;
+        mapMoveReach(move.first, move.second, current, &next);
+        current.swap(next);
+    }
+    *out = current;
+}
+
+PXR_NS::SdfPath
+mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+             const PXR_NS::SdfPath& path)
+{
+    PXR_NS::SdfPath moved = path;
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+        if (moved.HasPrefix(move.first)) {
+            moved = moved.ReplacePrefix(move.first, move.second);
+        }
+    }
+
+    return moved;
+}
+
+PXR_NS::SdfPath
+mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                    const PXR_NS::SdfPath& outputPath)
+{
+    PXR_NS::SdfPath path = outputPath;
+    for (std::size_t i = moves.size(); i > 0; --i) {
+        const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move = moves[i - 1];
+        if (path.HasPrefix(move.second)) {
+            path = path.ReplacePrefix(move.second, move.first);
+        } else if (path.HasPrefix(move.first)) {
+            return PXR_NS::SdfPath();
+        }
+    }
+
+    return path;
+}
+
+void
+gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
+                    const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                    std::vector<SceneMoveRetarget>* retargets,
+                    const std::vector<bool>& relocated)
+{
+    retargets->clear();
+    if (!stage || moves.empty()) {
+        return;
+    }
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        for (const PXR_NS::UsdProperty& property : prim.GetAuthoredProperties()) {
+            SceneMoveRetarget retarget;
+            if (property.Is<PXR_NS::UsdRelationship>()) {
+                const PXR_NS::UsdRelationship relationship = property.As<PXR_NS::UsdRelationship>();
+                relationship.GetTargets(&retarget.targets);
+                retarget.custom = relationship.IsCustom();
+            } else if (property.Is<PXR_NS::UsdAttribute>()) {
+                const PXR_NS::UsdAttribute attribute = property.As<PXR_NS::UsdAttribute>();
+                if (!attribute.HasAuthoredConnections()) {
+                    continue;
+                }
+                attribute.GetConnections(&retarget.targets);
+                retarget.isConnection = true;
+                retarget.custom = attribute.IsCustom();
+                retarget.variability = attribute.GetVariability();
+                retarget.typeName = attribute.GetTypeName();
+            } else {
+                continue;
+            }
+            // Move by move, as the references compose them: one carries the targets under its
+            // source for a property under it and drops the rest, and none re-points a property
+            // outside it. A relocate re-points them all itself.
+            PXR_NS::SdfPath propertyPath = property.GetPath();
+            bool changes = false;
+            for (std::size_t m = 0; m < moves.size(); ++m) {
+                const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move = moves[m];
+                const bool inside = propertyPath.HasPrefix(move.first);
+                const bool relocate = (m < relocated.size()) && relocated[m];
+                for (PXR_NS::SdfPath& target : retarget.targets) {
+                    if (target.HasPrefix(move.first)) {
+                        target = target.ReplacePrefix(move.first, move.second);
+                        changes = changes || (!inside && !relocate);
+                    } else {
+                        changes = changes || (inside && !relocate);
+                    }
+                }
+                if (inside) {
+                    propertyPath = propertyPath.ReplacePrefix(move.first, move.second);
+                }
+            }
+            if (changes) {
+                retarget.property = propertyPath;
+                retargets->push_back(retarget);
+            }
+        }
+    }
+} // gatherMoveRetargets
+
+bool
+authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
+            const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+            const std::vector<SceneMoveRetarget>& retargets,
+            bool reactivateTargets,
+            std::string* errorMessage)
+{
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : moves) {
+        const PXR_NS::SdfPrimSpecHandle targetSpec = PXR_NS::SdfCreatePrimInLayer(layer, move.second);
+        const PXR_NS::SdfPrimSpecHandle sourceSpec = PXR_NS::SdfCreatePrimInLayer(layer, move.first);
+        if (!targetSpec || !sourceSpec) {
+            *errorMessage = EffectInstance::tr("USD could not author the move of %1 to %2.").arg(QString::fromStdString(move.first.GetString()), QString::fromStdString(move.second.GetString())).toStdString();
+
+            return false;
+        }
+        targetSpec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+        targetSpec->GetReferenceList().Prepend(PXR_NS::SdfReference(std::string(), move.first));
+        if (reactivateTargets) {
+            targetSpec->SetActive(true);
+        }
+        sourceSpec->SetActive(false);
+    }
+    // An explicit list, stronger than the reference, stands in for the property's whole list.
+    for (const SceneMoveRetarget& retarget : retargets) {
+        const PXR_NS::SdfPrimSpecHandle owner = PXR_NS::SdfCreatePrimInLayer(layer, retarget.property.GetPrimPath());
+        const std::string name = retarget.property.GetName();
+        bool authored = false;
+        if (owner && retarget.isConnection) {
+            authored = layer->GetAttributeAtPath(retarget.property) || PXR_NS::SdfAttributeSpec::New(owner, name, retarget.typeName, retarget.variability, retarget.custom);
+            if (authored) {
+                layer->SetField(retarget.property, PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::SdfPathListOp::CreateExplicit(retarget.targets));
+            }
+        } else if (owner) {
+            authored = layer->GetRelationshipAtPath(retarget.property) || PXR_NS::SdfRelationshipSpec::New(owner, name, retarget.custom);
+            if (authored) {
+                layer->SetField(retarget.property, PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit(retarget.targets));
+            }
+        }
+        if (!authored) {
+            *errorMessage = EffectInstance::tr("USD could not retarget %1.").arg(QString::fromStdString(retarget.property.GetString())).toStdString();
+
+            return false;
+        }
+    }
+
+    return true;
+} // authorMoves
+
+static SceneLoadSetPtr
+mapReferenceRules(const SceneLoadSetPtr& loadSet,
+                  const std::string& targetPath,
+                  const std::string& sourcePath)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -4990,6 +8053,14 @@ mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
     appendMovedSubtree(*loadSet, target, source, &entries);
 
     return makeMappedLoadSet(entries);
+}
+
+SceneLoadSetPtr
+mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
+                    const std::string& targetPath,
+                    const std::string& sourcePath)
+{
+    return withPathFreeMasks(mapReferenceRules(loadSet, targetPath, sourcePath), loadSet);
 }
 
 void
@@ -5197,6 +8268,21 @@ UnloadedSearch::getError() const
 
 } // namespace SceneOps
 
+namespace {
+// entry, whose layer a node just authored or reuses, on top of the node's input.
+ScenePayload
+appendAuthored(const ScenePayload& upstream,
+               SceneLayerEntry entry)
+{
+    const SceneLayerRegionSettings& below = SceneOps::getExplicitMetadata(upstream);
+
+    entry.overExplicitDefaultPrim = below.defaultPrim.has_value();
+    entry.overExplicitRenderSettings = below.renderSettingsPrimPath.has_value();
+
+    return SceneOps::appendEntry(upstream, entry);
+}
+} // anon namespace
+
 struct SceneLayerMemo::Implementation {
     struct Slot {
         U64 context = 0;
@@ -5331,7 +8417,7 @@ SceneLayerMemo::produce(const Key& key,
         } else {
             SceneLayerEntry top = found.getImpl()->top;
             top.region.reset();
-            slot.output = SceneOps::appendEntry(upstream, top);
+            slot.output = appendAuthored(upstream, top);
         }
         *output = slot.output;
 
@@ -5365,6 +8451,8 @@ SceneLayerMemo::produce(const Key& key,
     edit.deferredProjections = &deferredProjections;
     std::shared_ptr<const SceneLayerDependencies> dependencies;
     edit.dependencies = &dependencies;
+    std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
+    edit.explicitMetadata = &explicitMetadata;
     if (!edit.layer) {
         if (errorMessage) {
             *errorMessage = "Could not create a layer for " + layerTag;
@@ -5399,10 +8487,13 @@ SceneLayerMemo::produce(const Key& key,
     }
     entry.deferredProjections = deferredProjections;
     entry.dependencies = dependencies;
+    entry.explicitMetadata = explicitMetadata;
     // Everything else the entry carries derives from the layer's content, and the previous layer
-    // needs the anonymous layers its own references name kept alive, not the new ones.
+    // needs the anonymous layers its own references name kept alive, not the new ones. The explicit
+    // metadata does not: a value set explicitly may equal the one authored without it. Nor may one
+    // layer stand for both, as stacks compare by their layers.
     const SceneLayerEntry* previous = _imp->previousEntry(context);
-    if (previous && SceneOps::sameLayerContent(previous->layer, edit.layer)) {
+    if (previous && SceneOps::sameExplicitMetadata(previous->explicitMetadata, explicitMetadata) && SceneOps::sameLayerContent(previous->layer, edit.layer)) {
         entry = *previous;
         entry.hash = layerHash;
         // Where the layer sits in the stack is not content: appendEntry() places it afresh.
@@ -5424,13 +8515,13 @@ SceneLayerMemo::produce(const Key& key,
         u.appendString("unmemoized");
         u.appendU64(++unmemoized);
         entry.hash = u.finalize();
-        *output = SceneOps::appendEntry(upstream, entry);
+        *output = appendAuthored(upstream, entry);
         SceneOps::setLayerOwner(*output, _imp->owner.lock(), true);
 
         return true;
     }
     Implementation::Slot& slot = _imp->use(context);
-    slot.output = SceneOps::appendEntry(upstream, entry);
+    slot.output = appendAuthored(upstream, entry);
     slot.layerHash = layerHash;
     *output = slot.output;
     SceneOps::setLayerOwner(slot.output, _imp->owner.lock(), true);
@@ -5500,6 +8591,15 @@ SceneGraftMemo::invalidate()
     _state->overrides.invalidate();
     _state->contexts.clear();
     _state->materials.clear();
+    _state->lightFilters.clear();
+}
+
+void
+SceneGraftMemo::forgetGrafts(U64 context)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    _state->contexts.remove_if([context](const GraftContext& entry) { return entry.context == context; });
 }
 
 U64
@@ -5566,10 +8666,143 @@ SceneGraftMemo::getMaterialSearchCount() const
     return _state->materialSearchCount;
 }
 
+bool
+SceneGraftMemo::findLightFilters(const ScenePayload& input,
+                                 const SceneLoadSetPtr& loadSet,
+                                 FoundLightFilters* found) const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    for (std::list<State::LightFilterSlot>::iterator it = _state->lightFilters.begin(); it != _state->lightFilters.end(); ++it) {
+        if (it->input.isSameStack(input) && (it->input.getStackHash() == input.getStackHash()) && SceneOps::sameLoadSet(it->loadSet, loadSet)) {
+            _state->lightFilters.splice(_state->lightFilters.begin(), _state->lightFilters, it);
+            *found = _state->lightFilters.front().found;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+SceneGraftMemo::rememberLightFilters(const ScenePayload& input,
+                                     const SceneLoadSetPtr& loadSet,
+                                     std::size_t inputCount,
+                                     const FoundLightFilters& found)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::LightFilterSlot slot;
+
+    slot.input = input;
+    slot.loadSet = loadSet;
+    slot.found = found;
+    _state->lightFilters.push_front(slot);
+    // A light graft searches each of its inputs, for each evaluation context.
+    while (_state->lightFilters.size() > std::max<std::size_t>(inputCount, 1) * kSceneLayerMemoSlots) {
+        _state->lightFilters.pop_back();
+    }
+    ++_state->lightFilterSearchCount;
+}
+
+U64
+SceneGraftMemo::getLightFilterSearchCount() const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    return _state->lightFilterSearchCount;
+}
+
 SceneGraftMemo::State&
 SceneGraftMemo::getState()
 {
     return *_state;
 }
+
+namespace SceneOps {
+bool
+isLight(const PXR_NS::UsdPrim& prim)
+{
+    return prim && prim.HasAPI<PXR_NS::UsdLuxLightAPI>();
+}
+
+std::vector<ChoiceOption>
+kindChoices()
+{
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("none", EffectInstance::tr("None").toStdString(), ""));
+    options.push_back(ChoiceOption("assembly", EffectInstance::tr("Assembly").toStdString(), ""));
+    options.push_back(ChoiceOption("group", EffectInstance::tr("Group").toStdString(), ""));
+    options.push_back(ChoiceOption("component", EffectInstance::tr("Component").toStdString(), ""));
+    options.push_back(ChoiceOption("subcomponent", EffectInstance::tr("Subcomponent").toStdString(), ""));
+
+    return options;
+}
+
+PXR_NS::TfToken
+kindChoiceToken(int choice)
+{
+    switch (choice) {
+    case eKindChoiceAssembly:
+        return PXR_NS::KindTokens->assembly;
+    case eKindChoiceGroup:
+        return PXR_NS::KindTokens->group;
+    case eKindChoiceComponent:
+        return PXR_NS::KindTokens->component;
+    case eKindChoiceSubcomponent:
+        return PXR_NS::KindTokens->subcomponent;
+    default:
+        return PXR_NS::TfToken();
+    }
+}
+
+std::vector<ChoiceOption>
+parentTypeChoices()
+{
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("Xform", "Xform", ""));
+    options.push_back(ChoiceOption("Scope", "Scope", ""));
+    options.push_back(ChoiceOption("none", EffectInstance::tr("None").toStdString(), EffectInstance::tr("Typeless prims.").toStdString()));
+
+    return options;
+}
+
+std::string
+parentTypeName(int choice)
+{
+    switch (choice) {
+    case eParentTypeChoiceXform:
+        return "Xform";
+    case eParentTypeChoiceScope:
+        return "Scope";
+    default:
+        return std::string();
+    }
+}
+
+bool
+authorParents(const PXR_NS::SdfLayerRefPtr& layer,
+              const std::vector<AuthoredParent>& parents,
+              std::string* error)
+{
+    for (const AuthoredParent& parent : parents) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetSpecifier(parent.specifier);
+        if (!parent.typeName.empty()) {
+            spec->SetTypeName(parent.typeName);
+        }
+        if (!parent.kind.IsEmpty()) {
+            spec->SetKind(parent.kind);
+        }
+    }
+
+    return true;
+}
+} // namespace SceneOps
 
 NATRON_NAMESPACE_EXIT

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checks the committed shader manifests (Engine/Nodes/Scene/Shaders/manifest) and their layout
-tables with tools/shaders/check_manifest.py. Needs only the host's python3, no renderer.
+"""Checks the committed shader and light-filter manifests (Engine/Nodes/Scene/Shaders/manifest) and
+their layout tables with tools/shaders/check_manifest.py. Needs only the host's python3, no renderer.
 """
 
 import copy
@@ -20,7 +20,7 @@ import check_manifest  # noqa: E402
 from generate_moonray_manifest import format_json  # noqa: E402
 
 _FILES = ("cycles.json", "moonray.json", "preview.json", "cycles_layout.json", "moonray_layout.json",
-          "preview_layout.json", "preview_map.json")
+          "preview_layout.json", "preview_map.json", "moonray_lightfilters.json")
 
 
 def _load(name):
@@ -37,6 +37,7 @@ class ShaderManifestTest(unittest.TestCase):
     def setUpClass(cls):
         cls.cycles = _load("cycles.json")
         cls.moonray = _load("moonray.json")
+        cls.light_filters = _load("moonray_lightfilters.json")
 
     def test_manifests_are_valid(self):
         for renderer, manifest in (("cycles", self.cycles), ("moonray", self.moonray)):
@@ -71,6 +72,74 @@ class ShaderManifestTest(unittest.TestCase):
         self.assertFalse([i for i in ids if i.startswith("Test")])
         for present in ("ImageMap", "ImageNormalMap", "NormalDisplacement", "VdbVolume", "UsdPreviewSurface"):
             self.assertIn(present, ids)
+
+    def test_light_filters_are_valid(self):
+        self.assertEqual(check_manifest.validate_light_filters(self.light_filters), [])
+        ids = [n["id"] for n in self.light_filters["nodes"]]
+        self.assertFalse([i for i in ids if i.startswith("Test")])
+        self.assertFalse(set(ids) & {n["id"] for n in self.moonray["nodes"]})
+        for node in self.light_filters["nodes"]:
+            self.assertEqual((node["kind"], node["targets"]), ("light_filter", ["moonray"]))
+            self.assertEqual([(o["name"], o["interface"]) for o in node["outputs"]], [("out", "LightFilter")])
+
+    def test_light_filter_classes_and_attributes(self):
+        expected = {
+            "DecayLightFilter": ["on", "falloff_near", "falloff_far", "near_start", "near_end", "far_start",
+                                 "far_end"],
+            "BarnDoorLightFilter": ["on", "node_xform", "projector_type", "projector_focal_distance",
+                                    "projector_width", "projector_height", "pre_barn_mode", "pre_barn_distance",
+                                    "edge_scale_top", "edge_scale_bottom", "edge_scale_left", "edge_scale_right",
+                                    "density", "invert", "radius", "edge", "mode", "size_top", "size_bottom",
+                                    "size_left", "size_right", "use_light_xform", "rotation", "color"],
+            "RodLightFilter": ["on", "node_xform", "width", "depth", "height", "radius", "edge", "color",
+                               "intensity", "density", "invert", "ramp_in_distances", "ramp_out_distances",
+                               "ramp_interpolation_types"],
+            "CookieLightFilter": ["on", "projector", "node_xform", "projector_type", "projector_focal",
+                                  "projector_film_width_aperture", "projector_pixel_aspect_ratio", "texture_map",
+                                  "blur_near_distance", "blur_midpoint", "blur_far_distance", "blur_near_value",
+                                  "blur_mid_value", "blur_far_value", "blur_type", "outside_projection",
+                                  "density", "invert"],
+            "CookieLightFilter_v2": ["on", "projector", "node_xform", "projector_type", "projector_focal",
+                                     "projector_film_width_aperture", "projector_pixel_aspect_ratio",
+                                     "blur_near_distance", "blur_midpoint", "blur_far_distance",
+                                     "blur_near_value", "blur_mid_value", "blur_far_value", "blur_type",
+                                     "outside_projection", "density", "invert", "texture", "gamma"],
+            "IntensityLightFilter": ["on", "intensity", "exposure", "color", "invert", "light_path_selection"],
+            "ColorRampLightFilter": ["on", "node_xform", "use_xform", "begin_distance", "end_distance", "colors",
+                                     "distances", "interpolation_types", "intensity", "density", "mode",
+                                     "wrap_mode"],
+            "CombineLightFilter": ["on", "light_filters", "mode"],
+        }
+        for node_id, names in expected.items():
+            node = _node(self.light_filters, node_id)
+            self.assertEqual([a["name"] for a in node["attributes"]], names, node_id)
+
+        decay = {a["name"]: a for a in _node(self.light_filters, "DecayLightFilter")["attributes"]}
+        self.assertEqual((decay["far_end"]["type"], decay["far_end"]["default"]), ("Float", 0.0))
+        self.assertEqual(decay["far_end"]["group"], "Properties")
+        combine = {a["name"]: a for a in _node(self.light_filters, "CombineLightFilter")["attributes"]}
+        self.assertEqual([c["name"] for c in combine["mode"]["enum"]], ["multiply", "min", "max", "add", "subtract"])
+        cookie_v2 = {a["name"]: a for a in _node(self.light_filters, "CookieLightFilter_v2")["attributes"]}
+        self.assertTrue(cookie_v2["texture"]["asset"])
+        self.assertNotIn("binding", cookie_v2["texture"])
+
+    def test_light_filter_bindings(self):
+        bindings = {(n["id"], a["name"]): (a["binding"], a.get("interface"), a["array"])
+                    for n in self.light_filters["nodes"] for a in n["attributes"] if "binding" in a}
+        self.assertEqual(bindings, {
+            ("CombineLightFilter", "light_filters"): ("relationship", None, True),
+            ("CookieLightFilter", "projector"): ("relationship", "Camera", False),
+            ("CookieLightFilter", "texture_map"): ("shader", "Map", False),
+            ("CookieLightFilter_v2", "projector"): ("relationship", "Camera", False),
+        })
+
+    def test_light_filter_without_binding_fails(self):
+        def unmark(document):
+            cookie = _node(document, "CookieLightFilter")
+            del next(a for a in cookie["attributes"] if a["name"] == "texture_map")["binding"]
+
+        errors, _, _ = self._check_copy(unmark, "moonray_lightfilters.json")
+        self.assertTrue(any("CookieLightFilter.texture_map" in e and "binding" in e for e in errors), errors)
 
     def test_principled_bsdf(self):
         node = _node(self.cycles, "cycles_principled_bsdf")

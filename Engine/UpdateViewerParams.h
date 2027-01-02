@@ -189,6 +189,9 @@ public:
     // What the src image holds past rod; the viewer displays it there without rod growing.
     EdgeMode edgeMode;
 
+    // The hash of the input the image was rendered from, under the viewer's context for it.
+    U64 inputHash = 0;
+
     // The RoI of the viewer, rounded to the tile size
     RectI roi,roiNotRoundedToTileSize;
 

@@ -115,6 +115,28 @@ struct StandardAttributes {
 // with RenderVars overrides each value it authors.
 StandardAttributes standardAttributes(const PXR_NS::UsdRenderSettings& settings);
 
+// A whole-pixel rectangle in Natron's bottom-up pixels; xmax and ymax are one past the last pixel.
+struct PixelRect {
+    int xmin = 0;
+    int ymin = 0;
+    int xmax = 0;
+    int ymax = 0;
+
+    int width() const { return xmax - xmin; }
+    int height() const { return ymax - ymin; }
+};
+
+/**
+ * @brief The smallest whole-pixel rectangle enclosing the data window ndc (xmin, ymin, xmax, ymax;
+ * origin lower-left, y up, 0 to 1 spanning the resolution) in the conformed frame. Values outside
+ * 0 to 1 give a rectangle reaching past the resolution. False with *errorMessage ("Data Window is
+ * empty" naming the values) when the window or the resolution has no area.
+ **/
+bool dataWindowPixels(const PXR_NS::GfVec4f& ndc,
+                      const PXR_NS::GfVec2i& resolution,
+                      PixelRect* rect,
+                      std::string* errorMessage) WARN_UNUSED_RETURN;
+
 /**
  * @brief The renderer the prim's natron:renderer attribute names. True with *rendererId empty when
  * it authors none; false with *errorMessage naming the id when no Hydra renderer plug-in has it.
@@ -190,7 +212,9 @@ std::string withoutOwnNamespace(const std::string& aovName,
 /**
  * @brief The name rendererId's delegate knows the AOV aovName by: the name after rendererId's own
  * namespace when the delegate lists that name and not aovName (a checklist tick of Cycles' normal
- * is authored as cycles:normal, which Cycles calls normal), else aovName.
+ * is authored as cycles:normal, which Cycles calls normal), when that name is a light path
+ * expression (moonray:lpe:C<RD>L is MoonRay's lpe:C<RD>L), or when it is of a family of AOVs the
+ * Utility renderer takes by prefix (natronUtility:lightgroup:key); else aovName.
  **/
 std::string delegateAovName(const std::string& aovName,
                             const std::string& rendererId) WARN_UNUSED_RETURN;

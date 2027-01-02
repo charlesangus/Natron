@@ -43,6 +43,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
+#include "Engine/Nodes/Scene/SceneExpressionQuery.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/OverlayWarpBench.h"
 #include "Engine/Project.h"
@@ -317,6 +318,12 @@ App::waitForReloads(int timeoutMs)
 }
 
 bool
+App::waitForSceneQueries(int timeoutMs)
+{
+    return SceneExpressionQuery::waitForPending(timeoutMs);
+}
+
+bool
 App::runOverlayWarpBench(bool full)
 {
     // The chains render their map inputs on other threads, which may need the Python lock.
@@ -574,7 +581,8 @@ App::saveProject(const QString& filename)
     // A save may wait for an auto-save whose save callback needs the Python lock.
     PythonGILUnlocker pgl;
 
-    return getInternalApp()->save(outFile);
+    // The interface saves its catalogue in the background; a script expects the file to be final.
+    return getInternalApp()->save(outFile) && getInternalApp()->getProject()->waitForCatalogueSaves();
 }
 
 bool
@@ -587,7 +595,7 @@ App::saveProjectAs(const QString& filename)
     // A save may wait for an auto-save whose save callback needs the Python lock.
     PythonGILUnlocker pgl;
 
-    return getInternalApp()->saveAs(outFile);
+    return getInternalApp()->saveAs(outFile) && getInternalApp()->getProject()->waitForCatalogueSaves();
 }
 
 App*

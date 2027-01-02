@@ -231,6 +231,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionEditMode "editMode"
 #define kShortcutDescActionEditMode "Edit Mode on the Selected, Hovered or Last-Touched Knob"
 
+#define kShortcutIDActionRenderCatalogueSnap "renderCatalogueSnap"
+#define kShortcutDescActionRenderCatalogueSnap "Snap to Render Catalogue"
+
+#define kShortcutIDActionRenderCatalogueToggle "renderCatalogueToggle"
+#define kShortcutDescActionRenderCatalogueToggle "Toggle Render Catalogue View"
+
 /////////VIEWER SHORTCUTS
 #define kShortcutIDActionLuminance "luminance"
 #define kShortcutDescActionLuminance "Display Luminance"
@@ -562,6 +568,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
 #define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
+
+#define kShortcutIDActionViewer3DRenderRegion "toggleRenderRegion"
+#define kShortcutDescActionViewer3DRenderRegion "Toggle Render Region"
 
 #define kShortcutIDActionViewer3DUVSelectAll "uvSelectAll"
 #define kShortcutDescActionViewer3DUVSelectAll "UV Select All"
@@ -1312,6 +1321,13 @@ struct Viewer3DKeyBinding {
 
 // The 3D viewer's key actions with their default bindings, in the Shortcut Editor's order.
 const std::vector<Viewer3DKeyBinding>& getViewer3DDefaultKeyBindings();
+
+/**
+ * @brief Whether a 3D viewer key action only applies while the UV view is shown. Such an action may
+ * share a key with one that only applies in the 3D view, since the UV view's key handler runs first.
+ * Toggle UV View is not one: it works from both views.
+ **/
+bool isViewer3DUVViewOnlyAction(const char* actionID);
 
 /**
  * @brief A scene graph panel command, an action of its toolbar in one scope, as a key action of

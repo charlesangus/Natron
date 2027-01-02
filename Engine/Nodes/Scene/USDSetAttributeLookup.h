@@ -85,6 +85,33 @@ bool lookupExistingAttribute(const PXR_NS::UsdStageRefPtr& stage,
                              bool primvar,
                              Result* result,
                              std::string* errorMessage);
+
+// An attribute a prim has or its schemas define, and its Sdf type as the prim holds it.
+struct KnownAttribute {
+    std::string name;
+    std::string typeName;
+};
+
+/**
+ * @brief The attributes of prims: those authored or composed on them and those their prim
+ * definition gives them, from their type's schema and their applied API schemas, primvars
+ * included. Each name is listed once, with the type of the first prim holding it, sorted by name.
+ * With primvar, only the primvars are listed, named after primvars:, as the Attribute Name takes
+ * them then. Payloads are never loaded: a prim under an unloaded one is not on the stage.
+ **/
+std::vector<KnownAttribute> listKnownAttributes(const PXR_NS::UsdStageRefPtr& stage,
+                                                const std::vector<PXR_NS::SdfPath>& prims,
+                                                bool primvar);
+
+/**
+ * @brief listKnownAttributes() on the prims pattern selects. False, with *errorMessage set, for a
+ * pattern that does not parse.
+ **/
+bool listKnownAttributesForPattern(const PXR_NS::UsdStageRefPtr& stage,
+                                   const std::string& pattern,
+                                   bool primvar,
+                                   std::vector<KnownAttribute>* attributes,
+                                   std::string* errorMessage);
 } // namespace USDSetAttributeLookup
 
 NATRON_NAMESPACE_EXIT

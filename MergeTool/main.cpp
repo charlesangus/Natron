@@ -26,6 +26,9 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -123,16 +126,29 @@ utcNow()
 }
 
 // Replaces path only once the whole bundle is written, so a failed merge leaves the old file.
+// A non-empty catalogueSource is a bundle whose render catalogue the result carries: snapshots are
+// not merged, so the result keeps the catalogue of the side it is saved over.
 void
 save(const ProjectSerialization& project,
      const std::string& root,
      const BundleManifest& manifest,
-     const std::string& path)
+     const std::string& path,
+     const std::string& catalogueSource = std::string())
 {
     ProjectBundleWriter writer;
     writer.setProject(project);
     writer.setRootFolder(root);
     writer.setManifest(manifest);
+    std::unique_ptr<ProjectBundleReader> catalogue;
+    std::error_code sizeError;
+    if (!catalogueSource.empty() && std::filesystem::is_regular_file(catalogueSource, sizeError) && (std::filesystem::file_size(catalogueSource, sizeError) > 0) && !sizeError) {
+        catalogue = std::make_unique<ProjectBundleReader>(catalogueSource);
+        for (const std::string& name : catalogue->archiveMembersUnder(kBundleCatalogueFolder)) {
+            if (const std::optional<std::span<const std::byte>> bytes = catalogue->findMember(name)) {
+                writer.addExtraMember(name, *bytes);
+            }
+        }
+    }
     const std::string temporary = path + ".natron-merge-tmp";
     try {
         writer.write(temporary);
@@ -263,7 +279,7 @@ runMerge(const std::string& basePath,
         throw std::runtime_error(theirsPath + ": " + result.error);
     }
     result.merged.mergeConflicts = conflictsToSave(base.project, mine.project, theirs.project, plan, result);
-    save(result.merged, root.empty() ? mine.root : root, mine.manifest, outPath);
+    save(result.merged, root.empty() ? mine.root : root, mine.manifest, outPath, minePath);
     for (const MergeConflict& conflict : result.conflicts) {
         std::cerr << "natron-merge: conflict: " << describeConflict(conflict, base.project, result.merged) << "\n";
     }

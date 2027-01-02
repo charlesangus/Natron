@@ -89,6 +89,8 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionNextTab);
     (void)QT_TR_NOOP(kShortcutDescActionPrevTab);
     (void)QT_TR_NOOP(kShortcutDescActionCloseTab);
+    (void)QT_TR_NOOP(kShortcutDescActionRenderCatalogueSnap);
+    (void)QT_TR_NOOP(kShortcutDescActionRenderCatalogueToggle);
     (void)QT_TR_NOOP(kShortcutDescActionLuminance);
     (void)QT_TR_NOOP(kShortcutDescActionRed);
     (void)QT_TR_NOOP(kShortcutDescActionGreen);
@@ -277,6 +279,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToPrimitives);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DReselect);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPatternSelect);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DRenderRegion);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVSelectAll);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVInvertSelection);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVRemovePin);
@@ -675,6 +678,33 @@ getSceneGraphFoldKeyBindings()
     return bindings;
 }
 
+bool
+isViewer3DUVViewOnlyAction(const char* actionID)
+{
+    static const char* const kUVViewOnly[] = {
+        kShortcutIDActionViewer3DUVPickVertices,
+        kShortcutIDActionViewer3DUVTearOff,
+        kShortcutIDActionViewer3DUVSelectAll,
+        kShortcutIDActionViewer3DUVInvertSelection,
+        kShortcutIDActionViewer3DUVRemovePin,
+        kShortcutIDActionViewer3DUVAlignUMin,
+        kShortcutIDActionViewer3DUVAlignUMax,
+        kShortcutIDActionViewer3DUVAlignUCentre,
+        kShortcutIDActionViewer3DUVAlignVMin,
+        kShortcutIDActionViewer3DUVAlignVMax,
+        kShortcutIDActionViewer3DUVAlignVCentre,
+        kShortcutIDActionViewer3DUVStraighten,
+        kShortcutIDActionViewer3DUVStraightenEvenly,
+    };
+    for (const char* id : kUVViewOnly) {
+        if (std::string(id) == actionID) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 const std::vector<Viewer3DKeyBinding>&
 getViewer3DDefaultKeyBindings()
 {
@@ -748,6 +778,7 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DConvertToPrimitives, kShortcutDescActionViewer3DConvertToPrimitives, Qt::ControlModifier, Qt::Key_F11, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DReselect, kShortcutDescActionViewer3DReselect, Qt::NoModifier, Qt::Key_QuoteLeft, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DPatternSelect, kShortcutDescActionViewer3DPatternSelect, Qt::ShiftModifier, Qt::Key_P, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DRenderRegion, kShortcutDescActionViewer3DRenderRegion, Qt::AltModifier, Qt::Key_R, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVSelectAll, kShortcutDescActionViewer3DUVSelectAll, Qt::ControlModifier, Qt::Key_A, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVInvertSelection, kShortcutDescActionViewer3DUVInvertSelection, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_A, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVRemovePin, kShortcutDescActionViewer3DUVRemovePin, Qt::NoModifier, Qt::Key_Delete, Qt::NoModifier, Qt::Key_Backspace },

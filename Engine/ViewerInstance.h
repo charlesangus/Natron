@@ -76,6 +76,9 @@
 #define kViewerParamAlphaChannel "alphaChannel"
 #define kViewerParamAInput "aInput"
 #define kViewerParamBInput "bInput"
+// The id of the catalogue snapshot each side shows in place of its input, empty for none.
+#define kViewerParamASnapshot "aSnapshot"
+#define kViewerParamBSnapshot "bSnapshot"
 // Followed by the input number, counted from 1.
 #define kViewerParamLockedInputPrefix "lockedInput"
 #define kViewerParamOperation "operation"
@@ -98,6 +101,7 @@
 #define kViewerParamDownscaleLevel "downscaleLevel"
 #define kViewerParamMaxSamples "maxSamples"
 #define kViewerParamRenderEverything "renderEverything"
+#define kViewerParamEnableRenderRegion "enableRenderRegion"
 #define kViewerParamRefinementPaused "refinementPaused"
 #define kViewerParamPolygonBudgetGroup "polygonBudgetGroup"
 #define kViewerParamPolygonBudget "polygonBudget"
@@ -1028,7 +1032,35 @@ public:
 
     virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
 
+    /**
+     * @brief The inputs shown on A and B, -1 for none. A side showing a catalogue snapshot reports
+     * snapshotInputIndex() of itself instead, and one whose snapshot cannot be read reports -1.
+     **/
     void getActiveInputs(int & a, int &b) const;
+
+    // Below -1, so that getInput() of it is null and it never names an input.
+    static int snapshotInputIndex(int side)
+    {
+        return -2 - side;
+    }
+
+    /**
+     * @brief The node an index of getActiveInputs() shows: the input, or the hidden reader of a
+     * side's snapshot. MT-safe.
+     **/
+    NodePtr getActiveInputNode(int index) const;
+    EffectInstancePtr getActiveInputEffect(int index) const;
+
+    /**
+     * @brief The catalogue snapshot id side 0 (A) or 1 (B) shows, empty for none.
+     **/
+    std::string getSideSnapshot(int side) const;
+
+    /**
+     * @brief Shows the catalogue snapshot on side 0 (A) or 1 (B) instead of its input, through the
+     * side's snapshot parameter; empty shows the input again. Main thread only.
+     **/
+    void setSideSnapshot(int side, const std::string& entryId);
 
     virtual int getLockableInputCount() const OVERRIDE FINAL;
 
@@ -1614,10 +1646,21 @@ private:
     void fillUnsetUserRoI();
     // Makes inputNb the inspector's active input on side 0 (A) or 1 (B), without touching the knob.
     void applyActiveInput(int side, int inputNb);
+    // Points the side at the reader of the snapshot its knob names, without touching the knob.
+    // Returns whether what the side shows changed.
+    bool applySideSnapshot(int side);
+    void refreshSideSnapshots();
+    // The snapshot is gone: the side shows nothing.
+    void clearRemovedSnapshot(const QString& entryId);
 
 private:
 
     std::unique_ptr<ViewerInstancePrivate> _imp;
+    mutable std::mutex _snapshotMutex;
+    // Set when the side's knob names a snapshot; the reader is null when it cannot be read.
+    bool _showsSnapshot[2] = { false, false };
+    NodeWPtr _snapshotReaders[2];
+    bool _watchingCatalogue = false;
     mutable std::mutex _rawDisplayLabelMutex;
     std::string _rawDisplayLabel[2];
     mutable std::mutex _sceneViewMutex;

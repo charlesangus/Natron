@@ -91,6 +91,13 @@ bool removeAdded(NodeGraph* graph,
                  const std::vector<std::string>& nodeIds,
                  QString* error);
 
+// Applies ops, which bring the whole live project to the compared version's state, as one pick
+// named text.
+bool takeAll(NodeGraph* graph,
+             const std::vector<Serialization::GraphOp>& ops,
+             const QString& text,
+             QString* error);
+
 /**
  * @brief While the comparison previews a template update, turns down (keep) or takes back the
  * update's change to each node, which Apply Update then honours: a ghost of a node the update adds

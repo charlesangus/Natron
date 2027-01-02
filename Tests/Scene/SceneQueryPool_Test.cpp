@@ -502,6 +502,222 @@ TEST(SceneQueryPoolLoadSets, AnOnlyRuleUnderEverythingKeepsItsSiblingsUnloaded)
     }
 }
 
+namespace {
+SceneLoadSetPtr
+masked(const std::vector<SceneLoadSet::Entry>& entries,
+       const SceneLoadSet::Masks& masks)
+{
+    return std::make_shared<const SceneLoadSet>(entries, masks);
+}
+
+SceneLoadSet::Masks
+populating(const std::vector<std::string>& paths)
+{
+    SceneLoadSet::Masks masks;
+    masks.populationMasked = true;
+    masks.populationPaths = paths;
+
+    return masks;
+}
+
+SceneLoadSet::Masks
+muting(const std::vector<std::string>& layers)
+{
+    SceneLoadSet::Masks masks;
+    masks.mutedLayers = layers;
+
+    return masks;
+}
+
+SceneLoadSet::Masks
+fallingBack(const SceneLoadSet::VariantFallbacks& fallbacks)
+{
+    SceneLoadSet::Masks masks;
+    masks.variantFallbacks = fallbacks;
+
+    return masks;
+}
+} // anonymous namespace
+
+TEST(SceneLoadSetMasks, EachMaskTellsSetsApart)
+{
+    const std::vector<SceneLoadSet::Entry> rules = SceneLoadSet::none().getEntries();
+    const SceneLoadSetPtr plain = masked(rules, SceneLoadSet::Masks());
+    const std::vector<SceneLoadSetPtr> sets = {
+        plain,
+        masked(rules, populating({ "/a" })),
+        masked(rules, populating({ "/b" })),
+        masked(rules, populating({})),
+        masked(rules, muting({ "a.usda" })),
+        masked(rules, fallingBack({ { "shadingVariant", { "red" } } })),
+        masked(rules, fallingBack({ { "shadingVariant", { "red", "blue" } } })),
+    };
+    for (std::size_t i = 0; i < sets.size(); ++i) {
+        for (std::size_t j = 0; j < sets.size(); ++j) {
+            EXPECT_EQ(i == j, *sets[i] == *sets[j]) << i << " " << j;
+            if (i != j) {
+                EXPECT_NE(sets[i]->getHash(), sets[j]->getHash()) << i << " " << j;
+            }
+        }
+    }
+    EXPECT_EQ(*plain, SceneLoadSet::none());
+    EXPECT_EQ(*masked(rules, populating({ "/b", "/a" })), *masked(rules, populating({ "/a", "/b", "/a/c" })));
+}
+
+TEST(SceneLoadSetMasks, OnlyASetWithNoRuleAndNoMaskIncludesEverything)
+{
+    const std::vector<SceneLoadSet::Entry> noRules;
+    EXPECT_TRUE(SceneLoadSet().includesEverything());
+    EXPECT_FALSE(masked(noRules, populating({ "/a" }))->includesEverything());
+    EXPECT_FALSE(masked(noRules, populating({}))->includesEverything());
+    EXPECT_FALSE(masked(noRules, muting({ "a.usda" }))->includesEverything());
+    EXPECT_FALSE(masked(noRules, fallingBack({ { "v", { "x" } } }))->includesEverything());
+    // The root populates every prim.
+    EXPECT_TRUE(masked(noRules, populating({ "/", "/a" }))->includesEverything());
+
+    SceneEvaluationContext context;
+    context.loadSet = masked(noRules, populating({ "/a" }));
+    EXPECT_FALSE(context.includesEverything());
+    EXPECT_FALSE(SceneLoadSet::withMasks(SceneLoadSetPtr(), SceneLoadSet::Masks()));
+    EXPECT_TRUE(bool(SceneLoadSet::withMasks(SceneLoadSetPtr(), muting({ "a.usda" }))));
+}
+
+TEST(SceneLoadSetMasks, UniteCombinesEachMaskByItsRule)
+{
+    const std::vector<SceneLoadSet::Entry> rules = SceneLoadSet::none().getEntries();
+
+    const SceneLoadSetPtr populations = SceneLoadSet::unite(masked(rules, populating({ "/a" })), masked(rules, populating({ "/b" })));
+    ASSERT_TRUE(bool(populations));
+    EXPECT_TRUE(populations->hasPopulationMask());
+    EXPECT_EQ(std::vector<std::string>({ "/a", "/b" }), populations->getPopulationPaths());
+    EXPECT_FALSE(SceneLoadSet::unite(masked(std::vector<SceneLoadSet::Entry>(), populating({ "/a" })), SceneLoadSetPtr()));
+    const SceneLoadSetPtr unmasked = SceneLoadSet::unite(masked(rules, populating({ "/a" })), masked(rules, muting({})));
+    ASSERT_TRUE(bool(unmasked));
+    EXPECT_FALSE(unmasked->hasPopulationMask());
+
+    const SceneLoadSetPtr mutes = SceneLoadSet::unite(masked(rules, muting({ "a.usda", "b.usda" })), masked(rules, muting({ "b.usda", "c.usda" })));
+    ASSERT_TRUE(bool(mutes));
+    EXPECT_EQ(std::vector<std::string>({ "b.usda" }), mutes->getMutedLayers());
+
+    const SceneLoadSetPtr fallbacks = SceneLoadSet::unite(masked(rules, fallingBack({ { "shading", { "red" } }, { "lod", { "low" } }, { "only", { "x" } } })),
+                                                          masked(rules, fallingBack({ { "shading", { "red" } }, { "lod", { "high" } } })));
+    ASSERT_TRUE(bool(fallbacks));
+    EXPECT_EQ(SceneLoadSet::VariantFallbacks({ { "shading", { "red" } } }), fallbacks->getVariantFallbacks());
+
+    // Rules that load everything keep the masks.
+    const SceneLoadSetPtr loadsAll = SceneLoadSet::unite(masked(rules, muting({ "a.usda" })), masked(std::vector<SceneLoadSet::Entry>(), muting({ "a.usda" })));
+    ASSERT_TRUE(bool(loadsAll));
+    EXPECT_TRUE(loadsAll->getEntries().empty());
+    EXPECT_EQ(std::vector<std::string>({ "a.usda" }), loadsAll->getMutedLayers());
+}
+
+TEST(SceneLoadSetMasks, WithPathsAndMinimalKeepTheMasks)
+{
+    SceneLoadSet::Masks masks = populating({ "/a" });
+    masks.mutedLayers.push_back("a.usda");
+    masks.variantFallbacks["shading"] = std::vector<std::string>({ "red" });
+    const SceneLoadSetPtr base = masked(SceneLoadSet::none().getEntries(), masks);
+
+    const SceneLoadSetPtr widened = SceneLoadSet::withPaths(base, { "/a/b" });
+    ASSERT_TRUE(bool(widened));
+    EXPECT_EQ(base->getMasks(), widened->getMasks());
+    EXPECT_NE(base->getEntries(), widened->getEntries());
+
+    const SceneLoadSetPtr minimal = SceneLoadSet::minimal(std::vector<SceneLoadSet::Entry>(), masks);
+    ASSERT_TRUE(bool(minimal));
+    EXPECT_EQ(base->getMasks(), minimal->getMasks());
+}
+
+TEST(SceneLoadSetMasks, MaskChangedPathsNameWhatAMaskEditReaches)
+{
+    const std::vector<SceneLoadSet::Entry> rules = SceneLoadSet::none().getEntries();
+    const SceneLoadSetPtr a = masked(rules, populating({ "/a", "/b" }));
+    const SceneLoadSetPtr ab = masked(rules, populating({ "/a", "/b/c" }));
+
+    EXPECT_TRUE(SceneLoadSet::getMaskChangedPaths(a.get(), a.get()).empty());
+    EXPECT_EQ(std::vector<std::string>({ "/b" }), SceneLoadSet::getMaskChangedPaths(a.get(), ab.get()));
+    EXPECT_EQ(std::vector<std::string>({ "/" }), SceneLoadSet::getMaskChangedPaths(a.get(), nullptr));
+    EXPECT_EQ(std::vector<std::string>({ "/" }), SceneLoadSet::getMaskChangedPaths(masked(rules, muting({ "x" })).get(), nullptr));
+    // The rules alone differ: no mask changed.
+    EXPECT_TRUE(SceneLoadSet::getMaskChangedPaths(loading({ "/x" }).get(), loading({ "/y" }).get()).empty());
+}
+
+TEST(SceneLoadSetMasks, TheUsdConversionsGiveTheMaskAndTheMutes)
+{
+    EXPECT_EQ(PXR_NS::UsdStagePopulationMask::All(), SceneOps::toPopulationMask(nullptr));
+    EXPECT_EQ(PXR_NS::UsdStagePopulationMask::All(), SceneOps::toPopulationMask(loading({ "/x" }).get()));
+
+    const SceneLoadSetPtr set = masked(std::vector<SceneLoadSet::Entry>(), populating({ "/World/B", "/World/A" }));
+    const PXR_NS::UsdStagePopulationMask mask = SceneOps::toPopulationMask(set.get());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/A"), PXR_NS::SdfPath("/World/B") }), mask.GetPaths());
+    EXPECT_TRUE(SceneOps::toPopulationMask(masked(std::vector<SceneLoadSet::Entry>(), populating({})).get()).IsEmpty());
+
+    EXPECT_TRUE(SceneOps::toMuteList(nullptr).empty());
+    EXPECT_EQ(std::vector<std::string>({ "a.usda", "b.usda" }), SceneOps::toMuteList(masked(std::vector<SceneLoadSet::Entry>(), muting({ "b.usda", "a.usda", "a.usda" })).get()));
+}
+
+TEST(SceneLoadSetMasks, MovedRulesKeepTheMasksThatNameNoPrim)
+{
+    SceneLoadSet::Masks masks = populating({ "/Target" });
+    masks.mutedLayers.push_back("a.usda");
+    masks.variantFallbacks["shading"] = std::vector<std::string>({ "red" });
+    const SceneLoadSetPtr set = SceneLoadSet::withPaths(masked(SceneLoadSet::none().getEntries(), masks), { "/Target/x" });
+
+    const SceneLoadSetPtr mapped = SceneOps::mapReferenceLoadSet(set, "/Target", "/Source");
+    ASSERT_TRUE(bool(mapped));
+    EXPECT_FALSE(mapped->hasPopulationMask());
+    EXPECT_EQ(masks.mutedLayers, mapped->getMutedLayers());
+    EXPECT_EQ(masks.variantFallbacks, mapped->getVariantFallbacks());
+}
+
+TEST(SceneQueryPoolMasks, APopulationMaskOpensOnlyThePopulatedPayloads)
+{
+    PoolCity city(2, 2);
+    SceneQueryPool pool(2);
+    std::string error;
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), masked(std::vector<SceneLoadSet::Entry>(), populating({ "/World/Block_1" })), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b1_0.usda", "b1_1.usda" }));
+        EXPECT_FALSE(bool(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/World/Block_0"))));
+        EXPECT_TRUE(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/World/Block_1/B_0")).IsLoaded());
+    }
+    pool.releaseIdle();
+    {
+        // Rules and a mask together: only the loaded payload inside the mask opens.
+        std::vector<SceneLoadSet::Entry> rules = loading({ "/World/Block_0/B_1", "/World/Block_1/B_0" })->getEntries();
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), masked(rules, populating({ "/World/Block_1" })), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b1_0.usda" }));
+    }
+}
+
+TEST(SceneQueryPoolMasks, AnotherMaskReusesTheIdleStage)
+{
+    PoolCity city(2, 1);
+    SceneQueryPool pool(2);
+    std::string error;
+    PXR_NS::UsdStage* first = nullptr;
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), masked(std::vector<SceneLoadSet::Entry>(), populating({ "/World/Block_0" })), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        first = lease.getStage().operator->();
+    }
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), masked(std::vector<SceneLoadSet::Entry>(), populating({ "/World/Block_1" })), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        EXPECT_EQ(first, lease.getStage().operator->());
+        EXPECT_FALSE(bool(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/World/Block_0"))));
+        EXPECT_TRUE(bool(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/World/Block_1/B_0"))));
+    }
+    {
+        // A borrow for everything gets every prim back.
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        EXPECT_TRUE(bool(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/World/Block_0/B_0"))));
+    }
+}
+
 TEST(SceneStageStop, AStopBetweenLoadBatchesLeavesTheAppliedSetAsTheStageHolds)
 {
     PoolCity city(2, 2);

@@ -36,7 +36,7 @@ prim in input 0, a Wrap Name that is not a valid prim name or equals P's name,
 and a Wrap Name already taken beside P are node errors. Creating the node from a
 scene selection sets Wrap.
 
-Kind sets the prim's model kind (group, assembly, component or subcomponent);
+Kind sets the prim's model kind (Assembly, Group, Component or Subcomponent);
 None authors no kind.
 
 The transform is translate (double), rotate in the chosen order (degrees) and

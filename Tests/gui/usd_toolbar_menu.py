@@ -24,17 +24,17 @@ PROP_GROUPING = "natronGrouping"
 
 SUBMENUS = [
     ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDSphere", "USDScopePrim", "USDVolume", "USDXformPrim"]),
-    ("Lights", ["USDLight"]),
-    ("Cameras", ["USDCamera", "USDProject3D", "USDProjectUV"]),
+    ("Lights", ["USDLight", "USDGeometryLight", "USDLightFilter", "USDLightLink", "USDLightMixer"]),
+    ("Cameras", ["USDCamera", "USDLensDistortion", "USDProject3D", "USDProjectUV"]),
     ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDBakeTextures", "USDEmissiveMaterial",
                    "USDLayerTexturePaint", "USDMaterialBuilder", "USDMaterialSettings", "USDOpenPBR",
                    "USDPreviewSurface", "USDShaderTweak", "USDTexturePaint", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
-                     "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
+                     "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer", "USDConfigureStage", "USDInline",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
-    ("Edit", ["USDEditPrim", "USDEditTransform", "USDSetAttribute"]),
+    ("Edit", ["USDCollection", "USDConfigurePrim", "USDConstraint", "USDEditPrim", "USDEditTransform", "USDGraft", "USDRestructure", "USDSetAttribute"]),
     ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),
-    ("IO", ["USDRead", "USDWrite"]),
+    ("IO", ["USDRead", "USDWrite", "USDDiffWrite"]),
 ]
 DISPLAY_TITLES = {"IO": "I/O"}
 GLYPHS = {

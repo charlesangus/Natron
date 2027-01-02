@@ -83,7 +83,9 @@ class SceneGraphModel;
  * sceneGraphTreePane, the Geometry button's sceneGraphGeometryMenu with its sceneGraphGeometry_<state>
  * entries (the button's natronGeometryVariant property names the state a click sets), the row menu's
  * sceneGraphUnfoldSelected, sceneGraphUnfoldBelow, sceneGraphUnfoldTo_<kind> and
- * sceneGraphFoldBelow, and the inspector's. Rows the shown node's own layers
+ * sceneGraphFoldBelow, sceneGraphPopulateOnlySelected, the toolbar's sceneGraphLoadMasks, which
+ * opens the linked viewer's SceneLoadMasksPopup and is disabled while the rows are not that
+ * viewer's prims, and the inspector's. Rows the shown node's own layers
  * author something on, and their ancestors, are marked (SceneGraphModel::eChangedHereRole); the
  * Changed Here button swaps the tree for one listing only those (SceneChangedHereModel), leaving
  * the tree as it was. It mirrors its state into the natronSceneGraphPinned, natronSceneGraphFollow
@@ -94,8 +96,22 @@ class SceneGraphModel;
  * natronSceneGraphChangedHereRows, natronSceneGraphComposeCount (evaluations that reached a stage
  * of the panel's own), natronSceneGraphSwitching, natronSceneGraphCachedStages,
  * natronSceneGraphTimersActive, natronSceneGraphTopPath, natronSceneGraphUnfolding,
- * natronSceneGraphUnfoldSlices (slices of the last unfold or fold) and
- * natronSceneGraphUnfoldedCount (open rows remembered) properties.
+ * natronSceneGraphUnfoldSlices (slices of the last unfold or fold),
+ * natronSceneGraphUnfoldedCount (open rows remembered), natronSceneGraphCompareNode (the node the
+ * inspector compares with, empty when none), natronSceneGraphCompareComposeCount (evaluations of
+ * that node that reached its stage), natronSceneGraphCompareLoadRules and
+ * natronSceneGraphCompareWantedRules (the payloads the compared stage includes, and those the shown
+ * stage includes, each as "path=rule") and natronSceneGraphCompareLoadsInStep (whether the compared
+ * stage includes the payloads the shown stage does, with no load asked for or waiting),
+ * natronSceneGraphLoadMaskEnabled, natronSceneGraphLoadMaskPopulateAll, natronSceneGraphLoadMaskPopulation,
+ * natronSceneGraphLoadMaskHeldPopulation, natronSceneGraphLoadMaskMuted, natronSceneGraphLoadMaskFallbacks
+ * and natronSceneGraphLoadMaskDisabledFallbacks ("name=selections"), the linked viewer's masks as
+ * SceneViewport::getLoadMaskEdits() holds them, and the popup's own properties.
+ *
+ * Compare mode evaluates the node chosen in the inspector's Compare To into a stage of the panel's
+ * own, opened with no payload loaded, and keeps it loading what the shown stage loads, so that
+ * comparing loads no payload the user has not loaded on the shown side. The comparison ends, with
+ * a message under the compare row, when that node is deleted or stops putting out a scene.
  **/
 class SceneGraphPanel
     : public QWidget,
@@ -148,6 +164,12 @@ public:
 public Q_SLOTS:
 
     void onActiveViewerChanged();
+
+    // Opens the linked viewer's SceneLoadMasksPopup, when the rows are that viewer's prims.
+    void openLoadMasks();
+
+    // Makes the linked viewer populate only the selected prims, as the row menu entry does.
+    void populateOnlySelected();
 
 private Q_SLOTS:
 

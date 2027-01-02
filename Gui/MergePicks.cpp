@@ -416,6 +416,19 @@ removeAdded(NodeGraph* graph,
                 std::vector<ProjectMerge::PendingSplice>(), error);
 }
 
+bool
+takeAll(NodeGraph* graph,
+        const std::vector<Serialization::GraphOp>& ops,
+        const QString& text,
+        QString* error)
+{
+    if (!comparisonOf(graph, error) || ops.empty()) {
+        return false;
+    }
+
+    return pick(graph, text, ops, std::vector<ProjectMerge::PendingSplice>(), error);
+}
+
 void
 keepInUpdate(NodeGraph* graph,
              const std::vector<std::string>& nodeIds,

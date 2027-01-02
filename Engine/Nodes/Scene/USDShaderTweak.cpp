@@ -1408,6 +1408,9 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusOK;
     }
+    if (!found.warnings.empty()) {
+        warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(found));
+    }
     if (!lease.isValid()) {
         lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
     }

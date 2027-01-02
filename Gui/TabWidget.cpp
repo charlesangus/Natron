@@ -81,6 +81,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/PropertiesBinWrapper.h"
 #include "Gui/PythonPanels.h"
 #include "Gui/RegisteredTabs.h"
+#include "Gui/RenderCataloguePanel.h"
 #include "Gui/SceneGraphPanel.h"
 #include "Gui/ScriptEditor.h"
 #include "Gui/Splitter.h"
@@ -472,6 +473,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
     menu.addAction(tr("Stills Library here"), this, SLOT(movePhotoLibraryHere()));
     menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
+    menu.addAction(tr("Render Catalogue here"), this, SLOT(moveRenderCatalogueHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
     if ( !userPanels.empty() ) {
@@ -953,6 +955,12 @@ void
 TabWidget::moveAssetGalleryHere()
 {
     moveTab(_imp->gui->getAssetGalleryPanel(), _imp->gui->getAssetGalleryPanel(), this);
+}
+
+void
+TabWidget::moveRenderCatalogueHere()
+{
+    moveTab(_imp->gui->getRenderCataloguePanel(), _imp->gui->getRenderCataloguePanel(), this);
 }
 
 void

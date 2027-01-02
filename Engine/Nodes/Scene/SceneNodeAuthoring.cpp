@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -79,6 +80,7 @@
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
+#include <pxr/usd/usdLux/lightFilter.h>
 
 #include <QDir>
 #include <QString>
@@ -92,7 +94,14 @@ SceneNodeAuthoring::getAnchoredFilePath(const KnobFilePtr& knob)
     if (!knob) {
         return std::string();
     }
-    const std::string path = knob->getResolvedPath();
+
+    return anchorAssetPath(knob->getResolvedPath(), QDir::currentPath().toStdString());
+}
+
+std::string
+SceneNodeAuthoring::anchorAssetPath(const std::string& path,
+                                    const std::string& directory)
+{
     const QString qpath = QString::fromStdString(path);
     // A URI an asset resolver handles is kept as it is.
     const int colon = qpath.indexOf(QLatin1Char(':'));
@@ -102,7 +111,7 @@ SceneNodeAuthoring::getAnchoredFilePath(const KnobFilePtr& knob)
         return path;
     }
 
-    return QDir::cleanPath(QDir::current().absoluteFilePath(qpath)).toStdString();
+    return QDir::cleanPath(QDir(QString::fromStdString(directory)).absoluteFilePath(qpath)).toStdString();
 }
 
 void
@@ -1474,6 +1483,11 @@ matchPattern(PrimPatternCache* cache,
     if (upstream.isEmpty() || PrimSelector::isBlank(pattern)) {
         return true;
     }
+    if (reach.references) {
+        // The structure digest leaves collections out, and an edited collection changes what a
+        // reference selects.
+        structureDigest = 0;
+    }
     PrimPatternCache::State& state = cache->getState();
     {
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -1554,7 +1568,7 @@ matchPattern(PrimPatternCache* cache,
         found.erase(std::unique(found.begin(), found.end()), found.end());
     } else {
         std::vector<PXR_NS::SdfPath> selected;
-        if (!SceneOps::selectPrims(stage, pattern, &selected, errorMessage, traverseInstanceProxies)) {
+        if (!SceneOps::selectPrims(stage, pattern, &selected, errorMessage, traverseInstanceProxies, &matches->warnings)) {
             return false;
         }
         for (const PXR_NS::SdfPath& path : selected) {
@@ -1597,18 +1611,38 @@ describeNoMatch(const std::string& pattern,
                 const PatternMatches& matches,
                 const std::string& consequence)
 {
+    std::string text;
     if (matches.unsearched > 0) {
-        return EffectInstance::tr("The prim pattern \"%1\" found 0 matches, %2 unloaded branches not searched; %3.")
-            .arg(QString::fromStdString(pattern))
-            .arg((qulonglong)matches.unsearched)
-            .arg(QString::fromStdString(consequence))
-            .toStdString();
+        text = EffectInstance::tr("The prim pattern \"%1\" found 0 matches, %2 unloaded branches not searched; %3.")
+                   .arg(QString::fromStdString(pattern))
+                   .arg((qulonglong)matches.unsearched)
+                   .arg(QString::fromStdString(consequence))
+                   .toStdString();
+    } else {
+        text = EffectInstance::tr("The prim pattern \"%1\" matches no prim; %2.")
+                   .arg(QString::fromStdString(pattern))
+                   .arg(QString::fromStdString(consequence))
+                   .toStdString();
+    }
+    for (const std::string& warning : matches.warnings) {
+        text += "\n" + warning;
     }
 
-    return EffectInstance::tr("The prim pattern \"%1\" matches no prim; %2.")
-        .arg(QString::fromStdString(pattern))
-        .arg(QString::fromStdString(consequence))
-        .toStdString();
+    return text;
+}
+
+std::string
+describeReferenceWarnings(const PatternMatches& matches)
+{
+    std::string text;
+    for (const std::string& warning : matches.warnings) {
+        if (!text.empty()) {
+            text += "\n";
+        }
+        text += warning;
+    }
+
+    return text;
 }
 
 std::vector<PXR_NS::SdfPath>
@@ -1792,6 +1826,75 @@ authorLayerMetadata(const SceneLayerEdit& edit)
     edit.layer->SetField(root, PXR_NS::UsdGeomTokens->metersPerUnit, getMetersPerUnit(edit));
 }
 
+void
+authorExplicitLayerMetadata(const SceneLayerEdit& edit,
+                            const SceneLayerRegionSettings& settings)
+{
+    const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath();
+    const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
+
+    authorLayerMetadata(edit);
+
+    // The project's values just authored would hide the ones a file or an earlier node set.
+    std::optional<SceneMetadata::UpAxisEnum> upAxis = settings.upAxis;
+    std::optional<double> metersPerUnit = settings.metersPerUnit;
+    if (!edit.upstream.isEmpty()) {
+        const SceneMetadata& metadata = edit.upstream.getMetadata();
+        upAxis = upAxis.value_or(metadata.upAxis);
+        metersPerUnit = metersPerUnit.value_or(metadata.metersPerUnit);
+    }
+    if (upAxis) {
+        layer->SetField(root, PXR_NS::UsdGeomTokens->upAxis, (*upAxis == SceneMetadata::eUpAxisZ) ? PXR_NS::UsdGeomTokens->z : PXR_NS::UsdGeomTokens->y);
+    }
+    if (metersPerUnit) {
+        layer->SetField(root, PXR_NS::UsdGeomTokens->metersPerUnit, *metersPerUnit);
+    }
+    if (settings.defaultPrim) {
+        // A root prim's path names it as well as its name does.
+        const std::string& name = *settings.defaultPrim;
+        layer->SetDefaultPrim(PXR_NS::TfToken((!name.empty() && (name[0] == '/') && (name.find('/', 1) == std::string::npos)) ? name.substr(1) : name));
+    }
+    if (settings.timeCodesPerSecond) {
+        layer->SetTimeCodesPerSecond(*settings.timeCodesPerSecond);
+    }
+    if (settings.framesPerSecond) {
+        layer->SetFramesPerSecond(*settings.framesPerSecond);
+    }
+    if (settings.startTime) {
+        layer->SetStartTimeCode(*settings.startTime);
+    }
+    if (settings.endTime) {
+        layer->SetEndTimeCode(*settings.endTime);
+    }
+    if (settings.comment) {
+        layer->SetDocumentation(*settings.comment);
+    }
+    if (settings.renderSettingsPrimPath) {
+        layer->SetField(root, PXR_NS::UsdRenderTokens->renderSettingsPrimPath, *settings.renderSettingsPrimPath);
+    }
+    if (!settings.customData.empty()) {
+        PXR_NS::VtDictionary customData;
+        for (const SceneLayerCustomDatum& datum : settings.customData) {
+            customData[datum.name] = datum.value;
+        }
+        layer->SetCustomLayerData(customData);
+    }
+    if (!settings.expressionVariables.empty()) {
+        layer->SetExpressionVariables(SceneOps::getExpressionVariables(settings));
+    }
+    if (edit.explicitMetadata) {
+        std::shared_ptr<SceneLayerRegionSettings> recorded = std::make_shared<SceneLayerRegionSettings>(settings);
+        recorded->savePath.clear();
+        recorded->node.clear();
+        recorded->colorConfiguration.reset();
+        recorded->colorManagementSystem.reset();
+        if (recorded->defaultPrim) {
+            recorded->defaultPrim = layer->GetDefaultPrim().GetString();
+        }
+        *edit.explicitMetadata = recorded->isEmpty() ? nullptr : recorded;
+    }
+} // authorExplicitLayerMetadata
+
 PXR_NS::UsdStageRefPtr
 openLayerStage(const SceneLayerEdit& edit,
                std::string* errorMessage)
@@ -1846,6 +1949,33 @@ getPrimPath(const KnobStringPtr& knob,
             std::string* errorMessage)
 {
     return getPrimPathFrom(knob ? knob->getValueAtTime(time, 0, view) : std::string(), path, errorMessage);
+}
+
+bool
+resolveRelationshipTargets(const PXR_NS::UsdStageRefPtr& stage,
+                           const std::string& expression,
+                           std::vector<PXR_NS::SdfPath>* targets,
+                           bool* matchedOnStage,
+                           std::string* errorMessage)
+{
+    *matchedOnStage = false;
+    if (PrimSelector::isBlank(expression)) {
+        return true;
+    }
+    PrimSelector::Reach reach;
+    if (!PrimSelector::getReach(expression, &reach, errorMessage)) {
+        return false;
+    }
+    if (reach.literalOnly) {
+        for (const std::string& literal : reach.literals) {
+            targets->push_back(PXR_NS::SdfPath(literal));
+        }
+
+        return true;
+    }
+    *matchedOnStage = true;
+
+    return SceneOps::selectPrims(stage, expression, targets, errorMessage);
 }
 
 bool
@@ -2071,6 +2201,165 @@ mapMaterialInputReach(SceneGraftMemo* memo,
                       std::vector<std::string>* out)
 {
     SceneOps::mapGraftReach(memo, 0, primPath, std::string(), in, out);
+}
+
+namespace {
+    // The root prims of input and, depth first, the light filters under them, memoized in memo.
+    bool
+    findLightFilters(const ScenePayload& input,
+                     const SceneLoadSetPtr& loadSet,
+                     std::size_t inputCount,
+                     SceneGraftMemo* memo,
+                     SceneGraftMemo::FoundLightFilters* found,
+                     std::string* errorMessage)
+    {
+        if (memo->findLightFilters(input, loadSet, found)) {
+            return true;
+        }
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(input, loadSet, errorMessage);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = EffectInstance::tr("USD could not compose a Filter input.").toStdString();
+            }
+
+            return false;
+        }
+        *found = SceneGraftMemo::FoundLightFilters();
+        for (const PXR_NS::UsdPrim& root : stage->GetPseudoRoot().GetChildren()) {
+            found->rootPaths.push_back(root.GetPath().GetString());
+            for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root)) {
+                if (prim.IsA<PXR_NS::UsdLuxLightFilter>()) {
+                    found->filterPaths.push_back(prim.GetPath().GetString());
+                }
+            }
+        }
+        memo->rememberLightFilters(input, loadSet, inputCount, *found);
+
+        return true;
+    }
+} // anonymous namespace
+
+bool
+graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
+                       const std::vector<SceneEvaluationContext>& inputContexts,
+                       const std::string& primPath,
+                       const std::string& layerTag,
+                       const NodePtr& author,
+                       SceneGraftMemo* memo,
+                       SceneLightFilterGraft* graft,
+                       std::string* errorMessage)
+{
+    *graft = SceneLightFilterGraft();
+    if (!PXR_NS::SdfPath::IsValidPathString(primPath) || !PXR_NS::SdfPath(primPath).IsAbsolutePath() || !PXR_NS::SdfPath(primPath).IsPrimPath()) {
+        *errorMessage = EffectInstance::tr("\"%1\" is not an absolute prim path to place the Filter inputs under.").arg(QString::fromStdString(primPath)).toStdString();
+
+        return false;
+    }
+    const PXR_NS::SdfPath light(primPath);
+
+    SceneGraftPrimsArgs args;
+    args.carryInputMetadata = true;
+    args.keepUnmappedTargets = true;
+    args.layerTag = layerTag;
+    args.author = author;
+    std::set<std::string> taken;
+    // The filters listed so far, by input and path on its stage.
+    std::vector<std::pair<std::size_t, PXR_NS::SdfPath>> listed;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const SceneEvaluationContext& context = (i < inputContexts.size()) ? inputContexts[i] : SceneEvaluationContext::current();
+        args.inputs.push_back(inputs[i]);
+        args.inputContexts.push_back(context);
+        if (inputs[i].isEmpty()) {
+            continue;
+        }
+        SceneGraftMemo::FoundLightFilters found;
+        if (!findLightFilters(inputs[i], context.loadSet, inputs.size(), memo, &found, errorMessage)) {
+            return false;
+        }
+        // A load under any root can bring a filter in, or take one away.
+        if (context.reach && !found.rootPaths.empty()) {
+            context.reach->add(found.rootPaths);
+        }
+        if (found.filterPaths.empty()) {
+            graft->leftOutInputs.push_back(i);
+            continue;
+        }
+        std::vector<SceneGraftPrim> placed;
+        for (const std::string& filterPath : found.filterPaths) {
+            const PXR_NS::SdfPath filter(filterPath);
+            // One node connected to several inputs gives each the same filter, which the light
+            // applies once.
+            const bool duplicate = std::any_of(listed.begin(), listed.end(), [&](const std::pair<std::size_t, PXR_NS::SdfPath>& earlier) {
+                return (earlier.second == filter) && inputs[earlier.first].isSameStack(inputs[i]) && (inputs[earlier.first].getStackHash() == inputs[i].getStackHash());
+            });
+            if (duplicate) {
+                continue;
+            }
+            listed.push_back(std::make_pair(i, filter));
+            // Depth first: a filter's ancestors come before it.
+            const std::vector<SceneGraftPrim>::const_iterator outer = std::find_if(placed.begin(), placed.end(), [&filter](const SceneGraftPrim& prim) {
+                return filter.HasPrefix(prim.sourcePath);
+            });
+            if (outer != placed.end()) {
+                graft->filterPaths.push_back(filter.ReplacePrefix(outer->sourcePath, outer->graftedPath).GetString());
+                continue;
+            }
+            const std::string leaf = filter.GetName();
+            std::string name = leaf;
+            for (int n = 1; taken.count(name); ++n) {
+                name = leaf + "_" + std::to_string(n);
+            }
+            taken.insert(name);
+            SceneGraftPrim prim;
+            prim.inputIndex = i;
+            prim.sourcePath = filter;
+            prim.graftedPath = light.AppendChild(PXR_NS::TfToken(name));
+            placed.push_back(prim);
+            graft->filterPaths.push_back(prim.graftedPath.GetString());
+        }
+        args.grafts.insert(args.grafts.end(), placed.begin(), placed.end());
+    }
+
+    if (args.grafts.empty()) {
+        // Else the input contexts and reach would map through the last graft that placed any.
+        memo->forgetGrafts(SceneEvaluationContext::current().id);
+    } else if (!SceneOps::graftPrims(args, memo, &graft->payload, NULL, NULL, errorMessage)) {
+        if (errorMessage->empty()) {
+            *errorMessage = EffectInstance::tr("Could not place the Filter inputs under the light.").toStdString();
+        }
+
+        return false;
+    }
+
+    ContentHasher facts;
+    appendUpstreamMetadata(graft->payload, &facts);
+    facts.appendU64(graft->filterPaths.size());
+    for (const std::string& filter : graft->filterPaths) {
+        facts.appendString(filter);
+    }
+    graft->factsDigest = facts.finalize();
+
+    return true;
+} // graftLightFilterInputs
+
+SceneEvaluationContext
+getLightFilterInputContext(SceneGraftMemo* memo,
+                           std::size_t inputIndex,
+                           const SceneEvaluationContext& ctx,
+                           const std::string& primPath)
+{
+    return SceneEvaluationContext(ctx.id, SceneOps::mapGraftPrimsLoadSet(memo, ctx.id, inputIndex, ctx.loadSet, primPath));
+}
+
+void
+mapLightFilterInputReach(SceneGraftMemo* memo,
+                         std::size_t inputIndex,
+                         const std::string& primPath,
+                         const std::vector<std::string>& in,
+                         std::vector<std::string>* out)
+{
+    SceneOps::mapGraftPrimsReach(memo, inputIndex, primPath, in, out);
 }
 
 bool
@@ -2376,6 +2665,88 @@ getCollectionBindingNames(const PXR_NS::UsdPrim& prim)
     return names;
 }
 
+void
+overrideCollectionMode(const PXR_NS::UsdPrim& prim,
+                       SceneCollectionSpec* spec)
+{
+    spec->writeMode = false;
+    if (!prim || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(spec->name)) {
+        return;
+    }
+    PXR_NS::TfToken mode;
+    if (const PXR_NS::UsdAttribute attribute = PXR_NS::UsdCollectionAPI(prim, PXR_NS::TfToken(spec->name)).GetModeAttr()) {
+        attribute.Get(&mode);
+    }
+    spec->writeMode = (mode == (spec->expressionMode ? PXR_NS::UsdTokens->relationship : PXR_NS::UsdTokens->expression));
+}
+
+bool
+authorCollection(const PXR_NS::UsdPrim& prim,
+                 const SceneCollectionSpec& spec,
+                 std::string* errorMessage)
+{
+    const QString name = QString::fromStdString(spec.name);
+    const QString primPath = QString::fromStdString(prim ? prim.GetPath().GetString() : std::string());
+
+    if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(spec.name)
+        || !PXR_NS::UsdSchemaRegistry::IsAllowedAPISchemaInstanceName(PXR_NS::TfToken("CollectionAPI"), PXR_NS::TfToken(spec.name))) {
+        *errorMessage = EffectInstance::tr("\"%1\" is not a valid collection name.").arg(name).toStdString();
+
+        return false;
+    }
+    PXR_NS::SdfPathExpression expression;
+    if (spec.expressionMode) {
+        {
+            PXR_NS::TfErrorMark mark;
+            expression = PXR_NS::SdfPathExpression(spec.membershipExpression);
+            mark.Clear();
+        }
+        if (!expression.GetParseError().empty()) {
+            *errorMessage = EffectInstance::tr("\"%1\" is not a valid path expression: %2")
+                                .arg(QString::fromStdString(spec.membershipExpression))
+                                .arg(QString::fromStdString(expression.GetParseError()))
+                                .toStdString();
+
+            return false;
+        }
+    }
+    if (!prim) {
+        *errorMessage = EffectInstance::tr("USD could not author the collection %1: there is no prim to author it on.").arg(name).toStdString();
+
+        return false;
+    }
+    const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(prim, PXR_NS::TfToken(spec.name));
+    const PXR_NS::TfToken rule = spec.expansionRule.IsEmpty() ? PXR_NS::UsdTokens->expandPrims : spec.expansionRule;
+    bool authored = collection && collection.CreateExpansionRuleAttr(PXR_NS::VtValue(rule));
+    if (authored && spec.writeMode) {
+        authored = bool(collection.CreateModeAttr(PXR_NS::VtValue(spec.expressionMode ? PXR_NS::UsdTokens->expression : PXR_NS::UsdTokens->relationship)));
+    }
+    if (authored && spec.expressionMode) {
+        authored = collection.CreateIncludesRel().SetTargets(PXR_NS::SdfPathVector())
+            && collection.CreateExcludesRel().SetTargets(PXR_NS::SdfPathVector())
+            && collection.CreateIncludeRootAttr(PXR_NS::VtValue(false))
+            && collection.CreateMembershipExpressionAttr(PXR_NS::VtValue(expression));
+    } else if (authored) {
+        authored = collection.CreateIncludesRel().SetTargets(spec.includes)
+            && (!spec.writeExcludes || collection.CreateExcludesRel().SetTargets(spec.excludes))
+            && (!spec.writeIncludeRoot || collection.CreateIncludeRootAttr(PXR_NS::VtValue(spec.includeRoot)));
+        if (authored && spec.blockExpression) {
+            const PXR_NS::UsdAttribute expressionAttr = collection.CreateMembershipExpressionAttr();
+            authored = bool(expressionAttr);
+            if (authored) {
+                expressionAttr.Block();
+            }
+        }
+    }
+    if (!authored) {
+        *errorMessage = EffectInstance::tr("USD could not author the collection %1 on %2.").arg(name).arg(primPath).toStdString();
+
+        return false;
+    }
+
+    return true;
+} // authorCollection
+
 bool
 authorCollectionBinding(const PXR_NS::UsdPrim& root,
                         const SceneCollectionBinding& binding,
@@ -2394,12 +2765,17 @@ authorCollectionBinding(const PXR_NS::UsdPrim& root,
         return false;
     }
     const PXR_NS::TfToken name(binding.bindingName);
-    const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::Apply(root, name);
-    const PXR_NS::UsdShadeMaterialBindingAPI bindingAPI = PXR_NS::UsdShadeMaterialBindingAPI::Apply(root);
-    bool authored = collection && bindingAPI
-        && collection.CreateExpansionRuleAttr(PXR_NS::VtValue(PXR_NS::UsdTokens->expandPrims))
-        && collection.CreateIncludesRel().SetTargets(binding.includes)
-        && (binding.excludes.empty() || collection.CreateExcludesRel().SetTargets(binding.excludes));
+    SceneCollectionSpec spec;
+    spec.name = binding.bindingName;
+    spec.includes = binding.includes;
+    spec.excludes = binding.excludes;
+    spec.writeExcludes = !binding.excludes.empty();
+    spec.writeIncludeRoot = false;
+    std::string collectionError;
+    bool authored = authorCollection(root, spec, &collectionError);
+    const PXR_NS::UsdCollectionAPI collection(root, name);
+    const PXR_NS::UsdShadeMaterialBindingAPI bindingAPI = authored ? PXR_NS::UsdShadeMaterialBindingAPI::Apply(root) : PXR_NS::UsdShadeMaterialBindingAPI();
+    authored = authored && collection && bindingAPI;
     PXR_NS::TfToken relName;
     if (authored) {
         relName = bindingAPI.GetCollectionBindingRel(name, binding.purpose).GetName();
@@ -3600,6 +3976,21 @@ connectOpacityToAlpha(PXR_NS::UsdShadeShader surface,
     return alpha && opacity && opacityMode
         && opacity.ConnectToSource(alpha)
         && opacityMode.Set(PXR_NS::TfToken("presence"));
+}
+
+std::string
+getFreeOpName(const PXR_NS::UsdPrim& prim,
+              const std::string& base)
+{
+    if (!prim || !prim.HasAttribute(PXR_NS::TfToken(base))) {
+        return base;
+    }
+    for (int i = 2;; ++i) {
+        const std::string candidate = base + "_" + std::to_string(i);
+        if (!prim.HasAttribute(PXR_NS::TfToken(candidate))) {
+            return candidate;
+        }
+    }
 }
 
 } // namespace SceneNodeAuthoring

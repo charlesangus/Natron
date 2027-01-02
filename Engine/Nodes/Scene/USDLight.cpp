@@ -25,47 +25,58 @@
 
 #include "USDLight.h"
 
-#include <functional>
+#include <algorithm>
 #include <string>
 #include <vector>
 
-#include "Engine/AppManager.h"
+#include <QStringList>
+
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/KnobReader.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneLightAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/USDLightFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include <pxr/usd/usdLux/cylinderLight.h>
+#include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdLux/domeLight_1.h>
+#include <pxr/usd/usdLux/portalLight.h>
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-KnobDoublePtr
-createScalarKnob(USDLight* holder,
-                 const KnobPagePtr& page,
-                 const QString& label,
-                 const char* name,
-                 const QString& toolTip,
-                 double defaultValue)
+using SceneLightAuthoring::boolAt;
+using SceneLightAuthoring::floatAt;
+
+/**
+ * @brief The portal lights expression names, for the dome light on stage; *skipped names the first
+ * prim that is no PortalLight and how many were left out.
+ **/
+bool
+resolvePortals(const PXR_NS::UsdStageRefPtr& stage,
+               const std::string& expression,
+               std::vector<PXR_NS::SdfPath>* targets,
+               std::string* skipped,
+               std::string* errorMessage)
 {
-    KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(holder, label);
+    std::size_t skippedCount = 0;
+    std::string firstSkipped;
+    bool matchedOnStage = false;
+    if (!SceneLightAuthoring::resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxPortalLight>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
+        return false;
+    }
+    if (skippedCount > 0) {
+        *skipped = EffectInstance::tr("Portals matches %n prim(s) that are not portal lights, starting with %1; the dome leaves them out of its portals.", "", (int)skippedCount)
+                       .arg(QString::fromStdString(firstSkipped))
+                       .toStdString();
+    }
 
-    knob->setName(name);
-    knob->setHintToolTip(toolTip);
-    knob->setDefaultValue(defaultValue);
-    page->addKnob(knob);
-
-    return knob;
-}
-
-std::function<float(double)>
-floatAt(const KnobDoublePtr& knob)
-{
-    return [knob](double frame) {
-        return knobValueAsFloat(knob->getValueAtTime(frame, 0));
-    };
+    return true;
 }
 } // anonymous namespace
 
@@ -94,6 +105,8 @@ void
 USDLight::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+    KnobPagePtr shapingAndShadowPage = createKnob<KnobPage>(tr("Shaping And Shadow"));
+    shapingAndShadowPage->setName(kUSDLightPageShapingAndShadow);
 
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Light"), tr("The path of the light prim the node authors."));
 
@@ -105,7 +118,12 @@ USDLight::initializeKnobs()
         options.push_back(ChoiceOption("distant", tr("Distant").toStdString(), tr("A light from infinitely far away along the prim's -Z axis (DistantLight).").toStdString()));
         options.push_back(ChoiceOption("sphere", tr("Sphere").toStdString(), tr("A spherical area light (SphereLight).").toStdString()));
         options.push_back(ChoiceOption("rect", tr("Rect").toStdString(), tr("A rectangular area light facing the prim's -Z axis (RectLight).").toStdString()));
+        options.push_back(ChoiceOption("disk", tr("Disk").toStdString(), tr("A circular area light in the prim's XY plane, facing its -Z axis (DiskLight).").toStdString()));
+        options.push_back(ChoiceOption("cylinder", tr("Cylinder").toStdString(), tr("A tube-shaped area light along the prim's X axis, emitting outwards (CylinderLight).").toStdString()));
         options.push_back(ChoiceOption("dome", tr("Dome").toStdString(), tr("Light from a sphere at infinity, optionally textured with an environment map (DomeLight).").toStdString()));
+        options.push_back(ChoiceOption("portal", tr("Portal").toStdString(), tr("A rectangle in the prim's XY plane through which a dome light's environment enters, such as a window, "
+                                                                                "so the renderer samples the dome where its light can reach the scene (PortalLight). It emits no light of its own.")
+                                                                                 .toStdString()));
         lightType->populateChoices(options);
     }
     lightType->setDefaultValue((int)eLightTypeDistant);
@@ -113,28 +131,14 @@ USDLight::initializeKnobs()
     page->addKnob(lightType);
     _lightType = lightType;
 
-    KnobColorPtr color = createKnob<KnobColor>(tr("Color"), 3);
-    color->setName(kUSDLightParamColor);
-    color->setHintToolTip(tr("The light's colour (inputs:color), in the project working space, written unchanged."));
-    for (int d = 0; d < 3; ++d) {
-        color->setDefaultValue(1., d);
-    }
-    page->addKnob(color);
-    _color = color;
+    _light.createInputs(this, page);
 
-    _intensity = createScalarKnob(this, page, tr("Intensity"), kUSDLightParamIntensity,
-                                  tr("Scales the light's brightness linearly (inputs:intensity)."), 1.);
-    _exposure = createScalarKnob(this, page, tr("Exposure"), kUSDLightParamExposure,
-                                 tr("Scales the light's brightness by 2 to the power of the exposure (inputs:exposure)."), 0.);
-
-    KnobBoolPtr normalize = createKnob<KnobBool>(tr("Normalize"));
-    normalize->setName(kUSDLightParamNormalize);
-    normalize->setHintToolTip(tr("Divides the light's power by its area (for a distant light, its angular size), so resizing it keeps its "
-                                 "brightness and Intensity alone sets it (inputs:normalize). Off, the power grows with the area: a "
-                                 "distant light of the default 0.53 degrees then gives about 7e-5 of its Intensity."));
-    normalize->setDefaultValue(true);
-    page->addKnob(normalize);
-    _normalize = normalize;
+    KnobGroupPtr shapeGroup = SceneLightKnobs::makeGroup(this, page, tr("Shape"), kUSDLightGroupShape, true);
+    shapeGroup->setHintToolTip(tr("The size and form of the light, and for a dome its environment and portals. Only the "
+                                  "inputs of the chosen Light Type are shown."));
+    (void)_light.createColorTemperature(this, page);
+    KnobGroupPtr contributionGroup = _light.createContribution(this, page);
+    KnobGroupPtr transformGroup = SceneLightKnobs::makeGroup(this, page, tr("Transform"), kUSDLightGroupTransform, true);
 
     KnobChoicePtr visibleInRender = createKnob<KnobChoice>(tr("Visible In Render"));
     visibleInRender->setName(kUSDLightParamVisibleInRender);
@@ -152,7 +156,7 @@ USDLight::initializeKnobs()
     }
     visibleInRender->setDefaultValue((int)eVisibleInRenderDefault);
     visibleInRender->setAnimationEnabled(false);
-    page->addKnob(visibleInRender);
+    contributionGroup->addKnob(visibleInRender);
     _visibleInRender = visibleInRender;
 
     KnobBoolPtr caustics = createKnob<KnobBool>(tr("Caustics"));
@@ -161,28 +165,94 @@ USDLight::initializeKnobs()
                                 "objects (manifold next-event estimation)."));
     caustics->setDefaultValue(false);
     caustics->setAnimationEnabled(false);
-    page->addKnob(caustics);
+    contributionGroup->addKnob(caustics);
     _caustics = caustics;
 
-    _angle = createScalarKnob(this, page, tr("Angle"), kUSDLightParamAngle,
-                              tr("The angular diameter of a distant light, in degrees (inputs:angle)."), 0.53);
-    _radius = createScalarKnob(this, page, tr("Radius"), kUSDLightParamRadius,
-                               tr("The radius of a sphere light, in scene units (inputs:radius)."), 0.5);
-    _width = createScalarKnob(this, page, tr("Width"), kUSDLightParamWidth,
-                              tr("The width of a rect light along its X axis, in scene units (inputs:width)."), 1.);
-    _height = createScalarKnob(this, page, tr("Height"), kUSDLightParamHeight,
-                               tr("The height of a rect light along its Y axis, in scene units (inputs:height)."), 1.);
+    KnobDoublePtr angle = SceneLightKnobs::makeScalarKnob(this, tr("Angle"), kUSDLightParamAngle,
+                                                          tr("The angular diameter of a distant light, in degrees (inputs:angle)."), 0.53);
+    shapeGroup->addKnob(angle);
+    _angle = angle;
+    KnobDoublePtr radius = SceneLightKnobs::makeScalarKnob(this, tr("Radius"), kUSDLightParamRadius, QString(), 0.5);
+    shapeGroup->addKnob(radius);
+    _radius = radius;
+    KnobDoublePtr length = SceneLightKnobs::makeScalarKnob(this, tr("Length"), kUSDLightParamLength,
+                                                           tr("The length of a cylinder light along its X axis, in scene units (inputs:length)."), 1.);
+    shapeGroup->addKnob(length);
+    _length = length;
+    KnobBoolPtr treatAsPoint = SceneLightKnobs::makeBoolKnob(this, tr("Treat As Point"), kUSDLightParamTreatAsPoint,
+                                                             tr("A hint that renderers which benefit from non-area lighting may treat the sphere light as a point, "
+                                                                "effectively a zero-radius sphere; renderers that only support area lights can disregard it (treatAsPoint)."),
+                                                             false);
+    shapeGroup->addKnob(treatAsPoint);
+    _treatAsPoint = treatAsPoint;
+    KnobBoolPtr treatAsLine = SceneLightKnobs::makeBoolKnob(this, tr("Treat As Line"), kUSDLightParamTreatAsLine,
+                                                            tr("A hint that renderers which benefit from non-area lighting may treat the cylinder light as a line, "
+                                                               "effectively a zero-radius cylinder; renderers that only support area lights can disregard it (treatAsLine)."),
+                                                            false);
+    shapeGroup->addKnob(treatAsLine);
+    _treatAsLine = treatAsLine;
+    KnobDoublePtr width = SceneLightKnobs::makeScalarKnob(this, tr("Width"), kUSDLightParamWidth, QString(), 1.);
+    shapeGroup->addKnob(width);
+    _width = width;
+    KnobDoublePtr height = SceneLightKnobs::makeScalarKnob(this, tr("Height"), kUSDLightParamHeight, QString(), 1.);
+    shapeGroup->addKnob(height);
+    _height = height;
 
     KnobFilePtr textureFile = createKnob<KnobFile>(tr("Texture File"));
     textureFile->setName(kUSDLightParamTextureFile);
-    textureFile->setHintToolTip(tr("The environment map of a dome light (inputs:texture:file). Authored even when it does not "
-                                   "resolve here, since it may resolve on the farm or through the pipeline's resolver; "
-                                   "the node then warns."));
     textureFile->setAnimationEnabled(false);
-    page->addKnob(textureFile);
+    shapeGroup->addKnob(textureFile);
     _textureFile = textureFile;
 
-    _transform.create(this, page);
+    KnobChoicePtr textureFormat = createKnob<KnobChoice>(tr("Texture Format"));
+    textureFormat->setName(kUSDLightParamTextureFormat);
+    textureFormat->setHintToolTip(tr("How the dome's texture maps onto the sphere at infinity (inputs:texture:format)."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(), tr("The renderer picks the mapping from the file.").toStdString()));
+        options.push_back(ChoiceOption("latlong", tr("Lat-Long").toStdString(), tr("Latitude as Y, longitude as X.").toStdString()));
+        options.push_back(ChoiceOption("mirroredBall", tr("Mirrored Ball").toStdString(), tr("A photograph of a mirrored ball, as seen from the camera.").toStdString()));
+        options.push_back(ChoiceOption("angular", tr("Angular").toStdString(), tr("Like Mirrored Ball, but with the angle linear in the distance from the centre.").toStdString()));
+        options.push_back(ChoiceOption("cubeMapVerticalCross", tr("Cube Map Vertical Cross").toStdString(), tr("A cube map laid out as a vertical cross.").toStdString()));
+        textureFormat->populateChoices(options);
+    }
+    textureFormat->setDefaultValue(0);
+    textureFormat->setAnimationEnabled(false);
+    shapeGroup->addKnob(textureFormat);
+    _textureFormat = textureFormat;
+
+    KnobDoublePtr guideRadius = SceneLightKnobs::makeScalarKnob(this, tr("Guide Radius"), kUSDLightParamGuideRadius,
+                                                                tr("The radius of the sphere a viewer draws the dome light as, in scene units (guideRadius). "
+                                                                   "It does not change how the dome lights the scene."),
+                                                                100000.);
+    shapeGroup->addKnob(guideRadius);
+    _guideRadius = guideRadius;
+
+    KnobChoicePtr poleAxis = createKnob<KnobChoice>(tr("Pole Axis"));
+    poleAxis->setName(kUSDLightParamPoleAxis);
+    poleAxis->setHintToolTip(tr("The axis the dome texture's poles lie on. Scene authors a DomeLight, which follows the stage's up "
+                                "axis; Y and Z author a DomeLight_1 with that pole axis (poleAxis), whatever the stage's up axis."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("scene", tr("Scene").toStdString(), tr("The stage's up axis (DomeLight).").toStdString()));
+        options.push_back(ChoiceOption("Y", tr("Y").toStdString(), tr("The Y axis (DomeLight_1).").toStdString()));
+        options.push_back(ChoiceOption("Z", tr("Z").toStdString(), tr("The Z axis (DomeLight_1).").toStdString()));
+        poleAxis->populateChoices(options);
+    }
+    poleAxis->setDefaultValue((int)ePoleAxisScene);
+    poleAxis->setAnimationEnabled(false);
+    shapeGroup->addKnob(poleAxis);
+    _poleAxis = poleAxis;
+
+    shapeGroup->addKnob(_portals.createDetached(this, kUSDLightParamPortals, tr("Portals"),
+                                                tr("The portal lights the dome's light enters the scene through (the portals "
+                                                   "relationship). Plain paths are authored as given, for portals other nodes "
+                                                   "author; a pattern is matched against this node's own light. A match that is "
+                                                   "not a PortalLight is left out, with a warning.")));
+
+    _transform.create(this, transformGroup);
+
+    _light.createShapingAndShadow(this, shapingAndShadowPage);
 
     refreshKnobVisibility();
 } // USDLight::initializeKnobs
@@ -193,40 +263,90 @@ USDLight::getLightType() const
     KnobChoicePtr lightType = _lightType.lock();
     const int value = lightType ? lightType->getValue() : (int)eLightTypeDistant;
 
-    if ((value < (int)eLightTypeDistant) || (value > (int)eLightTypeDome)) {
+    if ((value < (int)eLightTypeDistant) || (value > (int)eLightTypePortal)) {
         return eLightTypeDistant;
     }
 
     return (LightTypeEnum)value;
 }
 
+bool
+USDLight::isShapeable(LightTypeEnum type)
+{
+    return (type != eLightTypeDistant) && (type != eLightTypeDome) && (type != eLightTypePortal);
+}
+
 void
 USDLight::refreshKnobVisibility()
 {
     const LightTypeEnum type = getLightType();
+    const bool radial = (type == eLightTypeSphere) || (type == eLightTypeDisk) || (type == eLightTypeCylinder);
+    const bool rectangular = (type == eLightTypeRect) || (type == eLightTypePortal);
+    const bool textured = (type == eLightTypeRect) || (type == eLightTypeDome);
+    const bool dome = (type == eLightTypeDome);
 
     setSceneKnobSecret(_angle.lock(), type != eLightTypeDistant);
-    setSceneKnobSecret(_radius.lock(), type != eLightTypeSphere);
-    setSceneKnobSecret(_width.lock(), type != eLightTypeRect);
-    setSceneKnobSecret(_height.lock(), type != eLightTypeRect);
-    setSceneKnobSecret(_textureFile.lock(), type != eLightTypeDome);
-}
+    setSceneKnobSecret(_radius.lock(), !radial);
+    setSceneKnobSecret(_length.lock(), type != eLightTypeCylinder);
+    setSceneKnobSecret(_treatAsPoint.lock(), type != eLightTypeSphere);
+    setSceneKnobSecret(_treatAsLine.lock(), type != eLightTypeCylinder);
+    setSceneKnobSecret(_width.lock(), !rectangular);
+    setSceneKnobSecret(_height.lock(), !rectangular);
+    setSceneKnobSecret(_textureFile.lock(), !textured);
+    setSceneKnobSecret(_textureFormat.lock(), !dome);
+    setSceneKnobSecret(_guideRadius.lock(), !dome);
+    setSceneKnobSecret(_poleAxis.lock(), !dome);
+    setSceneKnobSecret(_portals.getKnob(), !dome);
+    setSceneKnobSecret(_light.shapingGroup.lock(), !isShapeable(type));
+    _light.refreshVisibility();
+
+    if (KnobDoublePtr radius = _radius.lock()) {
+        switch (type) {
+        case eLightTypeDisk:
+            radius->setHintToolTip(tr("The radius of a disk light in its XY plane, in scene units (inputs:radius)."));
+            break;
+        case eLightTypeCylinder:
+            radius->setHintToolTip(tr("The radius of a cylinder light around its X axis, in scene units (inputs:radius)."));
+            break;
+        default:
+            radius->setHintToolTip(tr("The radius of a sphere light, in scene units (inputs:radius)."));
+            break;
+        }
+    }
+    const QString rectangle = (type == eLightTypePortal) ? tr("portal") : tr("rect light");
+    if (KnobDoublePtr width = _width.lock()) {
+        width->setHintToolTip(tr("The width of a %1 along its X axis, in scene units (inputs:width).").arg(rectangle));
+    }
+    if (KnobDoublePtr height = _height.lock()) {
+        height->setHintToolTip(tr("The height of a %1 along its Y axis, in scene units (inputs:height).").arg(rectangle));
+    }
+    if (KnobFilePtr textureFile = _textureFile.lock()) {
+        textureFile->setHintToolTip(((type == eLightTypeRect) ? tr("The image a rect light emits, mapped over its area (inputs:texture:file).")
+                                                              : tr("The environment map of a dome light (inputs:texture:file)."))
+                                    + QLatin1Char(' ')
+                                    + tr("Authored even when it does not resolve here, since it may resolve on the farm or through the "
+                                         "pipeline's resolver; the node then warns."));
+    }
+} // USDLight::refreshKnobVisibility
 
 bool
 USDLight::knobChanged(KnobI* k,
-                      ValueChangedReasonEnum /*reason*/,
+                      ValueChangedReasonEnum reason,
                       ViewSpec /*view*/,
                       double /*time*/,
                       bool /*originatedFromMainThread*/)
 {
-    KnobChoicePtr lightType = _lightType.lock();
-
-    if (!lightType || (k != lightType.get())) {
-        return false;
+    if (_light.onKnobChanged(k, reason)) {
+        return true;
     }
-    refreshKnobVisibility();
+    KnobChoicePtr lightType = _lightType.lock();
+    if (lightType && (k == lightType.get())) {
+        refreshKnobVisibility();
 
-    return true;
+        return true;
+    }
+
+    return false;
 }
 
 void
@@ -243,8 +363,18 @@ USDLight::getTexturePath() const
 
 bool
 USDLight::authorLayer(const SceneLayerEdit& edit,
+                      const std::vector<std::string>& inputFilters,
                       std::string* errorMessage) const
 {
+    {
+        std::lock_guard<std::mutex> guard(_portalWarningLock);
+        _portalWarning.clear();
+    }
+    {
+        std::lock_guard<std::mutex> guard(_filterWarningLock);
+        _filterWarning.clear();
+    }
+
     PXR_NS::SdfPath path;
 
     if (!SceneNodeAuthoring::getPrimPath(_primPath.lock(), &path, errorMessage)) {
@@ -255,15 +385,17 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         return false;
     }
 
-    KnobColorPtr color = _color.lock();
-    KnobDoublePtr intensity = _intensity.lock();
-    KnobDoublePtr exposure = _exposure.lock();
-    KnobBoolPtr normalize = _normalize.lock();
     KnobDoublePtr angle = _angle.lock();
     KnobDoublePtr radius = _radius.lock();
+    KnobDoublePtr length = _length.lock();
+    KnobBoolPtr treatAsPoint = _treatAsPoint.lock();
+    KnobBoolPtr treatAsLine = _treatAsLine.lock();
     KnobDoublePtr width = _width.lock();
     KnobDoublePtr height = _height.lock();
-    if (!color || !intensity || !exposure || !normalize || !angle || !radius || !width || !height) {
+    KnobChoicePtr textureFormat = _textureFormat.lock();
+    KnobDoublePtr guideRadius = _guideRadius.lock();
+    KnobChoicePtr poleAxis = _poleAxis.lock();
+    if (!angle || !radius || !length || !treatAsPoint || !treatAsLine || !width || !height || !textureFormat || !guideRadius || !poleAxis) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return false;
@@ -272,8 +404,31 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     using SceneNodeAuthoring::authorValue;
     using SceneNodeAuthoring::isAnimated;
     const LightTypeEnum type = getLightType();
+    const std::string texturePath = getTexturePath();
+    std::string portalWarning;
+    std::string portalError;
+    std::string filterWarning;
     PXR_NS::UsdPrim prim;
     bool authored = true;
+    const auto authorDome = [&](auto light) {
+        prim = light.GetPrim();
+        if (!light) {
+            return false;
+        }
+        if (!texturePath.empty() && !light.CreateTextureFileAttr().Set(PXR_NS::SdfAssetPath(texturePath))) {
+            return false;
+        }
+        if (!light.CreateTextureFormatAttr().Set(PXR_NS::TfToken(textureFormat->getActiveEntry().id))
+            || !authorValue(light.CreateGuideRadiusAttr(), edit, isAnimated(guideRadius), floatAt(guideRadius))) {
+            return false;
+        }
+        std::vector<PXR_NS::SdfPath> portals;
+        if (!resolvePortals(stage, _portals.getExpression(), &portals, &portalWarning, &portalError)) {
+            return false;
+        }
+
+        return portals.empty() || light.CreatePortalsRel().SetTargets(portals);
+    };
     switch (type) {
     case eLightTypeDistant: {
         PXR_NS::UsdLuxDistantLight light = PXR_NS::UsdLuxDistantLight::Define(stage, path);
@@ -284,7 +439,9 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     case eLightTypeSphere: {
         PXR_NS::UsdLuxSphereLight light = PXR_NS::UsdLuxSphereLight::Define(stage, path);
         prim = light.GetPrim();
-        authored = light && authorValue(light.CreateRadiusAttr(), edit, isAnimated(radius), floatAt(radius));
+        authored = light
+            && authorValue(light.CreateRadiusAttr(), edit, isAnimated(radius), floatAt(radius))
+            && authorValue(light.CreateTreatAsPointAttr(), edit, isAnimated(treatAsPoint), boolAt(treatAsPoint));
         break;
     }
     case eLightTypeRect: {
@@ -293,21 +450,53 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         authored = light
             && authorValue(light.CreateWidthAttr(), edit, isAnimated(width), floatAt(width))
             && authorValue(light.CreateHeightAttr(), edit, isAnimated(height), floatAt(height));
-        break;
-    }
-    case eLightTypeDome: {
-        PXR_NS::UsdLuxDomeLight light = PXR_NS::UsdLuxDomeLight::Define(stage, path);
-        prim = light.GetPrim();
-        const std::string texturePath = getTexturePath();
-        authored = bool(light);
         if (authored && !texturePath.empty()) {
             authored = light.CreateTextureFileAttr().Set(PXR_NS::SdfAssetPath(texturePath));
         }
         break;
     }
+    case eLightTypeDisk: {
+        PXR_NS::UsdLuxDiskLight light = PXR_NS::UsdLuxDiskLight::Define(stage, path);
+        prim = light.GetPrim();
+        authored = light && authorValue(light.CreateRadiusAttr(), edit, isAnimated(radius), floatAt(radius));
+        break;
+    }
+    case eLightTypeCylinder: {
+        PXR_NS::UsdLuxCylinderLight light = PXR_NS::UsdLuxCylinderLight::Define(stage, path);
+        prim = light.GetPrim();
+        authored = light
+            && authorValue(light.CreateRadiusAttr(), edit, isAnimated(radius), floatAt(radius))
+            && authorValue(light.CreateLengthAttr(), edit, isAnimated(length), floatAt(length))
+            && authorValue(light.CreateTreatAsLineAttr(), edit, isAnimated(treatAsLine), boolAt(treatAsLine));
+        break;
+    }
+    case eLightTypeDome: {
+        const int axis = poleAxis->getValue();
+        if (axis == (int)ePoleAxisScene) {
+            authored = authorDome(PXR_NS::UsdLuxDomeLight::Define(stage, path));
+        } else {
+            PXR_NS::UsdLuxDomeLight_1 light = PXR_NS::UsdLuxDomeLight_1::Define(stage, path);
+            authored = authorDome(light)
+                && light.CreatePoleAxisAttr().Set((axis == (int)ePoleAxisY) ? PXR_NS::UsdLuxTokens->Y : PXR_NS::UsdLuxTokens->Z);
+        }
+        break;
+    }
+    case eLightTypePortal: {
+        PXR_NS::UsdLuxPortalLight light = PXR_NS::UsdLuxPortalLight::Define(stage, path);
+        prim = light.GetPrim();
+        authored = light
+            && authorValue(light.CreateWidthAttr(), edit, isAnimated(width), floatAt(width))
+            && authorValue(light.CreateHeightAttr(), edit, isAnimated(height), floatAt(height));
+        break;
+    }
     }
     if (!prim) {
         *errorMessage = tr("USD could not define a light at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+        return false;
+    }
+    if (!portalError.empty()) {
+        *errorMessage = tr("Portals: %1").arg(QString::fromStdString(portalError)).toStdString();
 
         return false;
     }
@@ -323,44 +512,147 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         authored = prim.CreateAttribute(PXR_NS::TfToken(kUSDLightCyclesUseCausticsAttribute), PXR_NS::SdfValueTypeNames->Bool).Set(true);
     }
 
-    const PXR_NS::UsdLuxLightAPI light(prim);
-    authored = authored
-        && authorValue(light.CreateColorAttr(), edit, isAnimated(color), [&color](double frame) {
-                   return PXR_NS::GfVec3f(knobValueAsFloat(color->getValueAtTime(frame, 0)), knobValueAsFloat(color->getValueAtTime(frame, 1)), knobValueAsFloat(color->getValueAtTime(frame, 2)));
-               })
-        && authorValue(light.CreateIntensityAttr(), edit, isAnimated(intensity), floatAt(intensity)) && authorValue(light.CreateExposureAttr(), edit, isAnimated(exposure), floatAt(exposure)) && authorValue(light.CreateNormalizeAttr(), edit, isAnimated(normalize), [&normalize](double frame) {
-                   return normalize->getValueAtTime(frame, 0);
-               });
     if (!authored) {
         *errorMessage = tr("USD could not author the light at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
 
         return false;
     }
+    if (!SceneLightAuthoring::authorLightInputs(_light, prim, edit, stage, inputFilters, isShapeable(type), &filterWarning, errorMessage)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> guard(_portalWarningLock);
+        _portalWarning = portalWarning;
+    }
+    {
+        std::lock_guard<std::mutex> guard(_filterWarningLock);
+        _filterWarning = filterWarning;
+    }
 
     return SceneNodeAuthoring::authorTransform(_transform, PXR_NS::UsdGeomXformable(prim), edit, errorMessage);
 } // USDLight::authorLayer
 
+SceneEvaluationContext
+USDLight::getSceneInputContext(int inputNb,
+                               const SceneEvaluationContext& ctx,
+                               double /*time*/,
+                               ViewIdx /*view*/) const
+{
+    KnobStringPtr primPath = _primPath.lock();
+
+    if (!primPath || (inputNb < 0) || (inputNb >= kUSDLightFilterInputCount)) {
+        return ctx;
+    }
+
+    return SceneNodeAuthoring::getLightFilterInputContext(&_graftMemo, (std::size_t)inputNb, ctx, primPath->getValue());
+}
+
+void
+USDLight::mapSceneInputReach(int inputNb,
+                             double /*time*/,
+                             ViewIdx /*view*/,
+                             const std::vector<std::string>& in,
+                             std::vector<std::string>* out) const
+{
+    KnobStringPtr primPath = _primPath.lock();
+
+    if (!primPath || (inputNb < 0) || (inputNb >= kUSDLightFilterInputCount)) {
+        *out = in;
+
+        return;
+    }
+    SceneNodeAuthoring::mapLightFilterInputReach(&_graftMemo, (std::size_t)inputNb, primPath->getValue(), in, out);
+}
+
+bool
+USDLight::acceptsAutoConnectWith(const NodePtr& selected) const
+{
+    return selected && (selected->getPluginID() == PLUGINID_NATRON_USDLIGHTFILTER);
+}
+
 StatusEnum
-USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
+USDLight::renderScene(const SceneRenderActionArgs& args,
                       ScenePayload* outputScene,
                       std::string* errorMessage)
 {
-    SceneLayerReads reads;
-    reads.upstream = SceneLayerMemo::Key::eUpstreamReadNothing;
-    if (!emitSceneLayer(ScenePayload(), reads, [this](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, error); }, outputScene, errorMessage)) {
+    KnobStringPtr primPath = _primPath.lock();
+    if (!primPath) {
+        *errorMessage = tr("The node is being destroyed").toStdString();
+
+        return eStatusFailed;
+    }
+
+    std::vector<ScenePayload> inputs;
+    std::vector<SceneEvaluationContext> inputContexts;
+    bool anyInput = false;
+    for (int i = 0; i < kUSDLightFilterInputCount; ++i) {
+        inputs.push_back(args.getInputScene(i));
+        inputContexts.push_back(args.getInputContext(i));
+        anyInput = anyInput || !inputs.back().isEmpty();
+    }
+    SceneLightFilterGraft graft;
+    if (!anyInput) {
+        _graftMemo.forgetGrafts(SceneEvaluationContext::current().id);
+    } else if (!SceneNodeAuthoring::graftLightFilterInputs(inputs, inputContexts, primPath->getValue(), getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
 
-    // Checked on every evaluation, not only when the layer is authored: the file can appear or
+    SceneLayerReads reads;
+    // With no filter grafted the layer reads nothing upstream, as a light without inputs.
+    reads.upstream = graft.filterPaths.empty() ? SceneLayerMemo::Key::eUpstreamReadNothing : SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = graft.filterPaths.empty() ? 0 : graft.factsDigest;
+    const std::vector<std::string> inputFilters = graft.filterPaths;
+    if (!emitSceneLayer(graft.payload, reads, [this, inputFilters](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, inputFilters, error); }, outputScene, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
+    // Checked on every evaluation, not only when the layer is authored: a file can appear or
     // vanish while the layer stays the same.
-    const std::string texturePath = (getLightType() == eLightTypeDome) ? getTexturePath() : std::string();
+    QStringList warnings;
+    const LightTypeEnum type = getLightType();
+    const std::string texturePath = ((type == eLightTypeRect) || (type == eLightTypeDome)) ? getTexturePath() : std::string();
     if (!texturePath.empty() && PXR_NS::ArGetResolver().Resolve(texturePath).IsEmpty()) {
-        setPersistentMessage(eMessageTypeWarning, tr("The dome texture %1 does not resolve; it is authored anyway, and the light renders untextured "
-                                                     "wherever it does not resolve.")
-                                                      .arg(QString::fromStdString(texturePath))
-                                                      .toStdString());
+        warnings += ((type == eLightTypeRect) ? tr("The rect light texture %1 does not resolve; it is authored anyway, and the light renders "
+                                                   "untextured wherever it does not resolve.")
+                                              : tr("The dome texture %1 does not resolve; it is authored anyway, and the light renders "
+                                                   "untextured wherever it does not resolve."))
+                        .arg(QString::fromStdString(texturePath));
+    }
+    const std::string iesWarning = SceneLightAuthoring::describeUnresolvedIES(_light, isShapeable(type));
+    if (!iesWarning.empty()) {
+        warnings += QString::fromStdString(iesWarning);
+    }
+    {
+        std::lock_guard<std::mutex> guard(_portalWarningLock);
+        if (!_portalWarning.empty()) {
+            warnings += QString::fromStdString(_portalWarning);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> guard(_filterWarningLock);
+        if (!_filterWarning.empty()) {
+            warnings += QString::fromStdString(_filterWarning);
+        }
+    }
+    for (int i = 0; i < kUSDLightFilterInputCount; ++i) {
+        // The graft skips empty scenes without listing them, though one connected (a disabled
+        // filter, say) holds no light filter all the same.
+        const bool leftOut = inputs[i].isEmpty() ? (bool)getInput(i) : (std::find(graft.leftOutInputs.begin(), graft.leftOutInputs.end(), (std::size_t)i) != graft.leftOutInputs.end());
+        if (leftOut) {
+            warnings += tr("Filter%1 holds no light filter, so the light leaves it out.").arg(i + 1);
+        }
+    }
+    if (!PrimSelector::isBlank(_light.filters.getExpression()) || anyInput) {
+        for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {
+            warnings += QString::fromStdString(line);
+        }
+    }
+    if (!warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
     } else {
         clearPersistentMessage(false);
     }

@@ -26,6 +26,7 @@
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 
 #include <algorithm>
+#include <list>
 #include <set>
 
 #include "Serialization/NodeSerialization.h"
@@ -1032,7 +1033,9 @@ isAbsolutePath(const std::string& path)
 void
 sceneViewToSerialization(const std::vector<std::pair<std::string, SceneDrawStates::Stored>>& states,
                          const SceneLoadRules& rules,
-                         Serialization::SceneViewSerialization* serialization)
+                         Serialization::SceneViewSerialization* serialization,
+                         const SceneLoadSet::Masks* masks,
+                         const std::vector<std::string>* heldPopulationPaths)
 {
     *serialization = Serialization::SceneViewSerialization();
     for (const std::pair<std::string, SceneDrawStates::Stored>& state : states) {
@@ -1044,12 +1047,27 @@ sceneViewToSerialization(const std::vector<std::pair<std::string, SceneDrawState
     for (const std::pair<const std::string, SceneLoadRuleEnum>& rule : rules) {
         serialization->loadRules[rule.first] = sceneLoadRuleName(rule.second);
     }
+    if (!masks) {
+        return;
+    }
+    serialization->populationMasked = masks->populationMasked;
+    if (masks->populationMasked) {
+        serialization->populationMask.assign(masks->populationPaths.begin(), masks->populationPaths.end());
+    } else if (heldPopulationPaths) {
+        serialization->populationMask.assign(heldPopulationPaths->begin(), heldPopulationPaths->end());
+    }
+    serialization->mutedLayers.assign(masks->mutedLayers.begin(), masks->mutedLayers.end());
+    for (const std::pair<const std::string, std::vector<std::string>>& fallback : masks->variantFallbacks) {
+        serialization->variantFallbacks[fallback.first].assign(fallback.second.begin(), fallback.second.end());
+    }
 }
 
 void
 sceneViewFromSerialization(const Serialization::SceneViewSerialization& serialization,
                            std::vector<std::pair<std::string, SceneDrawStates::Stored>>* states,
-                           SceneLoadRules* rules)
+                           SceneLoadRules* rules,
+                           SceneLoadSet::Masks* masks,
+                           std::vector<std::string>* heldPopulationPaths)
 {
     states->clear();
     rules->clear();
@@ -1072,6 +1090,28 @@ sceneViewFromSerialization(const Serialization::SceneViewSerialization& serializ
             (*rules)[saved.first] = rule;
         }
     }
+    std::vector<std::string> populationPaths;
+    for (const std::string& path : serialization.populationMask) {
+        if (isAbsolutePath(path)) {
+            populationPaths.push_back(path);
+        }
+    }
+    if (heldPopulationPaths) {
+        *heldPopulationPaths = serialization.populationMasked ? std::vector<std::string>() : populationPaths;
+    }
+    if (!masks) {
+        return;
+    }
+    SceneLoadSet::Masks read;
+    read.populationMasked = serialization.populationMasked;
+    if (read.populationMasked) {
+        read.populationPaths = populationPaths;
+    }
+    read.mutedLayers.assign(serialization.mutedLayers.begin(), serialization.mutedLayers.end());
+    for (const std::pair<const std::string, std::list<std::string>>& fallback : serialization.variantFallbacks) {
+        read.variantFallbacks[fallback.first].assign(fallback.second.begin(), fallback.second.end());
+    }
+    *masks = SceneLoadSet::Masks::normalized(read);
 }
 
 NATRON_NAMESPACE_EXIT

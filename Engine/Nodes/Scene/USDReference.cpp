@@ -25,23 +25,29 @@
 
 #include "USDReference.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <QString>
+#include <QStringList>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneClips.h"
+#include "Engine/Nodes/Scene/SceneFileSource.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 
 NATRON_NAMESPACE_ENTER
@@ -111,6 +117,7 @@ borrowStage(const ScenePayload& payload,
 
 USDReference::USDReference(NodePtr node)
     : NativeEffectBase(node)
+    , _clips(new SceneClips::Knobs)
 {
 }
 
@@ -137,7 +144,8 @@ USDReference::initializeKnobs()
 
     KnobFilePtr file = createKnob<KnobFile>(tr("File"));
     file->setName(kUSDReferenceParamFile);
-    file->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to reference."));
+    file->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to reference. With Sequence on, "
+                            "a frame-number pattern naming a numbered sequence of them, such as sim.####.abc."));
     file->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
     file->setAnimationEnabled(false);
     page->addKnob(file);
@@ -204,6 +212,10 @@ USDReference::initializeKnobs()
     page->addKnob(instanceable);
     _instanceable = instanceable;
 
+    _clips->file = file;
+    _clips->create(this, page, false, true, tr("Empty is the Source Prim, else the template file's default prim, else its first root prim."));
+    _clips->setReloadButton(reload);
+
     refreshVisibility();
 } // USDReference::initializeKnobs
 
@@ -231,20 +243,39 @@ USDReference::refreshVisibility()
 
     setSceneKnobSecret(_file.lock(), !file);
     setSceneKnobSecret(_reload.lock(), !file);
+    _clips->refreshVisibility();
+    // A sequence is of files: the Source input has none.
+    setSceneKnobSecret(_clips->sequence.lock(), !file);
+    if (!file) {
+        KnobGroupPtr group = _clips->group.lock();
+        if (group) {
+            group->setSecret(true);
+        }
+    }
+}
+
+bool
+USDReference::isSequence() const
+{
+    return (getSource() == eSourceFile) && _clips->isOn();
 }
 
 void
 USDReference::reloadFile()
 {
     KnobFilePtr file = _file.lock();
-    const std::string path = SceneNodeAuthoring::getAnchoredFilePath(file);
+    const bool sequence = isSequence();
+    const std::string pattern = SceneNodeAuthoring::getAnchoredFilePath(file);
+    std::string templateError;
+    const std::string path = sequence ? _clips->getTemplatePath(pattern, &templateError) : pattern;
+    const std::vector<SceneClips::FrameFile> framesBefore = sequence ? SceneClips::listFrames(pattern) : std::vector<SceneClips::FrameFile>();
     PXR_NS::SdfLayerHandle open = path.empty() ? PXR_NS::SdfLayerHandle() : PXR_NS::SdfLayer::Find(path);
     // As USDRead: the node's hash moves once the layers hold the new content, and a reload that
     // ends inside this call leaves the render to the Reload bracket.
     const std::shared_ptr<bool> inCall = std::make_shared<bool>(true);
     const std::weak_ptr<EffectInstance> self = weak_from_this();
-    const auto finish = [this, self, inCall](bool ok,
-                                             const std::string& error) {
+    const auto finish = [this, self, inCall, sequence, pattern, framesBefore](bool ok,
+                                                                              const std::string& error) {
         const EffectInstancePtr alive = self.lock();
         if (!alive) {
             return;
@@ -254,9 +285,14 @@ USDReference::reloadFile()
         } else {
             clearPersistentMessage(false);
         }
-        KnobFilePtr reloadedFile = _file.lock();
-        if (reloadedFile) {
-            reloadedFile->invalidateFileStamp();
+        for (const KnobFilePtr& reloadedFile : { _file.lock(), _clips->templateFile.lock(), _clips->manifestFile.lock() }) {
+            if (reloadedFile) {
+                reloadedFile->invalidateFileStamp();
+            }
+        }
+        if (sequence) {
+            // The stamps are dropped, so this lists the directory again.
+            _clips->followRange(framesBefore, SceneClips::listFrames(pattern));
         }
         invalidateSceneLayer();
         clearActionsCache();
@@ -269,8 +305,18 @@ USDReference::reloadFile()
         }
     };
     // A file no stage has open yet is read fresh when it is first composed.
+    std::vector<PXR_NS::SdfLayerRefPtr> layers;
     if (open) {
-        SceneOps::requestFileLayerReload(SceneOps::withoutStalePendingLayers(SceneOps::getOpenFileLayers(PXR_NS::SdfLayerRefPtr(open))), finish);
+        layers = SceneOps::getOpenFileLayers(PXR_NS::SdfLayerRefPtr(open));
+    }
+    for (const SceneClips::FrameFile& frame : framesBefore) {
+        PXR_NS::SdfLayerHandle clip = PXR_NS::SdfLayer::Find(frame.path);
+        if (clip && (std::find(layers.begin(), layers.end(), PXR_NS::SdfLayerRefPtr(clip)) == layers.end())) {
+            layers.push_back(PXR_NS::SdfLayerRefPtr(clip));
+        }
+    }
+    if (!layers.empty()) {
+        SceneOps::requestFileLayerReload(SceneOps::withoutStalePendingLayers(layers), finish);
     } else {
         finish(true, std::string());
     }
@@ -286,8 +332,29 @@ USDReference::knobChanged(KnobI* k,
 {
     KnobChoicePtr source = _source.lock();
     KnobButtonPtr reload = _reload.lock();
+    KnobFilePtr file = _file.lock();
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    // A loaded project keeps the range it was saved with.
+    const bool loading = project && project->isLoadingProject();
 
     if (source && (k == source.get())) {
+        refreshVisibility();
+
+        return true;
+    }
+    if (file && (k == file.get())) {
+        if (isSequence() && !loading) {
+            _clips->setRangeFromDisk(SceneNodeAuthoring::getAnchoredFilePath(file));
+        }
+
+        return false;
+    }
+    if (_clips->owns(k)) {
+        KnobBoolPtr sequence = _clips->sequence.lock();
+        if (sequence && (k == sequence.get()) && isSequence() && !loading) {
+            _clips->setRangeFromDisk(SceneNodeAuthoring::getAnchoredFilePath(file));
+        }
         refreshVisibility();
 
         return true;
@@ -405,8 +472,40 @@ USDReference::renderScene(const SceneRenderActionArgs& args,
     std::string assetPath;
     PXR_NS::SdfPath sourcePath;
     ScenePayload source;
+    std::shared_ptr<SceneClips::AuthorArgs> clips;
+    double frameOffset = 0.;
     if (sourceKind == eSourceFile) {
         assetPath = SceneNodeAuthoring::getAnchoredFilePath(_file.lock());
+        if (isSequence() && !assetPath.empty()) {
+            const std::string pattern = assetPath;
+            clips = std::make_shared<SceneClips::AuthorArgs>();
+            if (!SceneClips::discover(_clips->getDiscoverArgs(pattern), &clips->sequence, errorMessage)) {
+                setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                return eStatusFailed;
+            }
+            _clips->fillAuthorArgs(clips.get());
+            KnobStringPtr clipSourcePrimKnob = _clips->clipSourcePrim.lock();
+            const std::string clipSourcePrim = clipSourcePrimKnob ? clipSourcePrimKnob->getValue() : std::string();
+            if (!clipSourcePrim.empty()) {
+                if (!PXR_NS::SdfPath::IsValidPathString(clipSourcePrim) || !PXR_NS::SdfPath(clipSourcePrim).IsAbsolutePath() || !PXR_NS::SdfPath(clipSourcePrim).IsPrimPath()) {
+                    *errorMessage = tr("The clip source prim \"%1\" is not an absolute prim path such as /World/Prim.").arg(QString::fromStdString(clipSourcePrim)).toStdString();
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                clips->clipSourcePrim = PXR_NS::SdfPath(clipSourcePrim);
+            }
+            clips->cancelled = [this]() { return aborted(); };
+            assetPath = _clips->getTemplatePath(pattern, errorMessage);
+            if (assetPath.empty()) {
+                setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                return eStatusFailed;
+            }
+            KnobDoublePtr frameOffsetKnob = _clips->frameOffset.lock();
+            frameOffset = frameOffsetKnob ? frameOffsetKnob->getValue() : 0.;
+        }
         if (!sourcePrim.empty()) {
             if (!PXR_NS::SdfPath::IsValidPathString(sourcePrim) || !PXR_NS::SdfPath(sourcePrim).IsAbsolutePath() || !PXR_NS::SdfPath(sourcePrim).IsPrimPath()) {
                 *errorMessage = tr("The source prim \"%1\" is not an absolute prim path such as /World/Prim.").arg(QString::fromStdString(sourcePrim)).toStdString();
@@ -490,8 +589,9 @@ USDReference::renderScene(const SceneRenderActionArgs& args,
     }
 
     const std::string layerTag = getScriptName_mt_safe();
-    SceneLayerMemo::AuthorFunc author = [path, defined, missing, assetPath, source, sourcePath, payload, instanceable, layerTag](const SceneLayerEdit& edit,
-                                                                                                                                 std::string* error) {
+    const std::shared_ptr<const SceneClips::AuthorArgs> clipArgs = clips;
+    SceneLayerMemo::AuthorFunc author = [this, path, defined, missing, assetPath, source, sourcePath, payload, instanceable, layerTag, clipArgs, frameOffset](const SceneLayerEdit& edit,
+                                                                                                                                                              std::string* error) {
         SceneNodeAuthoring::authorLayerMetadata(edit);
         std::string target = assetPath;
         if (!source.isEmpty()) {
@@ -531,6 +631,9 @@ USDReference::renderScene(const SceneRenderActionArgs& args,
         if (instanceable) {
             spec->SetInstanceable(true);
         }
+        if (clipArgs) {
+            return authorClips(edit, *clipArgs, path.GetString(), assetPath, sourcePath.GetString(), frameOffset, error);
+        }
 
         return true;
     };
@@ -542,13 +645,88 @@ USDReference::renderScene(const SceneRenderActionArgs& args,
     reads.factsDigest = facts.finalize();
     reads.frameRange = false;
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
-        setPersistentMessage(eMessageTypeError, *errorMessage);
+        // An edit cancelled the sequence's file reads; the next evaluation reads them.
+        if (!aborted()) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+        }
 
         return eStatusFailed;
+    }
+    if (clips) {
+        QStringList warnings;
+        {
+            std::lock_guard<std::mutex> lock(_clipWarningsMutex);
+            if (_clipWarningsKey == SceneClips::getWarningsKey(*clips, assetPath)) {
+                for (const std::string& warning : _clipWarnings) {
+                    warnings << QString::fromStdString(warning);
+                }
+            }
+        }
+        if (!warnings.isEmpty()) {
+            setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+
+            return eStatusOK;
+        }
     }
     clearPersistentMessage(false);
 
     return eStatusOK;
 } // USDReference::renderScene
+
+bool
+USDReference::authorClips(const SceneLayerEdit& edit,
+                          const SceneClips::AuthorArgs& clips,
+                          const std::string& path,
+                          const std::string& templatePath,
+                          const std::string& sourcePath,
+                          double frameOffset,
+                          std::string* errorMessage)
+{
+    SceneClips::AuthorArgs args = clips;
+
+    args.layer = edit.layer;
+    args.clipPrimPath = PXR_NS::SdfPath(path);
+    PXR_NS::SdfLayerRefPtr templateLayer = SceneFileSource::openLayer(templatePath, errorMessage);
+    if (!templateLayer) {
+        return false;
+    }
+    if (args.clipSourcePrim.IsEmpty()) {
+        args.clipSourcePrim = sourcePath.empty() ? templateLayer->GetDefaultPrimAsPath() : PXR_NS::SdfPath(sourcePath);
+        if (args.clipSourcePrim.IsEmpty() && !templateLayer->GetRootPrims().empty()) {
+            args.clipSourcePrim = templateLayer->GetRootPrims().front()->GetPath();
+        }
+        if (args.clipSourcePrim.IsEmpty()) {
+            *errorMessage = tr("%1 has no prim to reference; set Clip Source Prim.").arg(QString::fromStdString(templatePath)).toStdString();
+
+            return false;
+        }
+    }
+    args.timeCodesPerSecond = SceneFileSource::getTimeCodesPerSecond(templateLayer);
+    // The clips' times are authored in the node's layer, whose rate can differ from the files',
+    // and USD maps clip times as given, without converting between the two rates.
+    const double timeCodesPerSecond = SceneNodeAuthoring::getTimeCodesPerSecond(edit);
+    args.stageTimeCodesPerSecond = timeCodesPerSecond;
+    const double framesPerSecond = (edit.framesPerSecond > 0.) ? edit.framesPerSecond : timeCodesPerSecond;
+    args.stageTimeOfFrame = [frameOffset, timeCodesPerSecond, framesPerSecond](double frame) {
+        return (frame - frameOffset) * timeCodesPerSecond / framesPerSecond;
+    };
+    SceneClips::AuthorResult authored;
+    if (!SceneClips::author(args, &authored, errorMessage)) {
+        return false;
+    }
+    if (!edit.dependencies) {
+        *errorMessage = tr("USD could not keep the sequence's clip manifest.").toStdString();
+
+        return false;
+    }
+    std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
+    dependencies->layers.push_back(authored.manifest);
+    *edit.dependencies = dependencies;
+    std::lock_guard<std::mutex> lock(_clipWarningsMutex);
+    _clipWarningsKey = SceneClips::getWarningsKey(clips, templatePath);
+    _clipWarnings = authored.warnings;
+
+    return true;
+} // USDReference::authorClips
 
 NATRON_NAMESPACE_EXIT

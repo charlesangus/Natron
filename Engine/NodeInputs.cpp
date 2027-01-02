@@ -2096,9 +2096,20 @@ Node::getDeclaredDisabledInput() const
     return spec ? spec->disabledInput : -1;
 }
 
+bool
+Node::outputsNothingWhenDisabled() const
+{
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+
+    return spec && spec->disabledOutputsNothing;
+}
+
 int
 Node::getDisabledInput() const
 {
+    if (outputsNothingWhenDisabled()) {
+        return -1;
+    }
     const int declared = getDeclaredDisabledInput();
 
     return (declared != -1) ? declared : getPreferredInput();
@@ -2107,6 +2118,9 @@ Node::getDisabledInput() const
 NodePtr
 Node::getDisabledInputNode() const
 {
+    if (outputsNothingWhenDisabled()) {
+        return NodePtr();
+    }
     if (getDeclaredDisabledInput() != -1) {
         return getInput(getDisabledInput());
     }
@@ -2452,15 +2466,38 @@ Node::editBeforeRenderStarts(const std::function<bool()>& edit)
     }
 }
 
+int
+InspectorNode::sideForActiveInput(bool isASide) const
+{
+    int activeA = -1;
+    int activeB = -1;
+    getActiveInputs(activeA, activeB);
+
+    return (isASide || (activeA == -1)) ? 0 : 1;
+}
+
+bool
+InspectorNode::canShowActiveInput(int inputNb) const
+{
+    return (inputNb >= 0) && (inputNb < getNInputs()) && getInput(inputNb);
+}
+
 void
 InspectorNode::setActiveInputAndRefresh(int inputNb,
                                         bool isASide)
 {
     assert( QThread::currentThread() == qApp->thread() );
 
-    int maxInputs = getNInputs();
-    if ( ( inputNb > (maxInputs - 1) ) || (inputNb < 0) || ( !getInput(inputNb) ) ) {
+    if (!canShowActiveInput(inputNb)) {
         return;
+    }
+
+    // Picking an input shows it live, so the side it goes to stops showing a catalogue snapshot.
+    if (ViewerInstance* viewer = isEffectViewer()) {
+        const int side = sideForActiveInput(isASide);
+        if (!viewer->getSideSnapshot(side).empty()) {
+            viewer->setSideSnapshot(side, std::string());
+        }
     }
 
     // refreshActiveInputs() marks the hash, so the rest of onInputChanged() reads the new one.

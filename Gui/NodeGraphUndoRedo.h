@@ -166,6 +166,8 @@ private:
     std::list<NodeToRemove> _nodes;
     NodeGraph* _graph;
     bool _isRedone;
+    // The viewers whose A side a reroute took off a catalogue snapshot, with that snapshot.
+    std::list<std::pair<NodeWPtr, std::string>> _replacedSnapshots;
 };
 
 class ConnectCommand
@@ -186,6 +188,16 @@ public:
                    const NodeGuiPtr& oldSrc,
                    const NodeGuiPtr& newSrc,
                    QUndoCommand* parent = 0);
+
+    /**
+     * @brief The viewer side (0 for A, 1 for B) whose catalogue snapshot a connection to a viewer
+     * replaces with the live input, or -1 to leave both alone. 0 by default, as a connection
+     * makes its input the A side.
+     **/
+    void setViewerSide(int side)
+    {
+        _viewerSide = side;
+    }
 
     virtual void undo();
     virtual void redo();
@@ -208,6 +220,8 @@ protected:
     NodeGuiWPtr _dst;
     NodeGraph* _graph;
     int _inputNb;
+    int _viewerSide;
+    std::string _replacedSnapshot;
     bool _changesLayer = false;
     std::string _oldLayer, _newLayer;
 };
@@ -807,6 +821,7 @@ private:
     bool _locking;
     std::string _oldLock, _newLock;
     int _oldActiveA, _oldActiveB;
+    std::string _oldSnapshots[2];
     int _oldShown;
     std::vector<std::string> _oldPorts, _newPorts; //< of a viewer whose inputs are ports
 };

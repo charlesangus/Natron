@@ -53,13 +53,16 @@
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
+#include "Engine/Utils.h" // convertFromPlainText
 #include "Engine/ViewerInstance.h"
 
+#include "Engine/RenderCatalogueJobs.h"
 #include "Gui/Button.h"
 #include "Gui/ChannelsComboBox.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/InfoViewerWidget.h"
+#include "Gui/Label.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
@@ -70,7 +73,6 @@
 #include "Gui/SpinBox.h"
 #include "Gui/TimeLineGui.h"
 #include "Gui/ViewerGL.h"
-
 
 #ifndef M_LN2
 #define M_LN2       0.693147180559945309417232121458176568  /* loge(2)        */
@@ -1003,6 +1005,73 @@ ViewerTab::menuIndexForInput(int inputNb) const
     return 0;
 }
 
+std::string
+ViewerTab::snapshotForMenuIndex(int menuIndex) const
+{
+    const int first = 1 + static_cast<int>(_imp->inputNamesMap.size());
+    const int position = menuIndex - first;
+    if ((position < 0) || (position >= static_cast<int>(_imp->menuSnapshots.size()))) {
+        return std::string();
+    }
+
+    return _imp->menuSnapshots[position].first;
+}
+
+int
+ViewerTab::menuIndexForSnapshot(const std::string& entryId) const
+{
+    for (std::size_t i = 0; i < _imp->menuSnapshots.size(); ++i) {
+        if (_imp->menuSnapshots[i].first == entryId) {
+            return 1 + static_cast<int>(_imp->inputNamesMap.size() + i);
+        }
+    }
+
+    return -1;
+}
+
+void
+ViewerTab::bindCatalogueMenus()
+{
+    const GuiAppInstancePtr app = getGui() ? getGui()->getApp() : GuiAppInstancePtr();
+    const std::shared_ptr<RenderCatalogueJobs> jobs = app ? RenderCatalogueJobs::forApp(app.get()) : std::shared_ptr<RenderCatalogueJobs>();
+    const std::shared_ptr<RenderCatalogue> catalogue = jobs ? jobs->currentCatalogue() : std::shared_ptr<RenderCatalogue>();
+    const std::shared_ptr<RenderCatalogue> previous = _imp->menuCatalogue.lock();
+    if (previous == catalogue) {
+        return;
+    }
+    if (previous) {
+        QObject::disconnect(previous.get(), nullptr, this, nullptr);
+    }
+    _imp->menuCatalogue = catalogue;
+    if (catalogue) {
+        // Queued: the catalogue may change from a render's worker.
+        const auto refresh = [this]() { refreshSnapshotMenuEntries(); };
+        QObject::connect(catalogue.get(), &RenderCatalogue::entryAdded, this, refresh, Qt::QueuedConnection);
+        QObject::connect(catalogue.get(), &RenderCatalogue::entryRemoved, this, refresh, Qt::QueuedConnection);
+        QObject::connect(catalogue.get(), &RenderCatalogue::entryChanged, this, refresh, Qt::QueuedConnection);
+        QObject::connect(catalogue.get(), &RenderCatalogue::entriesReset, this, refresh, Qt::QueuedConnection);
+    }
+    refreshSnapshotMenuEntries();
+}
+
+void
+ViewerTab::refreshSnapshotMenuEntries()
+{
+    std::vector<std::pair<std::string, QString>> listed;
+    if (const std::shared_ptr<RenderCatalogue> catalogue = _imp->menuCatalogue.lock()) {
+        for (const CatalogueEntry& entry : catalogue->entries()) {
+            if (!entry.live && !entry.imageMissing && !entry.imagePath.empty()) {
+                listed.push_back(std::make_pair(entry.id, QString::fromStdString(entry.name)));
+            }
+        }
+    }
+    if (listed == _imp->menuSnapshots) {
+        return;
+    }
+    _imp->menuSnapshots.swap(listed);
+    rebuildInputMenus();
+}
+
 void
 ViewerTab::rebuildInputMenus()
 {
@@ -1019,6 +1088,12 @@ ViewerTab::rebuildInputMenus()
         for (ViewerTabPrivate::InputNamesMap::const_iterator it = _imp->inputNamesMap.begin(); it != _imp->inputNamesMap.end(); ++it) {
             menus[i]->addItem((labelUses[it->second.name] > 1) ? tr("%1 (Input %2)").arg(it->second.name).arg(it->first + 1) : it->second.name);
         }
+        if (!_imp->menuSnapshots.empty()) {
+            menus[i]->addSeparator();
+            for (const std::pair<std::string, QString>& snapshot : _imp->menuSnapshots) {
+                menus[i]->addItem(snapshot.second, QIcon(), QKeySequence(), tr("Catalogue snapshot"));
+            }
+        }
         menus[i]->blockSignals(wereBlocked);
     }
     refreshInputMenusFromKnobs();
@@ -1027,15 +1102,19 @@ ViewerTab::rebuildInputMenus()
 void
 ViewerTab::switchInputAAndB()
 {
-    const int inputAIndex = inputForMenuIndex(_imp->firstInputImage->activeIndex());
-    const int inputBIndex = inputForMenuIndex(_imp->secondInputImage->activeIndex());
+    const int inputAIndex = _imp->viewerValue<int>(kViewerParamAInput, -1);
+    const int inputBIndex = _imp->viewerValue<int>(kViewerParamBInput, -1);
+    const std::string snapshotA = _imp->viewerValue<std::string>(kViewerParamASnapshot, std::string());
+    const std::string snapshotB = _imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string());
 
-    if (inputBIndex == inputAIndex) {
+    if ((inputBIndex == inputAIndex) && (snapshotA == snapshotB)) {
         return;
     }
-    editViewerKnobs(tr("Switch Inputs A And B"), [this, inputAIndex, inputBIndex]() {
+    editViewerKnobs(tr("Switch Inputs A And B"), [this, inputAIndex, inputBIndex, snapshotA, snapshotB]() {
         _imp->setViewerValue<int>(kViewerParamAInput, inputBIndex);
         _imp->setViewerValue<int>(kViewerParamBInput, inputAIndex);
+        _imp->setViewerValue<std::string>(kViewerParamASnapshot, snapshotB);
+        _imp->setViewerValue<std::string>(kViewerParamBSnapshot, snapshotA);
     });
     refreshInputMenusFromKnobs();
     _imp->viewer->updatePersistentMessage();
@@ -1046,9 +1125,13 @@ void
 ViewerTab::onFirstInputMenuChanged(int menuIndex)
 {
     const int inputIndex = inputForMenuIndex(menuIndex);
+    const std::string snapshot = snapshotForMenuIndex(menuIndex);
 
-    editViewerKnobs(tr("Input A"), [this, inputIndex]() {
-        _imp->setViewerValue<int>(kViewerParamAInput, inputIndex);
+    editViewerKnobs(tr("Input A"), [this, inputIndex, snapshot]() {
+        if (snapshot.empty()) {
+            _imp->setViewerValue<int>(kViewerParamAInput, inputIndex);
+        }
+        _imp->setViewerValue<std::string>(kViewerParamASnapshot, snapshot);
     });
     refreshInputMenusFromKnobs();
     _imp->viewer->updatePersistentMessage();
@@ -1059,13 +1142,81 @@ void
 ViewerTab::onSecondInputMenuChanged(int menuIndex)
 {
     const int inputIndex = inputForMenuIndex(menuIndex);
+    const std::string snapshot = snapshotForMenuIndex(menuIndex);
 
-    editViewerKnobs(tr("Input B"), [this, inputIndex]() {
-        _imp->setViewerValue<int>(kViewerParamBInput, inputIndex);
+    editViewerKnobs(tr("Input B"), [this, inputIndex, snapshot]() {
+        if (snapshot.empty()) {
+            _imp->setViewerValue<int>(kViewerParamBInput, inputIndex);
+        }
+        _imp->setViewerValue<std::string>(kViewerParamBSnapshot, snapshot);
         // Picking a B input turns the wipe on.
-        if ((inputIndex != -1) && (getCompositingOperator() == eViewerCompositingOperatorNone) && !_imp->viewerNode->isWipeDisabledByDataKind()) {
+        if (((inputIndex != -1) || !snapshot.empty()) && (getCompositingOperator() == eViewerCompositingOperatorNone) && !_imp->viewerNode->isWipeDisabledByDataKind()) {
             _imp->setViewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorWipeUnder);
         }
+    });
+    refreshInputMenusFromKnobs();
+    _imp->viewer->updatePersistentMessage();
+}
+
+void
+ViewerTab::setSnapshotSides(const std::string& a,
+                            const std::string& b)
+{
+    if (a.empty() && b.empty()) {
+        return;
+    }
+    const QString text = b.empty() ? tr("Input A") : (a.empty() ? tr("Input B") : tr("Inputs A And B"));
+    editViewerKnobs(text, [this, a, b]() {
+        if (!a.empty()) {
+            _imp->setViewerValue<std::string>(kViewerParamASnapshot, a);
+        }
+        if (!b.empty()) {
+            _imp->setViewerValue<std::string>(kViewerParamBSnapshot, b);
+            if ((getCompositingOperator() == eViewerCompositingOperatorNone) && !_imp->viewerNode->isWipeDisabledByDataKind()) {
+                _imp->setViewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorWipeUnder);
+            }
+        }
+    });
+    refreshInputMenusFromKnobs();
+    _imp->viewer->updatePersistentMessage();
+}
+
+void
+ViewerTab::showLiveInput(int side)
+{
+    const bool clearA = (side != 1) && !_imp->viewerValue<std::string>(kViewerParamASnapshot, std::string()).empty();
+    const bool clearB = (side != 0) && !_imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()).empty();
+    const bool stopWipe = (side == -1) && (_imp->viewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorNone) != (int)eViewerCompositingOperatorNone);
+    if (!clearA && !clearB && !stopWipe) {
+        return;
+    }
+    editViewerKnobs(tr("Show Live Input"), [this, clearA, clearB, stopWipe]() {
+        if (clearA) {
+            _imp->setViewerValue<std::string>(kViewerParamASnapshot, std::string());
+        }
+        if (clearB) {
+            _imp->setViewerValue<std::string>(kViewerParamBSnapshot, std::string());
+        }
+        if (stopWipe) {
+            _imp->setViewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorNone);
+        }
+    });
+    refreshInputMenusFromKnobs();
+    _imp->viewer->updatePersistentMessage();
+}
+
+void
+ViewerTab::stopComparing()
+{
+    if ((_imp->viewerValue<int>(kViewerParamBInput, -1) == -1) && _imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()).empty()) {
+        return;
+    }
+    editViewerKnobs(tr("Stop Comparing"), [this]() {
+        _imp->setViewerValue<int>(kViewerParamBInput, -1);
+        _imp->setViewerValue<std::string>(kViewerParamBSnapshot, std::string());
+        // Setting input A while B is empty fills B with the same input, so a wipe left on would
+        // bring the comparison back the next time A changes.
+        _imp->setViewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorNone);
     });
     refreshInputMenusFromKnobs();
     _imp->viewer->updatePersistentMessage();
@@ -1078,11 +1229,19 @@ ViewerTab::refreshInputMenusFromKnobs()
         _imp->viewerValue<int>(kViewerParamAInput, -1),
         _imp->viewerValue<int>(kViewerParamBInput, -1),
     };
+    const std::string snapshots[2] = {
+        _imp->viewerValue<std::string>(kViewerParamASnapshot, std::string()),
+        _imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()),
+    };
     ComboBox* menus[2] = { _imp->firstInputImage, _imp->secondInputImage };
+    const Label* labels[2] = { _imp->firstInputLabel, _imp->secondInputLabel };
 
-    // A disconnected input index shows none.
+    // A disconnected input index, or a snapshot the catalogue no longer lists, shows none.
     for (int i = 0; i < 2; ++i) {
-        menus[i]->setCurrentIndex_no_emit(menuIndexForInput(active[i]));
+        menus[i]->setCurrentIndex_no_emit(snapshots[i].empty() ? menuIndexForInput(active[i]) : std::max(0, menuIndexForSnapshot(snapshots[i])));
+        const bool showingSnapshot = !snapshots[i].empty();
+        menus[i]->setAltered(showingSnapshot);
+        menus[i]->setToolTip(showingSnapshot ? NATRON_NAMESPACE::convertFromPlainText(tr("Showing a render catalogue snapshot. Press 0, pick an input here, or connect a node to the viewer to show the live input."), NATRON_NAMESPACE::WhiteSpaceNormal) : labels[i]->toolTip());
     }
     refreshCompositingOperatorFromKnob();
 }
@@ -1110,7 +1269,23 @@ ViewerTab::connectToInput(int inputNb,
     if (graph && graph->recallLockedViewerInput(nodeGui, inputNb, isASide)) {
         return;
     }
+    showActiveInput(inputNb, isASide);
+}
+
+void
+ViewerTab::showActiveInput(int inputNb,
+                           bool isASide)
+{
+    InspectorNode* node = dynamic_cast<InspectorNode*>(getInternalNode()->getNode().get());
+    if (!node) {
+        return;
+    }
+    if (node->canShowActiveInput(inputNb)) {
+        showLiveInput(node->sideForActiveInput(isASide));
+    }
     node->setActiveInputAndRefresh(inputNb, isASide);
+    NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+    NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;
     if (graph) {
         graph->syncViewedShaderLayer(nodeGui, inputNb);
     }
@@ -1140,9 +1315,9 @@ ViewerTab::getLockedFps() const
     int activeInputs[2];
 
     _imp->viewerNode->getActiveInputs(activeInputs[0], activeInputs[1]);
-    EffectInstancePtr input = activeInputs[0] != -1 ? _imp->viewerNode->getInput(activeInputs[0]) : EffectInstancePtr();
-    if (!input && activeInputs[1] != -1) {
-        input = _imp->viewerNode->getInput(activeInputs[1]);
+    EffectInstancePtr input = _imp->viewerNode->getActiveInputEffect(activeInputs[0]);
+    if (!input) {
+        input = _imp->viewerNode->getActiveInputEffect(activeInputs[1]);
     }
     NodeMetadataConstPtr metadata;
     if (input) {
@@ -1203,13 +1378,10 @@ ViewerTab::onClipPreferencesChanged()
     int activeInputs[2];
     _imp->viewerNode->getActiveInputs(activeInputs[0], activeInputs[1]);
     for (int i = 0; i < 2; ++i) {
-        EffectInstancePtr input;
-        if (activeInputs[i] != -1) {
-            // A shader node's own metadata is the project's; the swatch rendered in its place has the format shown.
-            input = _imp->viewerNode->getShaderViewOfInput(activeInputs[i]);
-            if (!input) {
-                input = _imp->viewerNode->getInput(activeInputs[i]);
-            }
+        // A shader node's own metadata is the project's; the swatch rendered in its place has the format shown.
+        EffectInstancePtr input = _imp->viewerNode->getShaderViewOfInput(activeInputs[i]);
+        if (!input) {
+            input = _imp->viewerNode->getActiveInputEffect(activeInputs[i]);
         }
         NodeMetadataConstPtr metadata;
         if (input) {

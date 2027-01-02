@@ -45,6 +45,9 @@
 #define kUSDEditPrimParamInstanceName "instanceName"
 #define kUSDEditPrimParamUnsupported "unsupportedAttributes"
 
+// A relationship's mode knob is named after its pattern knob with this suffix.
+#define kUSDEditPrimRelationshipModeSuffix "Mode"
+
 // The schema option that stands for no schema.
 #define kUSDEditPrimSchemaNone "none"
 
@@ -54,7 +57,10 @@ NATRON_NAMESPACE_ENTER
  * @brief Sets the attributes of any USD schema on prims. The schema menu lists every typed and
  * applied API schema USD's schema registry knows; picking one builds a knob for each of its
  * attributes a knob can hold (SchemaKnobMapper), each behind an "authored" toggle
- * (AuthoredKnobSet), so the node writes only the attributes the user set.
+ * (AuthoredKnobSet), so the node writes only the attributes the user set. Each of the schema's
+ * relationships gets a prim pattern knob, behind its own toggle, naming the targets, and a mode
+ * knob saying whether they replace, are appended to, prepended to or removed from the input's
+ * targets, or whether the relationship is blocked.
  *
  * Edit overrides the prims a prim pattern selects in the input scene. Define defines the prim at
  * a prim path, typed by a concrete schema (typeless for none or an API schema), and its missing

@@ -105,9 +105,10 @@ protected:
 
     bool ignoreWheelEvent;
 
-    // Read-only, so GUI test scripts can check which entries a menu offers.
+    // Read-only, so GUI test scripts can check which entries a menu offers and how it is drawn.
     Q_PROPERTY(QStringList natronItems READ itemTexts)
     Q_PROPERTY(QString natronCurrentText READ getCurrentIndexText)
+    Q_PROPERTY(bool natronAltered READ getAltered)
 
 public:
 

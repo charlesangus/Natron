@@ -37,8 +37,10 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "Engine/ChoiceOption.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
@@ -88,6 +90,9 @@ struct SceneLayerEdit {
     // What layer composes from outside the stack, such as the stack layer of another input it
     // references (createStackLayer()): the author sets it, and the layer's entry holds it.
     std::shared_ptr<const SceneLayerDependencies>* dependencies = nullptr;
+    // The metadata of layer the user set explicitly, which its entry holds. Null where a layer
+    // cannot hold any.
+    std::shared_ptr<const SceneLayerRegionSettings>* explicitMetadata = nullptr;
     // The node authoring the layer, which its entry records. Null for a layer no node owns.
     NodeWPtr author;
     std::string authorName;
@@ -113,6 +118,10 @@ struct SceneReparentArgs {
     // connections into it re-pointed there. Inputs sharing it compose, the later one stronger.
     // Empty grafts every root.
     std::string passThroughRoot;
+    // Each input's explicit metadata (getExplicitMetadata()) stays explicit in the result, but for
+    // the default prim and the render settings prim, whose paths the graft moves. Off for a graft
+    // that goes into another scene, which its inputs' metadata does not concern.
+    bool keepExplicitMetadata = false;
     // Optional: authors the destination's own opinions, such as its transform, into a layer of its
     // own, memoized on overridesKey. It may only author "over" specs, so an edit of it changes
     // properties without resyncing the grafted subtree. Handed no upstream: the key cannot see it.
@@ -145,7 +154,7 @@ struct SceneRootGraft {
 
 /**
  * @brief A relationship target or attribute connection a graft could not carry: it lies under no
- * root prim its input grafts, so no grafted path stands for it. The grafted property is authored
+ * prim its input grafts, so no grafted path stands for it. The grafted property is authored
  * without it.
  **/
 struct SceneUnmappedLink {
@@ -154,6 +163,66 @@ struct SceneUnmappedLink {
     std::string propertyPath;
     // The target as the input names it.
     std::string targetPath;
+};
+
+/**
+ * @brief One prim SceneOps::graftPrims grafts: sourcePath of input inputIndex, referenced at
+ * graftedPath with layerOffset applied to its time samples. The offset is in the time codes of
+ * the layer authoring the reference, the graft layer, whose rate the result's stage sets.
+ **/
+struct SceneGraftPrim {
+    std::size_t inputIndex = 0;
+    PXR_NS::SdfPath sourcePath;
+    PXR_NS::SdfPath graftedPath;
+    PXR_NS::SdfLayerOffset layerOffset;
+};
+
+/**
+ * @brief What SceneOps::graftPrims grafts, and onto what.
+ **/
+struct SceneGraftPrimsArgs {
+    std::vector<ScenePayload> inputs;
+    // Applied input by input, weakest first; within an input, two grafts at one path compose.
+    std::vector<SceneGraftPrim> grafts;
+    // The scene the graft layers are stacked on, empty for a payload of their own. It defines the
+    // grafted paths' ancestors: the graft layers author only "over" specs above each graft.
+    ScenePayload base;
+    // A root prim name, such as the project's materials scope, that an input keeps at its own
+    // path, /<name>, when a grafted relationship or connection points into it, the links
+    // re-pointed there. Empty passes nothing through.
+    std::string passThroughRoot;
+    // Pass passThroughRoot through, when an input defines it, even where no grafted prim links
+    // into it: for a caller that authors targets there itself.
+    bool passThroughForced = false;
+    // Whether each graft layer authors its input's stage metadata, so the result's follows the
+    // strongest input. Off keeps base's, each graft layer authoring base's timeCodesPerSecond: a
+    // reference scales its input's time samples from the input's rate to the graft layer's on its
+    // own, so a graft's layer offset is in base's time codes.
+    bool carryInputMetadata = false;
+    // Names the authored layers, for debugging.
+    std::string layerTag;
+    // The node grafting, which every graft layer's entry records as its author.
+    NodePtr author;
+    // The context each input was evaluated on, index for index with inputs. Empty:
+    // SceneEvaluationContext::current() for every input.
+    std::vector<SceneEvaluationContext> inputContexts;
+    // Authors the relationship targets and connections that lie under no grafted prim of their
+    // input as the input names them, rather than leaving them out, and leaves them out of
+    // unmappedLinks: for grafted prims whose links point at prims the scene around them defines.
+    bool keepUnmappedTargets = false;
+};
+
+/**
+ * @brief A relationship or attribute connection whose targets a list of moves changes, as it reads
+ * after the moves: the property at its moved path, and its whole target list, each target moved.
+ **/
+struct SceneMoveRetarget {
+    PXR_NS::SdfPath property;
+    bool isConnection = false;
+    bool custom = false;
+    PXR_NS::SdfVariability variability = PXR_NS::SdfVariabilityVarying;
+    PXR_NS::SdfValueTypeName typeName;
+    std::vector<PXR_NS::SdfPath> targets;
 };
 
 /**
@@ -232,6 +301,20 @@ SceneLinkIndex findLayerStackLinks(const PXR_NS::SdfLayerRefPtr& layer);
 SceneLinkIndex getLinks(const ScenePayload& payload);
 
 /**
+ * @brief What a USDConfigureStage upstream set payload's composed stage to populate, load, mute
+ * and fall back on, null when no node configured it. A stage composing payload applies it under
+ * what its borrower asks for (SceneLoadSet::configure()). Appending to payload keeps it.
+ **/
+SceneLoadSetPtr getStageConfig(const ScenePayload& payload);
+
+/**
+ * @brief payload configured by config, null or a set including everything for no configuration.
+ * Its layers, open regions, draw rules and geometry are kept; the stack and content hashes move.
+ **/
+ScenePayload withStageConfig(const ScenePayload& payload,
+                             const SceneLoadSetPtr& config);
+
+/**
  * @brief appendLayer() for an entry taken from another payload, keeping what it depends on alive
  * in the stack it returns too. Code that restacks layers goes through here, so a graft layer
  * never loses the wrapper it references. An entry without a region goes into base's innermost
@@ -278,13 +361,74 @@ bool reparentRoots(const SceneReparentArgs& args,
                    std::string* errorMessage);
 
 /**
+ * @brief Grafts the prims args.grafts lists, the layers memoized in memo per evaluation context as
+ * reparentRoots() memoizes its own. Sets *output to args.base with one graft layer per input that
+ * grafts a prim, in input order. A graft layer defines each graftedPath with an internal reference
+ * to its sourcePath, carrying its layer offset, in the input's stack layer (createStackLayer()).
+ * The payload holds the stack layers and input stacks itself.
+ *
+ * A graft whose source the input's stage, composed on its context's load set, does not define is
+ * skipped and left out of grafts; the stage's reach over each source is added to the context's.
+ *
+ * A reference drops the relationship targets and attribute connections that leave its source.
+ * For each property under a grafted source with such a target, the graft layer authors an explicit
+ * target list at the property's grafted path: a target under the property's own source moves with
+ * it, one under another prim the same input grafts moves to where that prim landed (the deepest
+ * grafted source holding it wins), and one under
+ * /<passThroughRoot> stays there, that root then grafted at its own path. The rest are left out
+ * and listed in unmappedLinks, when given, unless args.keepUnmappedTargets authors them unchanged.
+ *
+ * When grafts is given, it receives where each grafted prim landed, as SceneRootGraft entries.
+ * Returns false with *errorMessage set when a graft names an input that args lacks, a source or
+ * grafted path is not an absolute prim path or is /, or authoring fails.
+ **/
+bool graftPrims(const SceneGraftPrimsArgs& args,
+                SceneGraftMemo* memo,
+                ScenePayload* output,
+                std::vector<SceneRootGraft>* grafts,
+                std::vector<SceneUnmappedLink>* unmappedLinks,
+                std::string* errorMessage);
+
+/**
+ * @brief Whether moving source to target on stage, composed from payload, can be authored as a
+ * relocate (authorRelocates()). It can when source is neither / nor a root prim, target is an
+ * absolute prim path off source's subtree, no layer of payload's stack (getLayers() and their
+ * sublayers) holds a spec at source or in a variant at its path, so the prim comes only through a
+ * reference or payload arc, and the prim is defined and neither an instance proxy nor a prototype
+ * or inside one. Sets *reason, when given, to why not.
+ **/
+bool canRelocate(const ScenePayload& payload,
+                 const PXR_NS::UsdStageRefPtr& stage,
+                 const PXR_NS::SdfPath& source,
+                 const PXR_NS::SdfPath& target,
+                 std::string* reason);
+
+/**
+ * @brief The identifiers of the layers of payload's local stack: getLayers() and every layer they
+ * sublayer, as far as they are open, plus stage's own root stack. An arc authored in one of them
+ * can be overridden by a layer stacked on payload; any other arc comes from a layer a reference,
+ * payload or file read brought in.
+ **/
+std::set<std::string> getLocalStackIdentifiers(const ScenePayload& payload,
+                                               const PXR_NS::UsdStageRefPtr& stage);
+
+/**
+ * @brief Authors relocates, each a (source, target) pair canRelocate() accepts, as layer's
+ * relocates metadata, replacing any it holds. Every layer of a stack contributes its relocates to
+ * the stack's composition, and a reference to the stack through createStackLayer() keeps them.
+ **/
+void authorRelocates(const PXR_NS::SdfLayerRefPtr& layer,
+                     const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& relocates);
+
+/**
  * @brief The load set an input of a graft under destinationPath is read with, for an output
  * evaluated on loadSet: what loadSet includes under destinationPath/<C> for the input root C,
  * under /<passThroughRoot> for that root, and destinationPath's rule for every other root. With
  * autoRename, the rules under destinationPath/<stem>_<n> count for the root <stem> as well, both
  * names kept, since the names a graft gives are known only once it has read its inputs. Never
  * includes less than the graft's output needs; null (everything) for a null set or an invalid
- * destination.
+ * destination. The masks of loadSet that name no prim are kept; its population mask is not, so the
+ * input populates every prim.
  **/
 SceneLoadSetPtr mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
                                 const std::string& destinationPath,
@@ -306,30 +450,106 @@ void mapGraftReach(SceneGraftMemo* memo,
                    std::vector<std::string>* out);
 
 /**
- * @brief The load set the input of a wrap moving wrappedPath to movedPath is read with, for an
- * output evaluated on loadSet: what loadSet includes under movedPath, under wrappedPath instead,
- * and the rest as it is. Null stays null.
+ * @brief For a graftPrims() whose prims all land under destinationPath, the load set input
+ * inputIndex is read with, for an output evaluated on loadSet in the context contextId: what
+ * loadSet includes at and under each prim the last graft of memo for that context and input put
+ * there, at and under its source, and destinationPath's rule for the rest of the input. Null
+ * (everything) for a null set, an invalid destination, or a set naming rules under
+ * destinationPath that no prim that graft put there accounts for, as before the first graft. The
+ * masks of loadSet that name no prim are kept; its population mask is not.
  **/
-SceneLoadSetPtr mapWrapLoadSet(const SceneLoadSetPtr& loadSet,
-                               const std::string& wrappedPath,
-                               const std::string& movedPath);
+SceneLoadSetPtr mapGraftPrimsLoadSet(SceneGraftMemo* memo,
+                                     U64 contextId,
+                                     std::size_t inputIndex,
+                                     const SceneLoadSetPtr& loadSet,
+                                     const std::string& destinationPath);
 
 /**
- * @brief Sets *out to the reach in, on the paths of the input of a wrap moving wrappedPath to
- * movedPath, as paths of its output: a path at or under wrappedPath moves under movedPath, an
- * ancestor of wrappedPath stays and adds movedPath, the rest stays.
+ * @brief Sets *out to the reach in, gathered on the paths of input inputIndex of the graftPrims()
+ * memo holds for SceneEvaluationContext::current(), as paths of its output, for prims grafted
+ * under destinationPath: a path at or under a grafted source moves with it, and any other path
+ * becomes destinationPath, where a prim found there once loaded would land.
  **/
-void mapWrapReach(const std::string& wrappedPath,
-                  const std::string& movedPath,
-                  const std::vector<std::string>& in,
-                  std::vector<std::string>* out);
+void mapGraftPrimsReach(SceneGraftMemo* memo,
+                        std::size_t inputIndex,
+                        const std::string& destinationPath,
+                        const std::vector<std::string>& in,
+                        std::vector<std::string>* out);
+
+/**
+ * @brief The load set the input of a scene applying moves, each a (source, target) pair as
+ * mapMovedPath() takes them, is read with, for an output evaluated on loadSet: what loadSet
+ * includes under a move's target, under its source instead, and the rest as it is. Null stays null.
+ * The masks of loadSet that name no prim are kept; its population mask is not.
+ **/
+SceneLoadSetPtr mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves);
+
+/**
+ * @brief Sets *out to the reach in, on the paths of the input of a scene applying moves, ordered
+ * as mapMovedPath() takes them, as paths of its output: a path at or under a move's source moves
+ * under its target, an ancestor of a source stays and adds the target, the rest stays.
+ **/
+void mapMovesReach(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                   const std::vector<std::string>& in,
+                   std::vector<std::string>* out);
+
+/**
+ * @brief Where path, a prim or property path of a scene, lands after moves, each a (source,
+ * target) pair moving the source prim and its subtree to the target path. The moves apply in
+ * order, each to the path the ones before it left, so a nested move must come after the move of
+ * its ancestor and name its source by the path that move gave it: /a to /x/a, then /x/a/b to /y/b
+ * takes /a/b/c to /y/b/c.
+ **/
+PXR_NS::SdfPath mapMovedPath(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                             const PXR_NS::SdfPath& path);
+
+/**
+ * @brief Where outputPath, a path of a scene after moves, was in the scene before them: the
+ * inverse of mapMovedPath(), undoing the moves in reverse order. Empty for a path a move vacated,
+ * at or under the source of a move no later move puts back.
+ **/
+PXR_NS::SdfPath mapMovedPathToInput(const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                                    const PXR_NS::SdfPath& outputPath);
+
+/**
+ * @brief Sets *retargets to the links of stage that moves, ordered as mapMovedPath() takes them,
+ * change: a target under a move's source, from a property outside it, which the move would leave
+ * dangling; and a target outside a move's source from a property under it, which the reference
+ * standing for the move does not carry. Each is listed whole, with its property and targets as
+ * mapMovedPath() moves them. Reads every prim of stage.
+ *
+ * relocated, when not empty, has one entry per move, true for a move authored as a USD relocate.
+ * USD remaps every target across a relocate, wherever its property lies, so a relocate alone
+ * lists nothing: a property is listed only when another move changes one of its targets.
+ **/
+void gatherMoveRetargets(const PXR_NS::UsdStageRefPtr& stage,
+                         const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                         std::vector<SceneMoveRetarget>* retargets,
+                         const std::vector<bool>& relocated = std::vector<bool>());
+
+/**
+ * @brief Authors moves, ordered as mapMovedPath() takes them, into layer by reference: each
+ * target is defined with an internal reference to its source, which is deactivated, and
+ * retargets, as gatherMoveRetargets() lists them, are authored as explicit target lists. The
+ * reference composes the source from the whole layer stack, layer's deactivation of it included,
+ * so a target stays inactive unless reactivateTargets authors it active. A target's missing
+ * ancestors get "over" specs; defining them is the caller's. Returns false with *errorMessage set
+ * when a spec cannot be authored.
+ **/
+bool authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
+                 const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves,
+                 const std::vector<SceneMoveRetarget>& retargets,
+                 bool reactivateTargets,
+                 std::string* errorMessage);
 
 /**
  * @brief The load set the scene a reference or payload arc at targetPath points into, at
  * sourcePath, is read with, for an output evaluated on loadSet: what loadSet includes under
  * targetPath, under sourcePath instead, and nothing off sourcePath's chain. UsdStage decides the
  * payloads of the arc's ancestral opinions, those above sourcePath, by targetPath's own rule, so
- * sourcePath's ancestors load exactly when targetPath's own payload does. Null stays null.
+ * sourcePath's ancestors load exactly when targetPath's own payload does. Null stays null. The
+ * masks of loadSet that name no prim are kept; its population mask is not.
  **/
 SceneLoadSetPtr mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
                                     const std::string& targetPath,
@@ -532,6 +752,21 @@ SceneMetadata readLayerMetadata(const PXR_NS::SdfLayerRefPtr& layer,
                                 const SceneMetadata& weaker);
 
 /**
+ * @brief The layer metadata USDConfigureLayer nodes set explicitly in payload's stack, the stronger
+ * node winning field by field, and custom data and expression variables by name; empty when none
+ * did. The save path, the node and the colour fields are never set. Its up axis, metres per unit,
+ * time codes per second, default prim and render settings path are payload's own
+ * (ScenePayload::getMetadata()), whatever the layers above author. The last two are those of a node
+ * downstream that authors its own over an explicit one.
+ **/
+const SceneLayerRegionSettings& getExplicitMetadata(const ScenePayload& payload);
+
+/**
+ * @brief The expression variables of settings as the dictionary a layer holds them in.
+ **/
+PXR_NS::VtDictionary getExpressionVariables(const SceneLayerRegionSettings& settings);
+
+/**
  * @brief The identifiers of payload's layers in the order a root layer sublayers them, strongest
  * at index 0: the stack's order reversed.
  **/
@@ -545,6 +780,14 @@ std::vector<std::string> getSubLayerPaths(const ScenePayload& payload);
 void writeRootMetadata(const PXR_NS::SdfLayerRefPtr& root,
                        const SceneMetadata& metadata,
                        const SceneMetadata* applied);
+
+/**
+ * @brief Makes variables the expression variables of root, clearing them when there are none. USD
+ * reads a stage's from its root layer alone, so a payload's explicit ones (getExplicitMetadata())
+ * take effect only once written there.
+ **/
+void writeRootExpressionVariables(const PXR_NS::SdfLayerRefPtr& root,
+                                  const PXR_NS::VtDictionary& variables);
 
 /**
  * @brief Opens a stage on root with no session layer, its payloads loaded as load says. Every stage
@@ -669,26 +912,45 @@ double frameToTimeCode(const ScenePayload& payload,
  * whose names may hold glob wildcards (/World/*, /World/B?x), // for any depth (/World//*,
  * //*Light*), predicates in braces ({isa:Mesh}, {purpose:proxy}: ScenePredicates::library()),
  * and the set operators: whitespace or + for union, & for intersection, - for difference, ~ for
- * complement, with parentheses. Blank text is the empty expression, which selects nothing. Returns false with *errorMessage naming the failure when
- * text does not parse, holds a relative path, or references a collection (%name), which a node's
- * selector has nothing to resolve against.
+ * complement, with parentheses. Blank text is the empty expression, which selects nothing.
+ * Collection references are accepted in two forms: <path>.collection:<name>, the collection name on
+ * the prim at path, and %name, the collection name on the first prim of the stage, in stage order,
+ * that has one. They are kept as USD expression references (%<path>:<name> and %:<name>), which only
+ * a stage resolves (resolvePrimExpressionReferences()); a reference names a single identifier, so a
+ * namespaced collection name cannot be referenced. Returns false with *errorMessage naming the
+ * failure when text does not parse or holds a relative path.
  **/
 bool parsePrimExpression(const std::string& text,
                          PXR_NS::SdfPathExpression* expression,
                          std::string* errorMessage);
 
 /**
+ * @brief expression (parsePrimExpression()) with every collection reference replaced by what the
+ * collection holds on stage: an expression-mode collection by its membership expression, its own
+ * references resolved in turn, and a relationships-mode collection by the paths its membership
+ * query includes and excludes. A reference to a collection the stage does not have, or one that
+ * takes part in a cycle of references, matches nothing and adds a warning naming it to *warnings
+ * when warnings is set. Without a stage every reference matches nothing.
+ **/
+PXR_NS::SdfPathExpression resolvePrimExpressionReferences(const PXR_NS::UsdStageRefPtr& stage,
+                                                          const PXR_NS::SdfPathExpression& expression,
+                                                          std::vector<std::string>* warnings);
+
+/**
  * @brief The prims of stage that expression (parsePrimExpression()) selects, in depth-first stage
  * order. Only active, loaded, defined, non-abstract prims are visited, so a prim under an inactive one
  * never matches. Returns false with *errorMessage set, and *paths empty, when expression does not
  * parse or names a predicate ScenePredicates::library() lacks; blank text selects nothing. With
- * traverseInstanceProxies, prims inside native instances are visited and can match too.
+ * traverseInstanceProxies, prims inside native instances are visited and can match too. Collection
+ * references resolve on stage (resolvePrimExpressionReferences()), their warnings added to
+ * *warnings when warnings is set.
  **/
 bool selectPrims(const PXR_NS::UsdStageRefPtr& stage,
                  const std::string& expression,
                  std::vector<PXR_NS::SdfPath>* paths,
                  std::string* errorMessage,
-                 bool traverseInstanceProxies = false);
+                 bool traverseInstanceProxies = false,
+                 std::vector<std::string>* warnings = nullptr);
 
 /**
  * @brief selectPrims() visiting the prims @p predicate accepts instead, for callers that also
@@ -698,7 +960,8 @@ bool selectPrimsWithPredicate(const PXR_NS::UsdStageRefPtr& stage,
                               const std::string& expression,
                               std::vector<PXR_NS::SdfPath>* paths,
                               std::string* errorMessage,
-                              const PXR_NS::Usd_PrimFlagsPredicate& predicate);
+                              const PXR_NS::Usd_PrimFlagsPredicate& predicate,
+                              std::vector<std::string>* warnings = nullptr);
 
 /**
  * @brief selectPrims() that polls cancelled as it walks and gives up as soon as it turns true,
@@ -750,7 +1013,9 @@ bool matchDrawRules(const PXR_NS::UsdStageRefPtr& stage,
 /**
  * @brief Brings *matches, made by matchDrawRules() for rules on stage, up to date with the prims
  * now at and below roots, which loads or unloads changed: only those subtrees are walked, and a
- * match outside them keeps its rows unless its walk reaches into one. Returns false, leaving
+ * match outside them keeps its rows unless its walk reaches into one. A rule whose pattern
+ * references a collection is matched again over the whole stage, since a load can change which
+ * collection the reference names and what it holds. Returns false, leaving
  * *matches unusable, once cancelled turns true.
  **/
 bool rematchDrawRulesUnder(const PXR_NS::UsdStageRefPtr& stage,
@@ -769,6 +1034,60 @@ PXR_NS::UsdStageLoadRules getLoadRules(const SceneLoadSet* loadSet);
 
 // rules as a load set, without the rules that change nothing.
 SceneLoadSetPtr makeLoadSet(const PXR_NS::UsdStageLoadRules& rules);
+
+// The population mask loadSet stands for: every prim for a null set or one with no mask. Paths
+// that are not absolute prim paths are left out.
+PXR_NS::UsdStagePopulationMask toPopulationMask(const SceneLoadSet* loadSet);
+
+// The identifiers of the layers loadSet mutes, none for a null set.
+std::vector<std::string> toMuteList(const SceneLoadSet* loadSet);
+
+/**
+ * @brief The identifiers of the non-anonymous layers stage composes, as muting matches them, sorted
+ * and without repeats. Its session layer is left out, as are the layers it mutes, which it no
+ * longer composes. When owners is given it gets, for each, the fully qualified name of the node
+ * getLayerOwner() records as its author, or an empty string.
+ **/
+std::vector<std::string> getMutableLayers(const PXR_NS::UsdStageRefPtr& stage,
+                                          std::vector<std::string>* owners = nullptr);
+
+/**
+ * @brief The names of the variant sets on stage's populated, loaded, active and defined prims,
+ * sorted and without repeats. Stops, returning what it found, once cancelled turns true.
+ **/
+std::vector<std::string> getVariantSetNames(const PXR_NS::UsdStageRefPtr& stage,
+                                            const std::function<bool()>& cancelled = std::function<bool()>());
+
+/**
+ * @brief Whether layer holds only variant fallback selections: a stage's own fallback layer, or a
+ * node layer markFallbackLayer() tagged. Its selections are no authored opinion to
+ * applyVariantFallbacks() and USDConfigureStage, so a later fallback replaces or withdraws them.
+ **/
+bool isFallbackLayer(const PXR_NS::SdfLayerHandle& layer);
+
+/**
+ * @brief Tags layer so isFallbackLayer() holds for it, a written copy included.
+ **/
+void markFallbackLayer(const PXR_NS::SdfLayerHandle& layer);
+
+// The variant selections applyVariantFallbacks() authored, by prim and variant set.
+typedef std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> VariantFallbackSelections;
+
+/**
+ * @brief Makes layer, a layer stage composes stronger than any other opinion it reads, select for
+ * each prim at or below roots the first variant of fallbacks that the prim's variant set has, for
+ * each set the prim has no selection for in the rest of its composition, isFallbackLayer() layers
+ * left out. Only populated, loaded,
+ * active and defined prims count, and instance proxies do not. *authored holds what earlier calls
+ * authored there: a selection that another opinion now makes, that is no longer wanted, or whose
+ * prim left the stage is withdrawn, and what the call authors is added. A selection that brings in
+ * prims with variant sets of their own walks those too. Returns whether layer changed.
+ **/
+bool applyVariantFallbacks(const PXR_NS::UsdStageRefPtr& stage,
+                           const PXR_NS::SdfLayerRefPtr& layer,
+                           const SceneLoadSet::VariantFallbacks& fallbacks,
+                           const PXR_NS::SdfPathVector& roots,
+                           VariantFallbackSelections* authored);
 
 /**
  * @brief prefixes (PrimSelector::Reach::prefixes), each replaced by the outermost prim above it
@@ -944,6 +1263,143 @@ void flattenPropertyInto(const PXR_NS::UsdStageRefPtr& definition,
 std::string exportDefinitionText(const PXR_NS::UsdStageRefPtr& definition);
 
 /**
+ * @brief The stage time codes diffPrim() compares animated values at. With a range, both its ends
+ * and the sample times either side authors within it are added to timeCodes. With no range and no
+ * time codes, only default values are compared.
+ **/
+struct SceneDiffTimes {
+    bool hasRange = false;
+    double firstTimeCode = 0.;
+    double lastTimeCode = 0.;
+    std::vector<double> timeCodes;
+};
+
+/**
+ * @brief How prim B differs from prim A, as diffPrim() finds it.
+ **/
+struct ScenePrimDiff {
+    enum Kind {
+        eAdded,
+        eRemoved,
+        eChanged
+    };
+
+    struct Entry {
+        // A property name, or empty for the prim itself.
+        std::string name;
+        Kind kind = eChanged;
+        // Empty when the whole prim or property is added or removed. Otherwise what differs:
+        // "typeName", "specifier" or "active" of the prim, "propertyType" when one side's property
+        // is an attribute and the other's a relationship, "default", "timeSamples", "targets",
+        // "connections", or a metadata key of the prim or the property (such as "kind" or
+        // "interpolation"). Added and removed metadata are authored on one side only. diffStages()
+        // adds "primOrder" when the order of the prim's children differs.
+        std::string field;
+        // For "timeSamples", the earliest compared time code at which the values differ.
+        double timeCode = 0.;
+    };
+
+    bool presentA = false;
+    bool presentB = false;
+    // Prim entries first, then property entries by name, each field once.
+    std::vector<Entry> entries;
+};
+
+/**
+ * @brief Compares the composed prim at pathB of stageB with the one at pathA of stageA: presence,
+ * type, specifier, active, metadata, and each property (schema properties included) by type,
+ * default value, values at times, relationship targets, attribute connections and metadata.
+ * Composition arcs are compared through the values they compose, not as fields. "apiSchemas" is
+ * reported only when the applied schemas differ, not when the same ones are authored in another
+ * list-op form. A prim on one side only gives one added or removed entry and nothing about its
+ * properties. A null stage holds no prim. Values are compared with VtValue equality, exactly: no
+ * tolerance for floating values, and a NaN never equals itself. With compareAttributeValues
+ * false, attributes are compared by type, connections and metadata only, never giving "default"
+ * or "timeSamples", and times is unused. Fails, leaving diff empty, when a path is not a prim
+ * path. Never loads a payload. Caller holds both stages' locks.
+ **/
+bool diffPrim(const PXR_NS::UsdStageRefPtr& stageA,
+              const std::string& pathA,
+              const PXR_NS::UsdStageRefPtr& stageB,
+              const std::string& pathB,
+              const SceneDiffTimes& times,
+              ScenePrimDiff* diff,
+              bool compareAttributeValues = true);
+
+/**
+ * @brief How a Layer stage differs from a Base stage, as diffStages() finds it: A is Base and B
+ * is Layer in each prim's diff.
+ **/
+struct SceneStageDiff {
+    struct Prim {
+        // The prim's path, or "/" for the pseudo-root, whose only entry is "primOrder".
+        std::string path;
+        ScenePrimDiff diff;
+    };
+
+    // The stage metadata that differs, of "upAxis", "metersPerUnit", "timeCodesPerSecond",
+    // "defaultPrim" and "renderSettingsPrimPath".
+    std::vector<std::string> stageFields;
+    // The prims with entries, parents before their children. A prim on one side only is listed
+    // alone, without its descendants.
+    std::vector<Prim> prims;
+
+    bool empty() const
+    {
+        return stageFields.empty() && prims.empty();
+    }
+};
+
+/**
+ * @brief Compares the composed Layer stage with the composed Base stage, prim by prim with
+ * diffPrim(), walking both together from the pseudo-root, instance proxies included: each prim's
+ * children in Layer's order, then the ones only Base has. Differs from diffPrim() in that:
+ * - A prim inactive on one side and absent on the other is no difference, since a removal is
+ *   written as a deactivation; the children of a prim inactive in Layer are not compared.
+ * - Instancing is compared through what the instance proxies hold, so the "instanceable" field is
+ *   left out. Instances of the same pair of prototypes are compared once.
+ * - A "primOrder" entry is added on a prim (or "/") when Layer's children are not in the order
+ *   Base's are followed by the ones only Layer has. Prims inactive on one side and absent on the
+ *   other are left out of that order.
+ * Calls aborted, when set, once per prim, and returns false as soon as it returns true. Fails when
+ * a stage is null. Never loads a payload. Caller holds both stages' locks.
+ **/
+bool diffStages(const PXR_NS::UsdStageRefPtr& base,
+                const PXR_NS::UsdStageRefPtr& layer,
+                const SceneDiffTimes& times,
+                const std::function<bool()>& aborted,
+                SceneStageDiff* diff);
+
+/**
+ * @brief Authors on layer the opinions that, laid over base as its strongest layer, reproduce
+ * layerStage where diff (from diffStages(base, layerStage, times, ...)) finds them different:
+ * - a prim only in Layer as a def subtree with its type, metadata, authored properties and
+ *   children flattened from Layer's composed prims, instance proxies included;
+ * - a prim only in Base as an over with active = false;
+ * - an attribute only in Base as a value block, a relationship only in Base as an explicit empty
+ *   target list, unless Base authors no opinion on it;
+ * - changed fields from Layer: the default when it differs, and the values at the compared times
+ *   (as diffPrim() picks them, or every authored sample time when times compare defaults only)
+ *   when either side is animated; targets and connections as explicit lists; applied API
+ *   schemas as an explicit list; "primOrder" as Layer's full order of children;
+ * - instanceable = false on every Base instance a written prim lies in, with a warning naming it;
+ * - the differing stage metadata, from Layer.
+ * Appends a warning "<field> on <path> cannot be removed by a layer" for metadata only Base
+ * authors (and dictionary keys only Base has), a type name or def specifier Layer lacks, and a
+ * property that is an attribute on one side and a relationship on the other. Stage metadata only
+ * applies when layer is the stage's root layer. Calls aborted, when set, once per prim written,
+ * and returns false as soon as it returns true, leaving layer partly written. Fails when a stage or
+ * layer is null. Caller holds both stages' locks.
+ **/
+bool authorDelta(const PXR_NS::UsdStageRefPtr& base,
+                 const PXR_NS::UsdStageRefPtr& layerStage,
+                 const SceneStageDiff& diff,
+                 const SceneDiffTimes& times,
+                 const PXR_NS::SdfLayerRefPtr& layer,
+                 std::vector<std::string>* warnings,
+                 const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
  * @brief The node whose layer holds the opinion attribute resolves to at time: the strongest spec
  * with a default value, time samples or a spline. Null when no recorded layer holds it, a file
  * read in by a node or a schema fallback; *layerIdentifier is then that spec's layer, or empty
@@ -1066,7 +1522,8 @@ enum SceneValueSource {
     eSceneValueSourceDefault,
     eSceneValueSourceTimeSamples,
     eSceneValueSourceValueClips,
-    eSceneValueSourceSpline
+    eSceneValueSourceSpline,
+    eSceneValueSourceComputed
 };
 
 struct ScenePrimAttribute {
@@ -1074,6 +1531,46 @@ struct ScenePrimAttribute {
     PXR_NS::VtValue value;
     SceneValueSource source = eSceneValueSourceNone;
     SceneAuthor author;
+    // An authored None, as a default or as a time sample, which hides every weaker opinion. A
+    // schema fallback can still give the value.
+    bool blocked = false;
+};
+
+enum SceneComputedValue {
+    eSceneComputedWorldTransform,
+    eSceneComputedLocalTransform,
+    eSceneComputedVisibility,
+    eSceneComputedPurpose,
+    eSceneComputedMaterialAllPurposes,
+    eSceneComputedMaterialPreview
+};
+
+struct SceneComputedBounds {
+    // Empty when the prim holds no geometry.
+    PXR_NS::GfRange3d world;
+    PXR_NS::GfRange3d local;
+    // Left out what sits below payloads that are not loaded.
+    bool loadedPrimsOnly = false;
+};
+
+struct SceneTimeSample {
+    double frame = 0.;
+    double timeCode = 0.;
+    PXR_NS::VtValue value;
+    SceneValueSource source = eSceneValueSourceNone;
+};
+
+struct SceneLayerStackRow {
+    int depth = 0;
+    // A row heading one arc's layer stack, which names no layer itself.
+    bool isArc = false;
+    ScenePrimArc::Type arcType = ScenePrimArc::eRoot;
+    std::string arcTarget;
+    std::string layerIdentifier;
+    NodePtr owner;
+    double offset = 0.;
+    double scale = 1.;
+    bool holdsSpec = false;
 };
 
 struct ScenePrimRelationship {
@@ -1113,6 +1610,60 @@ bool readAttribute(const SceneStage& stage,
 std::vector<std::string> getRelationshipNames(const SceneStage& stage,
                                               const std::string& primPath);
 
+/**
+ * @brief What USD derives for the prim at primPath rather than reads from an attribute: its
+ * transforms, its inherited visibility and purpose, and the material bound to it. The value is a
+ * GfMatrix4d, a TfToken, or the material's path as a string (empty when none is bound). Returns
+ * false for a value the prim cannot have: transforms need an xformable prim, the rest an imageable
+ * one. Bounds are computeBounds()'s.
+ **/
+bool readComputed(const SceneStage& stage,
+                  const std::string& primPath,
+                  double frame,
+                  double framesPerSecond,
+                  SceneComputedValue which,
+                  ScenePrimAttribute* attribute);
+
+// Whether computeBounds() can find geometry for the prim at primPath, without computing anything.
+bool mayHaveBounds(const SceneStage& stage,
+                   const std::string& primPath);
+
+/**
+ * @brief The bounds of the prim at primPath over the default and render purposes, in world space
+ * and in its own space, at timeCode. Never loads a payload. A bound walks every prim below, so a
+ * caller runs this on a stage no one waits for, such as a SceneQueryPool lease, rather than under
+ * a viewer's lock. Polls cancelled between subtrees and returns false once it is set; leaves the
+ * ranges empty for a prim that is not xformable or holds no geometry.
+ **/
+bool computeBounds(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::string& primPath,
+                   double timeCode,
+                   const std::function<bool()>& cancelled,
+                   SceneComputedBounds* bounds);
+
+/**
+ * @brief Splits a GfMatrix4d value into translate, rotate (XYZ, in degrees) and scale, each a
+ * GfVec3d. False when value holds no matrix. A singular matrix, such as one scaled to zero on an
+ * axis, has no rotation to extract: rotate and scale are then left empty.
+ **/
+bool decomposeTransform(const PXR_NS::VtValue& value,
+                        PXR_NS::VtValue* translate,
+                        PXR_NS::VtValue* rotate,
+                        PXR_NS::VtValue* scale);
+
+// The stage time codes of the attribute's samples, value clips included, earliest first.
+std::vector<double> getTimeSampleCodes(const SceneStage& stage,
+                                       const std::string& primPath,
+                                       const std::string& name);
+
+// The samples at timeCodes, which a caller passes a slice at a time so each read stays short.
+bool readTimeSamples(const SceneStage& stage,
+                     const std::string& primPath,
+                     const std::string& name,
+                     const std::vector<double>& timeCodes,
+                     double framesPerSecond,
+                     std::vector<SceneTimeSample>* samples);
+
 bool readRelationship(const SceneStage& stage,
                       const std::string& primPath,
                       const std::string& name,
@@ -1122,9 +1673,42 @@ bool readMetadata(const SceneStage& stage,
                   const std::string& primPath,
                   ScenePrimMetadata* metadata);
 
+bool readPropertyMetadata(const SceneStage& stage,
+                          const std::string& primPath,
+                          const std::string& name,
+                          ScenePrimMetadata* metadata);
+
 bool getPrimComposition(const SceneStage& stage,
                         const std::string& primPath,
                         ScenePrimComposition* composition);
+
+/**
+ * @brief The stage's layer stack as rows of a tree, strongest first: the session layer, then the
+ * root layer, each followed by the sublayers nested under it, as composition used them (muted
+ * layers left out). A layer holding a spec for the prim at primPath is marked; primPath may be
+ * empty.
+ **/
+void getStageLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                            const std::string& primPath,
+                            std::vector<SceneLayerStackRow>* rows);
+
+void getStageLayerStackRows(const SceneStage& stage,
+                            const std::string& primPath,
+                            std::vector<SceneLayerStackRow>* rows);
+
+/**
+ * @brief The layers each arc of the prim at primPath brings in, strongest first: per arc a header
+ * row and then that arc's layer stack, an arc whose layer stack an earlier one already listed left
+ * out. An instance proxy's arcs are its prototype's. Runs one composition query, which a caller
+ * should not repeat per arc.
+ **/
+void getArcLayerStackRows(const PXR_NS::UsdStageRefPtr& stage,
+                          const std::string& primPath,
+                          std::vector<SceneLayerStackRow>* rows);
+
+void getArcLayerStackRows(const SceneStage& stage,
+                          const std::string& primPath,
+                          std::vector<SceneLayerStackRow>* rows);
 
 bool getPrimOpinions(const SceneStage& stage,
                      const std::string& primPath,
@@ -1160,6 +1744,49 @@ ScenePrimElements readPrimElements(const ScenePrimElementsStageReader& readStage
 
 // One address per layer, to tell whether two reads got the same layers.
 std::vector<const void*> getLayerIdentities(const std::vector<PXR_NS::SdfLayerRefPtr>& layers);
+
+// Whether prim is a light: it has UsdLuxLightAPI, which mesh lights take through MeshLightAPI.
+bool isLight(const PXR_NS::UsdPrim& prim);
+
+// The entries of a node's model kind menu, in the order kindChoices() lists them.
+enum KindChoiceEnum {
+    eKindChoiceNone = 0,
+    eKindChoiceAssembly,
+    eKindChoiceGroup,
+    eKindChoiceComponent,
+    eKindChoiceSubcomponent
+};
+
+// The model kind menu entries, by KindChoiceEnum: None, then the kinds from the top of the model hierarchy down.
+std::vector<ChoiceOption> kindChoices();
+
+// The kind KindChoiceEnum choice stands for; empty for None or a value out of range.
+PXR_NS::TfToken kindChoiceToken(int choice);
+
+// The entries of a node's parent prim type menu, in the order parentTypeChoices() lists them.
+enum ParentTypeChoiceEnum {
+    eParentTypeChoiceXform = 0,
+    eParentTypeChoiceScope,
+    eParentTypeChoiceNone
+};
+
+std::vector<ChoiceOption> parentTypeChoices();
+
+// The schema type name ParentTypeChoiceEnum choice stands for; empty for None, a typeless prim.
+std::string parentTypeName(int choice);
+
+// A parent prim a node authors, and how.
+struct AuthoredParent {
+    PXR_NS::SdfPath path;
+    PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierDef;
+    std::string typeName;
+    PXR_NS::TfToken kind;
+};
+
+// Authors each of parents into layer, in order. False with *error set when USD cannot author one.
+bool authorParents(const PXR_NS::SdfLayerRefPtr& layer,
+                   const std::vector<AuthoredParent>& parents,
+                   std::string* error);
 } // namespace SceneOps
 
 NATRON_NAMESPACE_EXIT

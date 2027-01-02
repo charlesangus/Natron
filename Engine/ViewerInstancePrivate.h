@@ -691,6 +691,7 @@ public:
         KnobLayerSelectWPtr layer;
         KnobChannelSelectWPtr alphaChannel;
         KnobIntWPtr inputs[2]; // input numbers, -1 for none
+        KnobStringWPtr snapshots[2]; // catalogue entry ids, empty for none
         KnobStringWPtr lockedInputs[10]; // script names in this viewer's collection, empty for none
         KnobStringWPtr owner;
         KnobChoiceWPtr operation;
@@ -711,6 +712,7 @@ public:
         KnobBoolWPtr enableDownscale;
         KnobChoiceWPtr downscaleLevel;
         KnobBoolWPtr renderEverything;
+        KnobBoolWPtr enableRenderRegion;
         KnobIntWPtr maxSamples; // 0: the render delegate's own count
         KnobBoolWPtr refinementPaused;
         KnobBoolWPtr polygonBudget;

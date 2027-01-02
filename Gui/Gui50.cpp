@@ -678,6 +678,8 @@ Gui::keyPressEvent(QKeyEvent* e)
         connectAInput(8);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerToInput10, modifiers, key)) {
         connectAInput(9);
+    } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueToggle, modifiers, key)) {
+        toggleRenderCatalogueView(getNodeGraph()->getLastSelectedViewer());
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput1, modifiers, key)) {
         connectBInput(0);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput2, modifiers, key)) {

@@ -38,6 +38,7 @@
 
 #include <embree4/rtcore.h>
 
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -217,6 +218,23 @@ registerUtilitySceneIndexPlugins()
                                                                             nullptr,
                                                                             0,
                                                                             HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+}
+
+void
+registerPathTracerLightLinking()
+{
+    // At the end of the phase, so that the prims other scene indices drop, add or tessellate are
+    // settled before the links are resolved against them.
+    for (const char* renderer : { kRenderDelegateCyclesDisplayName, "Moonray" }) {
+        HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
+            renderer,
+            [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& inputScene, const HdContainerDataSourceHandle& /*inputArgs*/) -> HdSceneIndexBaseRefPtr {
+                return HdsiLightLinkingSceneIndex::New(inputScene, nullptr);
+            },
+            HdContainerDataSourceHandle(),
+            0,
+            HdSceneIndexPluginRegistry::InsertionOrderAtEnd);
+    }
 }
 
 NATRON_NAMESPACE_EXIT

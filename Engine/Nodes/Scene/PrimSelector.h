@@ -60,6 +60,18 @@ public:
                 const QString& label,
                 const QString& purpose);
 
+    /**
+     * @brief The knob create() makes, set up the same way but not added to a page, for a caller
+     * that places it itself (AuthoredKnobSet::add()).
+     **/
+    KnobStringPtr createDetached(KnobHolder* holder,
+                                 const std::string& scriptName,
+                                 const QString& label,
+                                 const QString& purpose);
+
+    // The explanation of the expression syntax create() ends the tooltip with.
+    static QString getSyntaxToolTip();
+
     KnobStringPtr getKnob() const;
 
     // The knob's value, or empty before create().
@@ -82,13 +94,16 @@ public:
         // Whether the expression is a union of plain prim paths, which then are in literals.
         bool literalOnly = false;
         std::vector<std::string> literals;
+        // Whether the expression references a collection, whose members only the stage knows.
+        bool references = false;
     };
 
     /**
      * @brief Where expression can select prims, from its text alone: no prim outside every one of
      * the prefixes is ever selected. The patterns a difference takes away add no prefix; an
      * expression holding a complement, or a pattern such as //*Light*, reaches everywhere. A
-     * union of plain paths selects those paths wherever they exist, so it needs no query. Returns
+     * union of plain paths selects those paths wherever they exist, so it needs no query. A
+     * collection reference reaches everywhere, since the collection can hold any prim. Returns
      * false with *errorMessage set when expression does not parse.
      **/
     static bool getReach(const std::string& expression,

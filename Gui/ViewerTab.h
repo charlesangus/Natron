@@ -497,6 +497,28 @@ public:
 
     void getActiveInputs(int* a, int* b) const;
 
+    /**
+     * @brief Shows catalogue snapshots as the A and B sides in one undoable edit. An empty id leaves
+     * that side as it is. Setting B turns the wipe on when no operator is chosen.
+     **/
+    void setSnapshotSides(const std::string& a, const std::string& b);
+
+    // Shows nothing on the B side, input or snapshot.
+    void stopComparing();
+
+    /**
+     * @brief Stops showing a catalogue snapshot on side (0 for A, 1 for B, -1 for both) in one
+     * undoable edit. For both sides the compositing operator, a wipe say, is turned off too, so
+     * the viewer shows the live input alone.
+     **/
+    void showLiveInput(int side);
+
+    /**
+     * @brief Shows input inputNb on a side as setActiveInputAndRefresh() does. The snapshot that
+     * side stops showing is cleared as an undoable edit first.
+     **/
+    void showActiveInput(int inputNb, bool isASide);
+
     void setViewerPaused(bool paused, bool allInputs);
 
     void toggleViewerPauseMode(bool allInputs);
@@ -706,6 +728,8 @@ private Q_SLOTS:
 
     void onRenderEverythingButtonClicked(bool on);
 
+    void onRenderRegionButtonClicked(bool on);
+
     // Shows the 3D view's bars as the view kind and the user's bar flags ask, and the top bar's
     // progressive controls only for a progressive renderer.
     void refreshSceneRenderRow();
@@ -799,6 +823,11 @@ private:
     // The input index whose menu entry reads text, -1 for none.
     int inputForMenuIndex(int menuIndex) const;
     int menuIndexForInput(int inputNb) const;
+    // The catalogue snapshots follow the inputs in the A/B menus.
+    std::string snapshotForMenuIndex(int menuIndex) const;
+    int menuIndexForSnapshot(const std::string& entryId) const;
+    void bindCatalogueMenus();
+    void refreshSnapshotMenuEntries();
     void rebuildInputMenus();
 
     // Gives the scene viewport the menus' display and view, as the GL viewer has them.

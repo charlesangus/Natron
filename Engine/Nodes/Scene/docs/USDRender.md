@@ -265,6 +265,14 @@ The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 - `adjustPixelAspectRatio` is not supported. The node renders with
   `expandAperture` and shows a warning.
 
+The prim's Data Window (`dataWindowNDC`) limits the render to that part of
+the frame. The output's region of definition is the window in pixels, inside
+the full format, which stays the output format. Values outside 0 to 1 render
+overscan, so the region of definition then grows past the format. Fractional
+edges round outward to whole pixels, and an empty or inverted window shows the
+error "Data Window is empty". A windowed render equals a crop of the full
+render.
+
 If the scene has no active prim and Settings Prim is Stage Default, the scene's
 first camera renders the project's format, and the node shows a warning that
 says so. The renderer is then the Renderer knob's choice, or Natron Utility on
@@ -284,6 +292,16 @@ prims of those USD purposes are drawn; prims of the default purpose always are.
 With Render Purpose and Proxy Purpose both on, both are drawn. Natron Utility
 only rebuilds its list of instances for a change here: geometry already built
 for a purpose is kept while that purpose is off.
+
+Render To Catalogue (`renderToCatalogue`) renders the current frame and view
+into a new entry of the render catalogue, with no Write node. It renders at
+full resolution, with every layer, to the final samples, in the background.
+While it renders, the entry shows that it is rendering, and Stop Rendering on
+the entry stops it, leaving the entry with no image. The entry keeps the graph
+as it was when the button was pressed. Pressing again while a render runs
+starts another entry. Pressing it never renders the viewers again. If the
+renderer cannot render here (it is not installed, or the Settings Prim names
+no render settings prim), no entry is added and the node shows the error.
 
 The output has three layers, and a fourth with the renderers other than Storm
 and Natron Utility:

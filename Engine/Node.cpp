@@ -136,6 +136,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
 
 #include "Serialization/NodeSerialization.h"
 #include "Serialization/Ops/GraphOp.h"
@@ -1955,7 +1956,7 @@ Node::getHashInputs(HashInputs* inputs) const
         int activeInput[2];
         isViewer->getActiveInputs(activeInput[0], activeInput[1]);
         for (int i = 0; i < 2; ++i) {
-            inputs->bySlot.push_back(std::make_pair(activeInput[i], getInput(activeInput[i])));
+            inputs->bySlot.push_back(std::make_pair(activeInput[i], isViewer->getActiveInputNode(activeInput[i])));
         }
         appendMetadataSources(&inputs->metadataSources, NULL);
 
@@ -4107,6 +4108,7 @@ Node::quitAnyProcessing_non_blocking()
         _imp->effect->quitBackgroundWork(false);
         OverlayMapFetch::abortFetches(_imp->effect.get(), false);
     }
+    SceneCaches::abortExpressionQueriesReading(this);
 
     //If this effect has a RenderEngine, make sure it is finished
     const RenderEnginePtr engine = _imp->renderEngine();
@@ -4152,6 +4154,7 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
         // owned by it or reading it directly; none may still run on the graph while a node leaves it.
         OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true, _imp->effect.get());
     }
+    SceneCaches::abortExpressionQueriesReading(this);
 
     {
         QMutexLocker k(&_imp->nodeIsDequeuingMutex);
@@ -6605,6 +6608,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
+    // A deleted node is only deactivated, and a query reading it would keep it, and anything
+    // waiting for queries, busy until the query ends.
+    SceneCaches::abortExpressionQueriesReading(this);
     OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false, _imp->effect.get());
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);

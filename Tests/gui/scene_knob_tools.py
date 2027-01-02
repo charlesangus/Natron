@@ -156,6 +156,14 @@ try:
         value = v.property("natronSceneSelection") if v is not None else None
         return sorted(str(p) for p in value) if value else []
 
+    def ancestor_of_class(widget, name):
+        w = widget
+        while w is not None:
+            if w.metaObject().className().split("::")[-1] == name:
+                return w
+            w = w.parentWidget()
+        return None
+
     def panel_tree():
         panels = widgets_of("SceneGraphPanel")
         try:
@@ -282,9 +290,16 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows the scene")
+        # The default layout has no Scene Graph pane, and a hidden panel lists nothing.
+        home = ancestor_of_class(view(), "TabWidget")
+        require(home is not None, "the scene view is in a pane")
+        split = app.getTabWidget(home.objectName()).splitHorizontally()
+        require(split is not None, "split the viewer's pane")
+        require(app.moveTab("sceneGraph", split), "move the Scene Graph panel beside the viewer")
+        split = None
         ok = yield ("until", lambda: panel_tree() is not None, POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel's tree exists")
-        ok = yield ("until", lambda: bool(world_children(panel_tree())), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: {BOX, BALL, CAM} <= set(world_children(panel_tree())), POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel lists the scene")
         ok = yield ("until", lambda: len(tools_menus()) == 1, POLL_TIMEOUT_S)
         require(ok, "the Prim Pattern field has a selection menu")

@@ -85,8 +85,9 @@ bool utilitySamePointMotion(const std::shared_ptr<const UtilityScene::PointMotio
 bool utilitySameTransformMotion(const std::shared_ptr<const UtilityScene::TransformMotion>& a,
                                 const std::shared_ptr<const UtilityScene::TransformMotion>& b);
 
-// The prim's light- and shadow-link categories and its instancer's, which the light-linking scene index puts
-// on the instancer for an instanced prim.
+// The prim's light- and shadow-link categories and those of its outermost instancer, which has some when it is
+// a point instancer. An instancer inside a prototype has a path no link can name, which "everything except the
+// outer instance" matches, so its categories would light what the link excludes.
 PXR_NS::TfTokenVector utilityPrimCategories(PXR_NS::HdSceneDelegate* sceneDelegate,
                                             const PXR_NS::SdfPath& id,
                                             const PXR_NS::SdfPath& instancerId);

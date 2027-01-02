@@ -393,6 +393,15 @@ public:
     bool waitForReloads(int timeoutMs = 60000);
 
     /**
+     * @brief Processes events until the scene reads that expressions started on the main thread
+     * have finished and their knobs have refreshed, or until timeoutMs milliseconds have passed
+     * (no limit when negative). Returns whether none is still running. An expression evaluated
+     * on the main thread does not wait for a scene read: it uses the read's default until the read
+     * is done, so a script calls this before getting a knob whose expression reads a scene.
+     **/
+    bool waitForSceneQueries(int timeoutMs = 60000);
+
+    /**
      * @brief Runs the overlay warp bench of Engine/OverlayWarpBench.h in this app's project, which
      * it resets, printing its OVERLAY_WARP_BENCH lines on stdout. With full, every approach is
      * timed within a budget at 1, 100 and 500 shapes; otherwise each runs once over a single shape.

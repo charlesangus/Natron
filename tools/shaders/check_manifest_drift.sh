@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regenerates the Cycles and MoonRay shader manifests from the renderers installed in the dev image
-# and fails, naming each node and attribute that changed, when they differ from the committed
+# Regenerates the Cycles and MoonRay shader manifests and the MoonRay light-filter manifest from the
+# renderers installed in the dev image and fails, naming each node and attribute that changed, when they differ from the committed
 # manifests, or when they fail tools/shaders/check_manifest.py. The dev image's workflow
 # (.github/workflows/dev-image.yml) runs it in every newly built image before pushing it, with this
 # checkout mounted, so a renderer upgrade cannot change shaders unnoticed. It can be run in the
@@ -13,7 +13,8 @@
 #   --dump-tool PATH      an already built dump_cycles_manifest, instead of --cycles-source
 #   --hdcycles PATH       the plug-in (default: /usr/local/plugin/usd/hdCycles.so)
 #   --moonray-root DIR    the MoonRay install (default: /opt/moonray)
-#   --only cycles|moonray check one renderer
+#   --only cycles|moonray|preview
+#                         check one renderer (moonray covers its light filters too)
 #   --output-dir DIR      on failure, copy the regenerated manifests here (the workflow uploads it)
 #
 # Regenerating is described in Engine/Nodes/docs/shader-manifest.md.
@@ -52,6 +53,10 @@ if [[ -z "${only}" || "${only}" == "moonray" ]]; then
         --moonray-root "${moonray_root}" --output "${work}/moonray.json"
     python3 "${root}/tools/shaders/check_manifest.py" \
         --diff "${manifest_dir}/moonray.json" "${work}/moonray.json" || status=1
+    python3 "${root}/tools/shaders/generate_moonray_manifest.py" --light-filters \
+        --moonray-root "${moonray_root}" --output "${work}/moonray_lightfilters.json"
+    python3 "${root}/tools/shaders/check_manifest.py" \
+        --diff "${manifest_dir}/moonray_lightfilters.json" "${work}/moonray_lightfilters.json" || status=1
 fi
 
 if [[ -z "${only}" || "${only}" == "preview" ]]; then
@@ -87,6 +92,9 @@ for renderer in cycles moonray preview; do
         cp "${manifest_dir}/${renderer}.json" "${work}/"
     fi
 done
+if [[ ! -f "${work}/moonray_lightfilters.json" ]]; then
+    cp "${manifest_dir}/moonray_lightfilters.json" "${work}/"
+fi
 python3 "${root}/tools/shaders/check_manifest.py" --manifest-dir "${work}" || status=1
 
 if [[ "${status}" -ne 0 ]]; then
@@ -94,7 +102,8 @@ if [[ "${status}" -ne 0 ]]; then
         "(Engine/Nodes/docs/shader-manifest.md) and update the layout tables" >&2
     if [[ -n "${output_dir}" ]]; then
         mkdir -p "${output_dir}"
-        cp "${work}/cycles.json" "${work}/moonray.json" "${work}/preview.json" "${output_dir}/"
+        cp "${work}/cycles.json" "${work}/moonray.json" "${work}/moonray_lightfilters.json" "${work}/preview.json" \
+            "${output_dir}/"
         echo "check_manifest_drift.sh: regenerated manifests written to ${output_dir}" >&2
     fi
 fi

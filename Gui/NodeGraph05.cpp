@@ -163,7 +163,8 @@ idealPositionBehavior(const NodeGuiPtr& node,
 void
 NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
                                      const NodeGuiPtr& selected,
-                                     bool autoConnect)
+                                     bool autoConnect,
+                                     bool connectToSelected)
 {
     BackdropGui* isBd = dynamic_cast<BackdropGui*>(node.get());
 
@@ -254,7 +255,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
 
             placeNode();
             int selectedInput = selectedNodeInternal->getPreferredInputForConnection(createdNodeInternal->getOutputDataKindIfKnown());
-            if (selectedInput != -1) {
+            if (connectToSelected && (selectedInput != -1)) {
                 bool ok = proj->connectNodes(selectedInput, createdNodeInternal, selectedNodeInternal, true);
                 Q_UNUSED(ok);
             }
@@ -283,7 +284,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
 
             placeNode();
             int index = selectedNodeInternal->getPreferredInputForConnection(createdNodeInternal->getOutputDataKindIfKnown());
-            if (index != -1) {
+            if (connectToSelected && (index != -1)) {
                 bool ok = proj->connectNodes(index, createdNodeInternal, selectedNodeInternal, true);
                 Q_UNUSED(ok);
             }
@@ -351,11 +352,11 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
             ///Connect the created node to the selected node
             ///finally we connect the created node to the selected node
             int createdInput = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
-            if (createdInput != -1) {
+            if (connectToSelected && (createdInput != -1)) {
                 ignore_result(connectCreatedToSelection(node, selected, createdInput));
             }
 
-            if (!createdEndsTree && !neverHasOutputPorts(createdNodeInternal)) {
+            if (connectToSelected && !createdEndsTree && !neverHasOutputPorts(createdNodeInternal)) {
                 ///we find all the nodes that were previously connected to the selected node,
                 ///and connect them to the created node instead.
                 std::map<NodePtr, int> outputsConnectedToSelectedNode;
@@ -411,9 +412,11 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
             //Don't pop a dot, it will most likely annoy the user, just fallback on behavior 0
 
             placeNode();
-            int index = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
-            bool ok = proj->connectNodes(index, selectedNodeInternal, createdNodeInternal, true);
-            Q_UNUSED(ok);
+            if (connectToSelected) {
+                int index = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
+                bool ok = proj->connectNodes(index, selectedNodeInternal, createdNodeInternal, true);
+                Q_UNUSED(ok);
+            }
         }
     }
     placeNode();
@@ -433,6 +436,9 @@ NodeGraph::connectLateInputsToSelection(const NodeGuiPtr& node,
     }
     NodePtr createdNodeInternal = node->getNode();
     NodePtr selectedNodeInternal = selected->getNode();
+    if (!createdNodeInternal->getEffectInstance()->acceptsAutoConnectWith(selectedNodeInternal)) {
+        return;
+    }
     int createdInput = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
     if ((createdInput == -1) || createdNodeInternal->getInput(createdInput)) {
         return;

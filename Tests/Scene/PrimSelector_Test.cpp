@@ -136,7 +136,7 @@ TEST(PrimSelector, InvalidExpressionsAreErrorsNamingTheProblem)
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kFixture);
     ASSERT_TRUE(bool(stage));
 
-    for (const char* bad : { "/World/Box &", "/World/(Box", "World/Box", "%/World:things" }) {
+    for (const char* bad : { "/World/Box &", "/World/(Box", "World/Box", "%lights:key" }) {
         std::vector<PXR_NS::SdfPath> paths(1, PXR_NS::SdfPath("/stale"));
         std::string error;
         EXPECT_FALSE(SceneOps::selectPrims(stage, bad, &paths, &error)) << bad;

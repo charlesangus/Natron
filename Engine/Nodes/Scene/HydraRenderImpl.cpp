@@ -131,6 +131,7 @@
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
@@ -3959,8 +3960,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.renderer = renderer;
         entry.rendererName = RenderDelegates::find(renderer, &delegate) ? delegate.displayName : renderer;
     }
+    // A scene whose stage configuration loads only some payloads never reads the others.
+    const SceneLoadSetPtr stageConfig = SceneOps::getStageConfig(request.scene);
+    const bool configLoadsSome = stageConfig && !stageConfig->getEntries().empty();
+    bool created = false;
     if (!entry.stage) {
-        entry.stage.reset(new SceneStage);
+        entry.stage.reset(new SceneStage(configLoadsSome ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll));
         if (!entry.stage->isValid()) {
             _engines.erase(request.owner);
             _engineCount = _engines.size();
@@ -3968,8 +3973,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
 
             return nullptr;
         }
+        created = true;
     }
-    const bool edited = entry.stage->sync(request.scene);
+    bool edited = entry.stage->sync(request.scene);
+    if (created && configLoadsSome) {
+        // After the sync, so that the configuration's rules find the prims they name.
+        edited = entry.stage->applyLoadSet(SceneLoadSetPtr()) || edited;
+    }
     if (edited || rendererChanged) {
         entry.supportWarning.clear();
         entry.supportChecked = false;
@@ -5753,8 +5763,28 @@ namespace {
 } // anon namespace
 
 CameraUtilFraming
+windowFraming(const PixelWindow& window)
+{
+    const GfRect2i data(GfVec2i(0, 0), window.width(), window.height());
+
+    if (!window.isSet() || (window.width() <= 0) || (window.height() <= 0)) {
+        return CameraUtilFraming(data);
+    }
+    // The framing's pixels run down from the image's top row, which is the frame's row y2 - 1.
+    const float left = static_cast<float>(-window.x1);
+    const float top = static_cast<float>(window.y2 - window.frameHeight);
+    const float right = static_cast<float>(window.frameWidth - window.x1);
+    const float bottom = static_cast<float>(window.y2);
+
+    return CameraUtilFraming(GfRange2f(GfVec2f(left, top), GfVec2f(right, bottom)), data);
+}
+
+CameraUtilFraming
 framing(const Request& request)
 {
+    if (request.window.isSet()) {
+        return windowFraming(request.window);
+    }
     const GfRect2i data(GfVec2i(0, 0), request.width, request.height);
     const float left = static_cast<float>(request.overscanLeft);
     const float top = static_cast<float>(request.overscanTop);
@@ -7017,7 +7047,7 @@ contextDescription(std::string* error)
 bool
 ProgressiveRender::View::operator==(const View& other) const
 {
-    return (width == other.width) && (height == other.height) && (time == other.time) && (showRender == other.showRender) && (showProxy == other.showProxy) && (showGuides == other.showGuides) && (headlight == other.headlight) && (frustum.ComputeViewMatrix() == other.frustum.ComputeViewMatrix()) && (frustum.ComputeProjectionMatrix() == other.frustum.ComputeProjectionMatrix()) && (camera == other.camera) && (fit == other.fit) && (pixelAspect == other.pixelAspect);
+    return (width == other.width) && (height == other.height) && (time == other.time) && (showRender == other.showRender) && (showProxy == other.showProxy) && (showGuides == other.showGuides) && (headlight == other.headlight) && (frustum.ComputeViewMatrix() == other.frustum.ComputeViewMatrix()) && (frustum.ComputeProjectionMatrix() == other.frustum.ComputeProjectionMatrix()) && (camera == other.camera) && (fit == other.fit) && (pixelAspect == other.pixelAspect) && (window.frameWidth == other.window.frameWidth) && (window.frameHeight == other.window.frameHeight) && (window.x1 == other.window.x1) && (window.y1 == other.window.y1) && (window.x2 == other.window.x2) && (window.y2 == other.window.y2);
 }
 
 namespace {
@@ -7154,6 +7184,7 @@ struct ProgressiveRender::Implementation {
     // The colour MaterialX constants are converted into (setMtlxColour()).
     std::shared_ptr<const MtlxColour> mtlxColour;
     bool stopped = false;
+    bool viewHidden = false;
     bool quit = false;
     // A barrier write waits for the worker to park; parkedReport is the report still to make.
     bool parkAsked = false;
@@ -7517,6 +7548,7 @@ struct ProgressiveRender::Implementation {
         const std::size_t pixels = (std::size_t)width * (std::size_t)height;
         out->width = width;
         out->height = height;
+        out->window = v.window;
 #ifdef NATRON_HAVE_GPU
         if (deviceColor.load() && (engineRenderer == kRenderDelegateUtilityId)) {
             HdRenderBuffer* buffer = engine->GetAovRenderBuffer(HdAovTokens->color);
@@ -8055,7 +8087,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         status.active = true;
 
-        if (stopped) {
+        if (stopped || viewHidden) {
             if (!paused) {
                 if (parkPoint(lock)) {
                     continue;
@@ -8074,7 +8106,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 lock.lock();
                 continue;
             }
-            status.stopped = true;
+            status.stopped = stopped;
             status.paused = true;
             if (!quit) {
                 wake.wait(lock);
@@ -8249,6 +8281,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     camera.frustum = v.frustum;
                     camera.width = v.width;
                     camera.height = v.height;
+                    if (v.window.isSet()) {
+                        camera.framing = windowFraming(v.window);
+                    }
                     setEngineCamera(engine.get(), camera, &engineThroughCamera);
                     engineView = v;
                     engineHasView = true;
@@ -8824,6 +8859,18 @@ ProgressiveRender::resume()
     std::lock_guard<std::mutex> l(_imp->mutex);
 
     _imp->stopped = false;
+    _imp->wake.notify_all();
+}
+
+void
+ProgressiveRender::setViewHidden(bool hidden)
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    if (_imp->viewHidden == hidden) {
+        return;
+    }
+    _imp->viewHidden = hidden;
     _imp->wake.notify_all();
 }
 

@@ -503,3 +503,24 @@ if(NATRON_CYCLES_BUNDLED)
         endif()
     endforeach()
 endif()
+
+# The light-link, light-filter, light-feature and geometry-light suites measure every bundled delegate, and a
+# delegate skipped silently would go untested.
+set(_natron_light_link_env "NATRON_TEST_REQUIRE_GL=1")
+if(NATRON_CYCLES_BUNDLED)
+    list(APPEND _natron_light_link_env "NATRON_TEST_REQUIRE_CYCLES=1")
+endif()
+if(NATRON_MOONRAY_BUNDLED)
+    list(APPEND _natron_light_link_env "NATRON_TEST_REQUIRE_MOONRAY=1")
+endif()
+foreach(_suite IN ITEMS
+        USDLightLinkDelegatesPart1 USDLightLinkDelegatesPart2
+        USDLightFilterDelegatesPart1 USDLightFilterDelegatesPart2
+        DelegateLightFeaturesPart1 DelegateLightFeaturesPart2 DelegateLightFeaturesPart3
+        USDGeometryLightDelegatesPart1 USDGeometryLightDelegatesPart2 USDGeometryLightDelegatesPart3)
+    if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
+        message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
+                            "update the suite name or it would silently lose its properties.")
+    endif()
+    set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "${_natron_light_link_env}")
+endforeach()

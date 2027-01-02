@@ -106,8 +106,9 @@ public:
               bool* stopped = nullptr);
 
     /**
-     * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers and
-     * metadata already, and no lens is to be resolved again. Takes no lock of the stage's and edits nothing.
+     * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers,
+     * metadata and stage configuration already, and no lens is to be resolved again. Takes no
+     * lock of the stage's and edits nothing.
      **/
     bool isSyncedTo(const ScenePayload& payload) const;
 
@@ -192,6 +193,18 @@ public:
      * it stay loaded, and a root with none below it unloads nothing.
      **/
     void requestUnloadBelowKind(const PXR_NS::SdfPathVector& roots, const PXR_NS::TfToken& kind);
+
+    /**
+     * @brief Asks for masks to replace the stage's on the next serviceLoads(), which applies them
+     * in a batch of their own, before any pending load, as applyMasks() does. Never touches the
+     * stage. A later request replaces an earlier one not yet serviced, and a batch preparing
+     * masks commits nothing once a newer request comes. The cancels leave it pending, as it loads
+     * nothing.
+     **/
+    void requestMasks(const SceneLoadSet::Masks& masks);
+
+    // Whether requestMasks() asked for masks no serviceLoads() has applied yet.
+    bool hasPendingMasks() const;
 
     /**
      * @brief Drops the requests no serviceLoads() has taken yet. A batch being serviced commits what
@@ -298,15 +311,16 @@ public:
                       const LoadPreparer& prepare);
 
     /**
-     * @brief The payloads the stage includes, as a load set. Reads the stage, so it is serialized
-     * as any read of getStage() is.
+     * @brief The payloads the stage includes, as a load set, with the masks it applies. Reads the
+     * stage, so it is serialized as any read of getStage() is.
      **/
     SceneLoadSetPtr getLoadSet() const;
 
     /**
      * @brief Makes the stage include the payloads of loadSet, every one for a null set, with no
-     * load request involved. Returns whether anything was loaded or unloaded. For stages nothing
-     * requests loads on, such as query stages.
+     * load request involved, and apply its masks, both within the payload's stage configuration
+     * (SceneLoadSet::configure()). Returns whether anything was loaded, unloaded, populated, muted
+     * or selected. For stages nothing requests loads on, such as query stages.
      *
      * stop is asked between the load edits; when it answers true the rest is left unapplied,
      * *stopped (when given) is set, and getAppliedLoadSet() is the load set the stage holds.
@@ -315,7 +329,18 @@ public:
                       const std::function<bool()>& stop = std::function<bool()>(),
                       bool* stopped = nullptr);
 
-    // The set the last applyLoadSet() applied, or held when it was stopped; null before any.
+    /**
+     * @brief Makes the stage populate only the prims of masks' population mask, mute its layers
+     * and select its variant fallbacks, leaving the payloads it includes as they are. Returns
+     * whether the stage changed. Edits the stage, so it is serialized as any sync() is.
+     **/
+    bool applyMasks(const SceneLoadSet::Masks& masks);
+
+    // The masks the stage applies, the stage configuration's combined with those asked for.
+    const SceneLoadSet::Masks& getMasks() const;
+
+    // The set the last applyLoadSet() was asked for, or the one the stage held when it was
+    // stopped; null before any.
     const SceneLoadSetPtr& getAppliedLoadSet() const;
 
     struct LoadFailure {
@@ -348,6 +373,37 @@ public:
 
 private:
     class OutsideEdits;
+
+    // serviceLoads() for the masks a request left pending, taken as masks.
+    bool serviceMasks(const SceneLoadSet::Masks& masks,
+                      const LockedSection& readLocked,
+                      const LockedSection& writeLocked,
+                      const std::function<bool()>& cancelled,
+                      const LoadPreparer& prepare);
+
+    // Sets the population mask and mutes of masks combined with the stage configuration's and
+    // keeps them for the fallbacks, without selecting any. *rewalk is set when every prim needs
+    // its fallbacks selected again.
+    bool setMasks(const SceneLoadSet::Masks& masks,
+                  bool* rewalk);
+
+    // Applies _config, just changed, under what the stage was asked for. Returns whether the
+    // stage changed.
+    bool applyConfig();
+
+    // Unloads what the payloads loaded on request include outside those _config loads. Returns
+    // whether anything was unloaded.
+    bool applyConfigCeiling();
+
+    // rules, the payloads requests loaded, within those _config loads.
+    SceneLoadSetPtr capToConfig(const SceneLoadSetPtr& rules) const;
+
+    // Selects the variant fallbacks of the prims at or below roots again. Returns whether any
+    // selection changed.
+    bool refreshFallbacks(const PXR_NS::SdfPathVector& roots);
+
+    // What _root sublayers: the fallback selections, the projections, then composed.
+    std::vector<std::string> getRootSubLayers(const std::vector<std::string>& composed) const;
 
     void syncProjections();
 
@@ -390,6 +446,20 @@ private:
     PXR_NS::SdfLayerRefPtr _projections;
     // Of what resolve() last authored into _projections, 0 for nothing.
     U64 _projectionsDigest = 0;
+    // Stronger than _projections once a variant fallback is first set, and kept from then on:
+    // the selections refreshFallbacks() authored. Not the session layer, which the stage has none
+    // of, nor _root, whose prims clearPreviewTransforms() wipes.
+    PXR_NS::SdfLayerRefPtr _fallbacks;
+    std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> _fallbackSelections;
+    SceneLoadSet::Masks _masks;
+    // The masks asked for, which _masks combines with _config's.
+    SceneLoadSet::Masks _requestedMasks;
+    // The payload's stage configuration (SceneOps::getStageConfig()), null for none.
+    SceneLoadSetPtr _config;
+    // Whether the payloads the stage includes follow a load set, the initial one or applyLoadSet()'s,
+    // rather than load requests: a load set is applied anew under a new configuration, while the
+    // requested loads can only be cut down to it.
+    bool _loadSetDriven = true;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
     LiveTextureSourceList _projectionLensMaps;
     std::vector<SceneLensMaps::Request> _pendingLensMaps;
@@ -412,6 +482,7 @@ private:
     std::vector<std::string> _composedSubLayerPaths;
     std::vector<LineageLayer> _lineageLayers;
     SceneMetadata _metadata;
+    PXR_NS::VtDictionary _expressionVariables;
     U64 _editCount = 0;
     // After _stage, so that it stops listening before the stage goes.
     std::unique_ptr<OutsideEdits> _outsideEdits;
@@ -433,6 +504,8 @@ private:
     std::map<PXR_NS::SdfPath, KindRequest> _heldKindRequests;
     std::map<PXR_NS::SdfPath, std::string> _loadFailures;
     bool _servicingLoads = false;
+    bool _masksPending = false;
+    SceneLoadSet::Masks _pendingMasks;
     // The loads put off for a stale layer, until SceneTeardown is idle.
     std::map<PXR_NS::SdfPath, PendingLoadEnum> _deferredLoads;
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet> _deferredExclusions;

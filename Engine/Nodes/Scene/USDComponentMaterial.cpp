@@ -1031,6 +1031,11 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
             }
         }
         allTargets.insert(probe.mapping.targets.begin(), probe.mapping.targets.end());
+        for (const std::string& warning : probe.matched.warnings) {
+            if (std::find(unmatched.warnings.begin(), unmatched.warnings.end(), warning) == unmatched.warnings.end()) {
+                unmatched.warnings.push_back(warning);
+            }
+        }
         if (probe.matched.paths.empty()) {
             unmatched.unsearched = std::max(unmatched.unsearched, probe.matched.unsearched);
             continue;
@@ -1113,6 +1118,8 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     }
     if (!matchedAny) {
         warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, unmatched, tr("the look's materials are added but bind nothing").toStdString()));
+    } else if (!unmatched.warnings.empty()) {
+        warnings += QString::fromStdString(SceneNodeAuthoring::describeReferenceWarnings(unmatched));
     }
     warnings += nameFindings.describe();
 

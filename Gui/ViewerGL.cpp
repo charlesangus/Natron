@@ -2361,6 +2361,8 @@ ViewerGL::disconnectInputTexture(int textureIndex, bool clearRoD)
             RectI r(0, 0, 0, 0);
             _imp->infoViewer[textureIndex]->setDataWindow(r);
         }
+        // Emptying B renders nothing new for A, so no upload would repaint the wipe away.
+        update();
     }
     // A failed or black render uploads nothing, yet the edit behind it can leave the line stale.
     _imp->viewerTab->refreshTimelineCacheLineIfStale();
@@ -3989,6 +3991,16 @@ ViewerGL::setDisplayedEdgeMode(int textureIndex,
     assert(qApp && qApp->thread() == QThread::currentThread());
     assert(textureIndex == 0 || textureIndex == 1);
     _imp->displayTextures[textureIndex].edgeMode = mode;
+}
+
+void
+ViewerGL::setDisplayedInputHash(int textureIndex,
+                                U64 hash)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    QMutexLocker l(&_imp->lastRenderedImageMutex);
+    _imp->displayTextures[textureIndex].inputHash = hash;
 }
 
 void
@@ -6222,6 +6234,43 @@ ViewerGL::getLastRenderedImageByMipmapLevel(int textureIndex,
     return ImagePtr();
 }
 
+bool
+ViewerGL::getShownImage(int textureIndex,
+                        ShownImage* result) const
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+
+    if (!getInternalNode()->getNode()->isActivated()) {
+        return false;
+    }
+#ifdef NATRON_HAVE_GPU
+    ViewerHandoff* handoff = _imp->handoff.get();
+#else
+    ViewerHandoff* handoff = NULL;
+#endif
+    QMutexLocker l(&_imp->lastRenderedImageMutex);
+    TextureInfo& info = _imp->displayTextures[textureIndex];
+    if (info.imageOnDemand || (info.mipmapLevel >= info.lastRenderedTiles.size())) {
+        return false;
+    }
+    const ImagePtr shown = lastRenderedTileAt(info, info.mipmapLevel, getInternalNode(), handoff, NULL);
+    if (!shown || (shown->getBitDepth() != eImageBitDepthFloat)) {
+        return false;
+    }
+    result->image = shown;
+    result->format = info.format.toPixelEnclosing(info.mipmapLevel, info.pixelAspectRatio);
+    result->rod = info.rod.toPixelEnclosing(info.mipmapLevel, info.pixelAspectRatio);
+    result->mipmapLevel = info.mipmapLevel;
+    result->pixelAspectRatio = info.pixelAspectRatio;
+    const int samples = _imp->refinementSamples[textureIndex];
+    result->incomplete = (samples >= 0) && (samples < _imp->refinementTarget[textureIndex]);
+    result->time = info.time;
+    result->inputHash = info.inputHash;
+
+    return true;
+}
+
 #ifndef M_LN2
 #define M_LN2       0.693147180559945309417232121458176568  /* loge(2)        */
 #endif
@@ -6452,7 +6501,7 @@ ViewerGL::getViewedNode(int textureIndex,
     int activeInputs[2];
 
     viewer->getActiveInputs(activeInputs[0], activeInputs[1]);
-    EffectInstancePtr viewed = viewer->getInput(activeInputs[textureIndex]);
+    EffectInstancePtr viewed = viewer->getActiveInputEffect(activeInputs[textureIndex]);
     if (viewed) {
         viewed = viewed->getNearestNonDisabled(time);
     }

@@ -29,8 +29,12 @@
 #include <utility>
 #include <vector>
 
+#include <QDir>
+#include <QFile>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
@@ -359,7 +363,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(68), keys.size());
+    ASSERT_EQ(std::size_t(69), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;
@@ -387,8 +391,40 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
                 EXPECT_EQ(bound[i].second, bound[j].second);
                 continue;
             }
+            // The UV view's key handler runs first, so a UV-view-only action may share a key with
+            // Render Region, which the UV view never handles once a UV edit node is active. The
+            // other actions apply in both views, so they stay unambiguous against it.
+            const bool uvI = isViewer3DUVViewOnlyAction(bound[i].first.c_str());
+            const bool uvJ = isViewer3DUVViewOnlyAction(bound[j].first.c_str());
+            if (uvI != uvJ) {
+                const std::string& other = uvI ? bound[j].first : bound[i].first;
+                if (other == kShortcutIDActionViewer3DRenderRegion) {
+                    continue;
+                }
+            }
             EXPECT_NE(bound[i].second, bound[j].second) << bound[i].first << " and " << bound[j].first << " share a key";
         }
+    }
+    EXPECT_TRUE(isViewer3DUVViewOnlyAction(kShortcutIDActionViewer3DUVStraighten));
+    EXPECT_FALSE(isViewer3DUVViewOnlyAction(kShortcutIDActionViewer3DToggleUVView));
+    EXPECT_FALSE(isViewer3DUVViewOnlyAction(kShortcutIDActionViewer3DRenderRegion));
+    {
+        // Alt+R: Straighten in the UV view, Render Region in the 3D view.
+        int uvOwners = 0;
+        int viewOwners = 0;
+        for (const Viewer3DKeyBinding& k : keys) {
+            if ((k.key == Qt::Key_R) && (k.modifiers == Qt::AltModifier)) {
+                if (isViewer3DUVViewOnlyAction(k.actionID)) {
+                    ++uvOwners;
+                    EXPECT_EQ(std::string(kShortcutIDActionViewer3DUVStraighten), std::string(k.actionID));
+                } else {
+                    ++viewOwners;
+                    EXPECT_EQ(std::string(kShortcutIDActionViewer3DRenderRegion), std::string(k.actionID));
+                }
+            }
+        }
+        EXPECT_EQ(1, uvOwners);
+        EXPECT_EQ(1, viewOwners);
     }
     struct UVKey {
         const char* actionID;
@@ -483,4 +519,40 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
                 << id << " collides with " << drawKey.actionID << " on its second binding";
         }
     }
+}
+
+// A bare 0 toggles the viewer between its live input and a catalogue snapshot, so no 3D viewer
+// action may take it before the key reaches the viewer.
+TEST(Viewer3DNavigationPresetTest, BareZeroIsLeftToTheRenderCatalogue)
+{
+    for (const Viewer3DKeyBinding& k : getViewer3DDefaultKeyBindings()) {
+        EXPECT_FALSE((k.key == Qt::Key_0) && (k.modifiers == Qt::NoModifier)) << k.actionID;
+        EXPECT_FALSE((k.altKey == Qt::Key_0) && (k.altModifiers == Qt::NoModifier)) << k.actionID;
+    }
+}
+
+// The key handlers take the first action bound to a key, so a second default on a bare 0 would
+// leave the toggle unreachable. The defaults are registered only by a running GUI application,
+// which this binary has none of, so they are read from the registering sources.
+TEST(DefaultKeybindsTest, BareZeroIsTheRenderCatalogueToggleAlone)
+{
+    const QDir gui(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/../../Gui"));
+    const QStringList sources = gui.entryList(QStringList() << QString::fromUtf8("*.cpp"), QDir::Files);
+    ASSERT_FALSE(sources.isEmpty()) << gui.absolutePath().toStdString();
+    const QRegularExpression call(QString::fromUtf8("registerKeybind\\s*\\(([^;]*)\\)\\s*;"));
+    const QRegularExpression bareZero(QString::fromUtf8("Qt::NoModifier\\s*,\\s*Qt::Key_0\\s*$"));
+    std::vector<std::string> bound;
+    for (const QString& name : sources) {
+        QFile file(gui.filePath(name));
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly)) << name.toStdString();
+        const QString text = QString::fromUtf8(file.readAll());
+        for (QRegularExpressionMatchIterator it = call.globalMatch(text); it.hasNext();) {
+            const QString arguments = it.next().captured(1).simplified();
+            if (bareZero.match(arguments).hasMatch()) {
+                bound.push_back(arguments.section(QLatin1Char(','), 1, 1).trimmed().toStdString());
+            }
+        }
+    }
+    ASSERT_EQ((std::size_t)1, bound.size());
+    EXPECT_EQ(std::string("kShortcutIDActionRenderCatalogueToggle"), bound.front());
 }

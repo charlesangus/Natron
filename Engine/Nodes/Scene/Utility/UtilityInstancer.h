@@ -65,7 +65,8 @@ public:
 
     /**
      * @brief The light- and shadow-link categories of each placement, in computeInstanceTransforms'
-     * order: each instance's own, then those of the instances above it.
+     * order: those of the outermost native instance it is in. Empty ones under a point instancer, whose
+     * categories are its own rather than its instances'.
      **/
     std::vector<PXR_NS::TfTokenVector> computeInstanceCategories(const PXR_NS::SdfPath& prototypeId);
 

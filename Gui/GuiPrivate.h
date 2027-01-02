@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -218,6 +219,7 @@ public:
     Menu* menuUpdateFromTemplate;
     std::shared_ptr<ProjectMerge::ChangeSummary> graphComparison;
     QString graphComparisonDescription;
+    std::function<bool(QString* error)> graphComparisonTakeAll;
 
     // An update shown as the graph comparison, made by Apply Update while that comparison, by its
     // source, is the one shown.
@@ -250,6 +252,7 @@ public:
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
     PhotoLibraryPanel* _photoLibraryPanel;
     AssetGalleryPanel* _assetGalleryPanel;
+    RenderCataloguePanel* _renderCataloguePanel;
     MessagesPanel* _messagesPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
     LiveSessionPresenceTracker* _liveSessionPresence;
@@ -426,6 +429,7 @@ public:
 
     void createPhotoLibraryPanelGui();
     void createAssetGalleryPanelGui();
+    void createRenderCataloguePanelGui();
 
     void createMessagesPanelGui();
 

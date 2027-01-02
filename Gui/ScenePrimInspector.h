@@ -34,12 +34,23 @@
 
 #include <QWidget>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include "Engine/EngineFwd.h"
 #include "Global/GlobalDefines.h"
 #include "Gui/SceneGraphModel.h"
 
 NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The second side of a comparison: a prim of another node's stage, read beside the shown
+ * one. A null source compares nothing.
+ **/
+struct ScenePrimInspectorCompare {
+    SceneGraphStageSourcePtr source;
+    QString path;
+    NodePtr node;
+};
 
 /**
  * @brief One read of one prim for one tab, on the inspector's worker. readStage() takes the stage
@@ -56,7 +67,10 @@ public:
                            const std::atomic<U64>& latestGeneration,
                            U64 generation,
                            const NodePtr& node,
-                           const ViewerInstancePtr& viewer);
+                           const ViewerInstancePtr& viewer,
+                           const std::atomic<bool>& rereadOwed,
+                           const std::function<bool(const std::function<void()>& show)>& showFirst,
+                           const ScenePrimInspectorCompare& compare);
 
     const QString& getPath() const;
 
@@ -77,9 +91,26 @@ public:
 
     bool isCancelled() const;
 
+    // Cancelled, or a later frame is waiting for this read to end. Work a tab can show without,
+    // such as a bound, stops early on it.
+    bool isOutdated() const;
+
+    // Shows rows read so far, on the main thread, before the slow rest of the read. Returns false
+    // when the read is cancelled meanwhile.
+    bool showFirst(const std::function<void()>& show) const;
+
     // Calls read with the stage, or null when there is none. Returns false, without calling
     // read, when the read is cancelled, also after waiting for the lock.
     bool readStage(const std::function<void(const SceneStage* stage)>& read) const;
+
+    // Whether a prim of a second stage is read beside the first.
+    bool isComparing() const;
+
+    const ScenePrimInspectorCompare& getCompare() const;
+
+    // readStage() on the compared stage. Returns false, without calling read, when nothing is
+    // compared or the read is cancelled, also after waiting for the lock.
+    bool readCompareStage(const std::function<void(const SceneStage* stage)>& read) const;
 
 private:
     const SceneGraphStageSourcePtr& _source;
@@ -91,6 +122,9 @@ private:
     U64 _generation;
     const NodePtr& _node;
     const ViewerInstancePtr& _viewer;
+    const std::atomic<bool>& _rereadOwed;
+    const std::function<bool(const std::function<void()>& show)>& _showFirst;
+    const ScenePrimInspectorCompare& _compare;
 };
 
 /**
@@ -139,10 +173,24 @@ void openScenePrimFullValue(QWidget* parent,
                             const std::function<QString(const std::atomic<bool>* cancelled)>& full);
 
 /**
- * @brief The selected prim's tabs: Attributes, Relationships, Metadata, Composition, Opinions, Layer, Spreadsheet and Volume at the given frame, each
- * row naming the node or file that authored it. The Opinions tab lists the specs behind the prim
- * and behind the attribute or relationship last selected on it, strongest first. The Layer tab shows
- * the shown node's own layers as USDA, or the selected prim's composed definition. The Spreadsheet
+ * @brief The selected prim's tabs: Attributes, Relationships, Time Samples, Metadata, Composition, Layer Stack, Opinions, Layer, Spreadsheet and Volume at the given frame, each
+ * row naming the node or file that authored it. Attribute values are coloured by where they come
+ * from (not set or blocked, schema fallback, authored default, time samples, value clips, spline),
+ * with a legend under the table; relationship targets have their own colour. Above the authored
+ * attributes, read after them, computed rows show what USD derives for the prim: its world and
+ * local transform and bound, its computed visibility and purpose, and its bound material for all
+ * purposes and for preview. A bound counts only loaded prims and never loads a payload; it is
+ * computed last, on a query stage rather than under the stage lock, and its rows say Computing
+ * until it lands, the other rows already up. A new prim, or a new frame during playback, stops it.
+ * Decompose Transforms shows each transform as translate, rotate and scale. The Opinions tab lists the specs
+ * behind the prim and behind the attribute or relationship last selected on it, strongest first,
+ * and the Metadata tab lists that property's metadata, or the prim's when none is selected. The
+ * Layer tab shows the shown node's own layers as USDA, or the selected prim's composed definition.
+ * The Time Samples tab lists the samples of the attribute last selected, value clips included,
+ * with the current frame's row highlighted; it is disabled for an attribute with none. The Layer
+ * Stack tab lists the stage's layers, strongest first and nested by sublayer, then the layers each
+ * arc of the prim brings in, with the node owning each layer and a bold mark on those holding a spec
+ * for the prim. The Spreadsheet
  * tab lists the prim's points, vertices, primitives and detail, one column per component; native geometry
  * is the Geometry Spreadsheet panel's (GeoSpreadsheetPanel). The Volume tab lists the grids behind a
  * Volume's fields, or behind a selected field prim, from the OpenVDB files' metadata alone; a
@@ -155,9 +203,27 @@ void openScenePrimFullValue(QWidget* parent,
  * double-click opens the whole of it in a window, whose text arrives a slice at a time, as the Layer
  * tab's does.
  *
+ * Compare mode reads a prim of a second node's stage beside the shown one, at the same frame: the
+ * Compare To chooser above the tabs picks the node, None for no comparison, and the Compare Path
+ * field the prim, empty for the shown prim's path. Whoever owns the inspector makes the stage
+ * (setCompare()) and ends the comparison when the node goes (endCompare()). Attributes,
+ * Relationships and Metadata then list the rows of either prim, with A's value and author, the
+ * shown prim's, beside B's, the compared one's; a side without the prim reads "no prim", and a
+ * side without a row's property or field is blank, as is every row of a side whose node has no
+ * stage yet or failed, and then nothing is marked. SceneOps::diffPrim(), with attribute values
+ * compared as each side reads them at the frame, marks the rows that differ, every row when a
+ * side lacks the prim, with a bar before the first column and the row tinted (each cell's
+ * Qt::UserRole + 1 data is then true). Attributes leaves out its
+ * computed rows, which no diff covers. Differences Only hides the rows that do not differ. The
+ * other tabs show A only, with a note above them saying so.
+ *
  * Scripts find its widgets by object name: sceneGraphInspector, sceneGraphInspectorTabs,
- * sceneGraphInspectorPrim, sceneGraphAttributes, sceneGraphRelationships, sceneGraphMetadata, sceneGraphComposition, sceneGraphOpinions, sceneGraphLayerMode, sceneGraphLayerText,
- * sceneGraphSpreadsheet (see GeoSpreadsheetWidget), sceneGraphVolume,
+ * sceneGraphInspectorCompareNode, sceneGraphInspectorComparePath, sceneGraphInspectorCompareStatus,
+ * sceneGraphInspectorDifferencesOnly, sceneGraphInspectorCompareNote,
+ * sceneGraphInspectorPrim, sceneGraphAttributes, sceneGraphInspectorDecompose, sceneGraphInspectorLegend,
+ * sceneGraphRelationships, sceneGraphMetadata, sceneGraphMetadataHeader, sceneGraphComposition, sceneGraphOpinions,
+ * sceneGraphLayerMode, sceneGraphLayerText, sceneGraphTimeSamples (its Copy CSV action is
+ * sceneGraphTimeSamplesCopyCsv), sceneGraphLayerStack, sceneGraphSpreadsheet (see GeoSpreadsheetWidget), sceneGraphVolume,
  * sceneGraphFullValue and sceneGraphFullValueText. Those last two text edits say whether their text
  * is still arriving in a natronSceneGraphTextLoading property.
  * It mirrors its state into the natronSceneGraphInspectorPath (the prim of the rows shown),
@@ -166,8 +232,12 @@ void openScenePrimFullValue(QWidget* parent,
  * natronSceneGraphInspectorReadsCancelled, natronSceneGraphInspectorCompositionQueries (how many
  * UsdPrimCompositionQuery the Composition tab has run) and
  * natronSceneGraphInspectorDefinitionReads (how many times the Layer tab has flattened a prim)
- * properties. A script sets natronSceneGraphInspectorHoldReads to true to keep every read from
- * starting until it sets it back, which holds one under way for as long as a test needs.
+ * properties, and the compare row's into natronSceneGraphInspectorCompareNode (the node chosen,
+ * empty for None), natronSceneGraphInspectorComparePath (the prim compared, empty when nothing is)
+ * natronSceneGraphInspectorCompareStatus and natronSceneGraphInspectorDifferencesOnly. A script sets natronSceneGraphInspectorHoldReads to true to keep every read from
+ * starting until it sets it back, which holds one under way for as long as a test needs, and
+ * natronSceneGraphInspectorHoldComputed to true to hold an Attributes read once its rows other than
+ * the bounds have shown.
  **/
 class ScenePrimInspector
     : public QWidget {
@@ -195,6 +265,24 @@ public:
                  const QString& path,
                  double frame,
                  double framesPerSecond);
+
+    // Lists, by fully qualified name, the nodes Compare To offers, each time its list opens.
+    void setCompareCandidates(const std::function<QStringList()>& candidates);
+
+    // Called on the main thread with the node name Compare To is set to, empty for None.
+    void setCompareChosen(const std::function<void(const QString& name)>& chosen);
+
+    // The stage of the compared node; a null source compares nothing. Takes effect with the next
+    // setPrim().
+    void setCompare(const SceneGraphStageSourcePtr& source,
+                    const NodePtr& node);
+
+    // Sets Compare To back to None, compares nothing from now on and reads the prim again,
+    // showing message under the compare row; an empty message clears it.
+    void endCompare(const QString& message);
+
+    // Shows message under the compare row; empty hides it.
+    void setCompareStatus(const QString& message);
 
     // Waits for the read under way. Nothing is read after this.
     void stop();

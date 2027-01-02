@@ -55,6 +55,19 @@ findKnob(const SchemaDescription& description,
     return nullptr;
 }
 
+const RelationshipKnob*
+findRelationship(const SchemaDescription& description,
+                 const std::string& name)
+{
+    for (const RelationshipKnob& relationship : description.relationships) {
+        if (relationship.name == name) {
+            return &relationship;
+        }
+    }
+
+    return nullptr;
+}
+
 bool
 isUnsupported(const SchemaDescription& description,
               const std::string& name)
@@ -121,10 +134,11 @@ TEST_F(SchemaKnobMapperTest, CameraAttributesMapToKnobs)
     ASSERT_TRUE(purpose != nullptr);
     EXPECT_TRUE(purpose->uniform);
 
-    // Arrays and relationships have no knob.
+    // Arrays have no knob; relationships are described apart.
     EXPECT_TRUE(isUnsupported(description, "xformOpOrder"));
-    EXPECT_TRUE(isUnsupported(description, "proxyPrim"));
     EXPECT_TRUE(findKnob(description, "xformOpOrder") == nullptr);
+    EXPECT_FALSE(isUnsupported(description, "proxyPrim"));
+    EXPECT_TRUE(findRelationship(description, "proxyPrim") != nullptr);
 }
 
 TEST_F(SchemaKnobMapperTest, MeshGeometryArraysAreUnsupported)
@@ -180,4 +194,52 @@ TEST_F(SchemaKnobMapperTest, UnknownSchemaIsAnError)
     std::string error;
     EXPECT_FALSE(describeSchema("NoSuchSchema", &description, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST_F(SchemaKnobMapperTest, CollectionRelationshipsAreDescribed)
+{
+    SchemaDescription description;
+    std::string error;
+    ASSERT_TRUE(describeSchema("CollectionAPI", &description, &error)) << error;
+
+    const RelationshipKnob* includes = findRelationship(description, "collection:__INSTANCE_NAME__:includes");
+    const RelationshipKnob* excludes = findRelationship(description, "collection:__INSTANCE_NAME__:excludes");
+    ASSERT_TRUE(includes != nullptr);
+    ASSERT_TRUE(excludes != nullptr);
+    EXPECT_FALSE(includes->documentation.empty());
+    EXPECT_FALSE(isUnsupported(description, includes->name));
+    EXPECT_FALSE(isUnsupported(description, excludes->name));
+    EXPECT_TRUE(findKnob(description, includes->name) == nullptr);
+
+    EXPECT_EQ(getRelationshipName(*includes, "lightLink"), "collection:lightLink:includes");
+    EXPECT_EQ(getRelationshipName(*excludes, "shadowLink"), "collection:shadowLink:excludes");
+    EXPECT_EQ(getRelationshipScriptName(*includes), "collection_includes");
+    EXPECT_EQ(getKnobLabel(getRelationshipScriptName(*includes)), "Collection Includes");
+}
+
+TEST_F(SchemaKnobMapperTest, ImageableAndLightRelationshipsAreDescribed)
+{
+    SchemaDescription imageable;
+    std::string error;
+    ASSERT_TRUE(describeSchema("Imageable", &imageable, &error)) << error;
+    const RelationshipKnob* proxyPrim = findRelationship(imageable, "proxyPrim");
+    ASSERT_TRUE(proxyPrim != nullptr);
+    EXPECT_EQ(getRelationshipName(*proxyPrim, "unused"), "proxyPrim");
+    EXPECT_EQ(getRelationshipScriptName(*proxyPrim), "proxyPrim");
+    EXPECT_FALSE(isUnsupported(imageable, "proxyPrim"));
+
+    SchemaDescription light;
+    ASSERT_TRUE(describeSchema("LightAPI", &light, &error)) << error;
+    const RelationshipKnob* filters = findRelationship(light, "light:filters");
+    ASSERT_TRUE(filters != nullptr);
+    EXPECT_EQ(getRelationshipScriptName(*filters), "light_filters");
+    EXPECT_FALSE(isUnsupported(light, "light:filters"));
+}
+
+TEST_F(SchemaKnobMapperTest, ASchemaWithoutRelationshipsListsNone)
+{
+    std::string error;
+    SchemaDescription shaping;
+    ASSERT_TRUE(describeSchema("ShapingAPI", &shaping, &error)) << error;
+    EXPECT_TRUE(shaping.relationships.empty());
 }

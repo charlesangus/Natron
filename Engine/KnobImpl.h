@@ -53,6 +53,7 @@
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/KnobValueOverride.h"
+#include "Engine/Nodes/Scene/SceneExpressionQuery.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
@@ -653,12 +654,18 @@ Knob<T>::getValueFromExpression(double time,
     const RenderContextBindingsSnapshot bindings(keyContext);
 
     bool exprWasValid = isExpressionValid(dimension, 0);
+    bool scenePending;
     {
         const ExprEvaluation_RAII evaluation(this, dimension, view);
+        const SceneExpressionQuery::PendingScope pending(getHolder());
         std::string error;
         bool exprOk = evaluateExpression(time, view,  dimension, ret, &error);
+        scenePending = pending.isPending();
         if (!exprOk) {
-            setExpressionInvalid(dimension, false, error);
+            // A failure on a pending scene read's placeholder is judged when the read completes.
+            if (!scenePending) {
+                setExpressionInvalid(dimension, false, error);
+            }
 
             return false;
         } else {
@@ -668,10 +675,11 @@ Knob<T>::getValueFromExpression(double time,
         }
     }
 
-    // Stored unclamped: the same result serves clamped and unclamped reads.
-    if (bindings.isCurrent()) {
+    // Stored unclamped: the same result serves clamped and unclamped reads. A result built on a
+    // pending scene read's placeholder is not kept: the read's completion refreshes the knob.
+    if (!scenePending && bindings.isCurrent()) {
         storeExpressionResult(dimension, time, view, byContext, contextKey, *ret, generation, timeIndependent);
-    } else {
+    } else if (!scenePending) {
         noteExpressionResultStoreDropped(true);
     }
     if (clamp) {
@@ -749,12 +757,18 @@ Knob<T>::getValueFromExpression_pod(double time,
     const RenderContextBindingsSnapshot bindings(keyContext);
 
     bool exprWasValid = isExpressionValid(dimension, 0);
+    bool scenePending;
     {
         const ExprEvaluation_RAII evaluation(this, dimension, view);
+        const SceneExpressionQuery::PendingScope pending(getHolder());
         std::string error;
         bool exprOk = evaluateExpression_pod(time, view, dimension, ret, &error);
+        scenePending = pending.isPending();
         if (!exprOk) {
-            setExpressionInvalid(dimension, false, error);
+            // A failure on a pending scene read's placeholder is judged when the read completes.
+            if (!scenePending) {
+                setExpressionInvalid(dimension, false, error);
+            }
 
             return false;
         } else {
@@ -764,10 +778,11 @@ Knob<T>::getValueFromExpression_pod(double time,
         }
     }
 
-    // Stored unclamped: the same result serves clamped and unclamped reads.
-    if (bindings.isCurrent()) {
+    // Stored unclamped: the same result serves clamped and unclamped reads. A result built on a
+    // pending scene read's placeholder is not kept: the read's completion refreshes the knob.
+    if (!scenePending && bindings.isCurrent()) {
         storeExpressionResult(dimension, time, view, byContext, contextKey, (T)*ret, generation, timeIndependent);
-    } else {
+    } else if (!scenePending) {
         noteExpressionResultStoreDropped(true);
     }
     if (clamp) {

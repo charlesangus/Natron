@@ -42,8 +42,9 @@ NATRON_NAMESPACE_ENTER
  * and half to KnobDouble, and their 2, 3 and 4 vectors (of any role but colour) to KnobDouble of
  * that dimension; color3f/color4f (and the double colours) to KnobColor; a token with allowed
  * tokens to KnobChoice, any other token and string to KnobString; asset to KnobFile. Arrays,
- * matrices, quaternions and the other types, and relationships, have no knob: arrays are geometry
- * data, not settings.
+ * matrices, quaternions and the other types have no knob: arrays are geometry data, not settings.
+ * A relationship is described apart (RelationshipKnob): its targets are prims, which a node names
+ * with a prim pattern.
  **/
 namespace SchemaKnobMapper {
 enum KnobKindEnum {
@@ -93,10 +94,18 @@ struct AttributeKnob {
     bool uniform = false;
 };
 
+struct RelationshipKnob {
+    // The relationship's name in the schema, with a multiple-apply schema's __INSTANCE_NAME__
+    // placeholder (collection:__INSTANCE_NAME__:includes): see getRelationshipName().
+    std::string name;
+    std::string documentation;
+};
+
 struct SchemaDescription {
     SchemaEntry schema;
     std::vector<AttributeKnob> knobs;
-    // The attributes and relationships with no knob, by name.
+    std::vector<RelationshipKnob> relationships;
+    // The attributes with no knob, by name.
     std::vector<std::string> unsupported;
 };
 
@@ -111,7 +120,8 @@ bool findSchema(const std::string& identifier,
                 SchemaEntry* entry);
 
 /**
- * @brief The knobs for identifier's attributes, in the registry's property order. Returns false
+ * @brief The knobs for identifier's attributes and its relationships, in the registry's property
+ * order. Returns false
  * with *errorMessage set when the registry has no such schema.
  **/
 bool describeSchema(const std::string& identifier,
@@ -130,6 +140,19 @@ std::string getAttributeName(const AttributeKnob& knob,
  * placeholder, made a Python identifier (collection_includeRoot, inputs_intensity).
  **/
 std::string getKnobScriptName(const AttributeKnob& knob);
+
+/**
+ * @brief The relationship a node authors: relationship.name with a multiple-apply schema's
+ * placeholder replaced by instanceName (collection:lightLink:includes), or relationship.name itself.
+ **/
+std::string getRelationshipName(const RelationshipKnob& relationship,
+                                const std::string& instanceName);
+
+/**
+ * @brief The script name of the knob for a relationship, made as getKnobScriptName() makes an
+ * attribute's (collection_includes, light_filters).
+ **/
+std::string getRelationshipScriptName(const RelationshipKnob& relationship);
 
 // The knob's label: its script name split into words (inputs_intensity: "Inputs Intensity").
 std::string getKnobLabel(const std::string& scriptName);

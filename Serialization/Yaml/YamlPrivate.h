@@ -105,6 +105,7 @@ namespace YamlDetail {
     float readFloat(const YAML::Node& node, const std::string& context);
     int readInt(const YAML::Node& node, const std::string& context);
     unsigned int readUInt(const YAML::Node& node, const std::string& context);
+    std::uint64_t readUInt64(const YAML::Node& node, const std::string& context);
     long long readInt64(const YAML::Node& node, const std::string& context);
     bool readBool(const YAML::Node& node, const std::string& context);
     std::string readString(const YAML::Node& node, const std::string& context);

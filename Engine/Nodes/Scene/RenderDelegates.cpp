@@ -28,6 +28,7 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <utility>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -41,6 +42,8 @@
 #include <pxr/imaging/hf/pluginDesc.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -169,6 +172,12 @@ find(const std::string& id,
 namespace {
     std::atomic<bool> gUtilityUnavailableForFallback(false);
     std::atomic<std::uint64_t> gAvailabilityGeneration(0);
+
+    std::string
+    resolveSceneDefault(const std::string& id)
+    {
+        return id == kRenderDelegateSceneDefaultId ? sceneDefaultFallback() : id;
+    }
 } // namespace
 
 void
@@ -196,6 +205,91 @@ sceneDefaultFallback()
     }
 
     return kRenderDelegateStormId;
+}
+
+bool
+honoursLightLinks(const std::string& id)
+{
+    const std::string delegate = resolveSceneDefault(id);
+
+    return (delegate == kRenderDelegateUtilityId) || (delegate == kRenderDelegateCyclesId) || (delegate == kMoonRayRendererId);
+}
+
+bool
+honoursShadowLinks(const std::string& id)
+{
+    const std::string delegate = resolveSceneDefault(id);
+
+    return (delegate == kRenderDelegateUtilityId) || (delegate == kRenderDelegateCyclesId) || (delegate == kMoonRayRendererId);
+}
+
+// Storm, Cycles and Natron Utility make no lightFilter prims; MoonRay makes the rdl2 filter its
+// `moonray:class` names and links it by lightFilterLink.
+bool
+honoursLightFilters(const std::string& id)
+{
+    return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
+bool
+honoursFilterLinks(const std::string& id)
+{
+    return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
+// UsdImaging keeps a mesh or volume with LightAPI a plain rprim carrying the light inputs. Storm and
+// Natron Utility read none of them. Cycles rewrites the emission from them for meshes and volumes; MoonRay
+// makes a MeshLight of a light mesh. MoonRay volumes light other geometry only from an emission grid,
+// never from the volume shader's emission, so MoonRay ignores the light inputs on a volume.
+bool
+honoursMeshLights(const std::string& id)
+{
+    const std::string resolved = resolveSceneDefault(id);
+
+    return (resolved == kRenderDelegateCyclesId) || (resolved == kMoonRayRendererId);
+}
+
+bool
+honoursVolumeLights(const std::string& id)
+{
+    return resolveSceneDefault(id) == kRenderDelegateCyclesId;
+}
+
+std::vector<std::string>
+bundledWithout(bool (*honours)(const std::string& id))
+{
+    static const std::pair<const char*, const char*> kBundled[] = {
+        { kRenderDelegateStormId, "Storm" },
+        { kRenderDelegateUtilityId, "Natron Utility" },
+        { kRenderDelegateCyclesId, "Cycles" },
+        { kMoonRayRendererId, "MoonRay" },
+    };
+    std::vector<std::string> names;
+    for (const std::pair<const char*, const char*>& renderer : kBundled) {
+        if (!honours(renderer.first)) {
+            names.push_back(renderer.second);
+        }
+    }
+
+    return names;
+}
+
+std::string
+describeIgnoring(bool (*honours)(const std::string& id),
+                 const std::string& what)
+{
+    const std::vector<std::string> names = bundledWithout(honours);
+
+    if (names.empty()) {
+        return std::string();
+    }
+    std::string list;
+    for (const std::string& name : names) {
+        list += (list.empty() ? "" : ", ") + name;
+    }
+
+    return "Renderers that ignore " + what + ": " + list + ". The lights are authored all the same, but these renderers "
+                                                           "cast no light from the geometry.";
 }
 
 std::string

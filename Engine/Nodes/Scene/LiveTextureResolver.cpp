@@ -231,6 +231,7 @@ registerLiveTextures(std::string* errorMessage)
             return;
         }
         registerUtilitySceneIndexPlugins();
+        registerPathTracerLightLinking();
     });
     if (!error.empty() && errorMessage) {
         *errorMessage = error;

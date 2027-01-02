@@ -32,6 +32,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -73,8 +74,18 @@ public:
     Project* _publicInterface;
     mutable QMutex projectLock; //< protects the whole project
     QString lastAutoSaveFilePath; //< absolute file path of the last auto-save file
+    // Moves before every auto-save is written, so a save finishing later on another thread can
+    // tell whether the auto-save it would remove is still the one made before it.
+    struct AutoSaveSerial {
+        std::mutex mutex;
+        U64 value = 0;
+    };
+    std::shared_ptr<AutoSaveSerial> autoSaveSerial = std::make_shared<AutoSaveSerial>();
+    std::shared_ptr<PendingCatalogueSave> pendingCatalogueSave; //< of the last user save; under projectLock
     bool hasProjectBeenSavedByUser; //< has this project ever been saved by the user?
     bool loadedFromFolder; //< opened from an unzipped bundle folder and not saved since
+    QString catalogueWorkFolder; //< where the render catalogue keeps what the project file does not hold yet
+    QString recoveredCatalogueFolder; //< the catalogue work folder named by the auto-save the project was restored from
     Project::LiveSessionRole liveSessionRole = Project::LiveSessionRole::eNone;
     QString liveSessionTitle;
     QDateTime ageSinceLastSave; //< the last time the user saved

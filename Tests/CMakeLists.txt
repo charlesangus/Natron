@@ -228,6 +228,12 @@ set(Tests_SOURCES
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
     ProjectMerge_Test.cpp
+    RenderCatalogue_Test.cpp
+    RenderCatalogueState_Test.cpp
+    RenderCatalogueCapture_Test.cpp
+    RenderCatalogueJobs_Test.cpp
+    RenderCatalogueAuto_Test.cpp
+    RenderCatalogueViewer_Test.cpp
     LiveSessionConvergence_Test.cpp
     LiveSessionProject_Test.cpp
     LiveSessionPresence_Test.cpp
@@ -658,6 +664,8 @@ set(GuiTests_SOURCES
     SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
     SceneRenderPaintGate_Test.cpp
+    SceneRenderRegion_Test.cpp
+    SceneRenderRegionEdit_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp

@@ -306,8 +306,9 @@ node graph itself.
 
 ### Comparing and picking
 
-**File > Compare with File...** and **Compare with Template Base** (on a template node's
-context menu) show how the project differs from another version: added nodes are tinted
+**File > Compare with File...**, **Compare with Template Base** (on a template node's
+context menu) and **Restore Graph** in the Render Catalogue (see
+[render-catalogue.md](render-catalogue.md)) show how the project differs from another version: added nodes are tinted
 green and changed nodes amber, and nodes the other version has but the
 project does not are drawn as ghosts where they would sit, tinted red. Moves are not reported:
 a node that only changed position is no change, and the preview shows every node at its new
@@ -413,8 +414,10 @@ them too.
 
 The second row holds icon buttons: **Previous Change** and **Next Change**, **Previous
 Conflict** and **Next Conflict**, **Revert Local Changes** (**Take Update** in an update
-preview), **Restore**, **Apply Update** (while an update is previewed), **Ours for All**,
-**Theirs for All**, and a close button that clears the comparison. **Ours for All** and **Theirs
+preview), **Restore**, **Apply Update** (while an update is previewed), **Take All** (while a
+render catalogue snapshot's graph is compared), **Ours for All**, **Theirs for All**, and a close
+button that clears the comparison. **Take All** gives the whole graph the compared version's state
+as one undo step, as picking every change would. **Ours for All** and **Theirs
 for All** give every merge conflict the state this project or the other side had.
 
 Starting a comparison hides the conflict badges, their popover sections and previews, and

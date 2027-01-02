@@ -53,23 +53,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const char* const kOpPrefix = "xformOp:transform:";
 
-// The op name the node authors on prim: base, or base_2, base_3, ... if prim has an attribute of
-// that name already.
-std::string
-getFreeOpName(const PXR_NS::UsdPrim& prim,
-              const std::string& base)
-{
-    if (!prim || !prim.HasAttribute(PXR_NS::TfToken(base))) {
-        return base;
-    }
-    for (int i = 2;; ++i) {
-        const std::string candidate = base + "_" + std::to_string(i);
-        if (!prim.HasAttribute(PXR_NS::TfToken(candidate))) {
-            return candidate;
-        }
-    }
-}
-
 /**
  * @brief Whether order, the op order spec authors, is an Append-mode USDEditTransform's: it ends with
  * an op of this node's naming that spec's layer authors too, after the order the node saw, and
@@ -708,7 +691,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
     std::vector<PXR_NS::SdfPath> matches;
     std::vector<PXR_NS::TfToken> opNames;
     std::vector<PXR_NS::VtTokenArray> baseOrders;
-    SceneNodeAuthoring::PatternMatches noMatch;
+    SceneNodeAuthoring::PatternMatches foundMatches;
     if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)) {
         SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches found;
@@ -721,7 +704,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         matches = found.paths;
-        noMatch = found;
+        foundMatches = found;
         bool cached = false;
         {
             std::lock_guard<std::mutex> l(_imp->lock);
@@ -752,7 +735,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
             }
             for (const PXR_NS::SdfPath& path : matches) {
                 const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-                opNames.push_back(PXR_NS::TfToken(getFreeOpName(prim, baseOpName)));
+                opNames.push_back(PXR_NS::TfToken(SceneNodeAuthoring::getFreeOpName(prim, baseOpName)));
                 baseOrders.push_back(getAppendBaseOrder(prim));
             }
         }
@@ -789,7 +772,7 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
         *outputScene = upstream;
         if (!upstream.isEmpty() && !PrimSelector::isBlank(pattern)) {
             setPersistentMessage(eMessageTypeWarning,
-                                 SceneNodeAuthoring::describeNoMatch(pattern, noMatch,
+                                 SceneNodeAuthoring::describeNoMatch(pattern, foundMatches,
                                                                      tr("only prims that can hold a transform match, and the scene is "
                                                                         "passed through unchanged")
                                                                          .toStdString()));
@@ -880,7 +863,12 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    const std::string referenceWarnings = SceneNodeAuthoring::describeReferenceWarnings(foundMatches);
+    if (referenceWarnings.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, referenceWarnings);
+    }
 
     return eStatusOK;
 } // USDEditTransform::renderScene

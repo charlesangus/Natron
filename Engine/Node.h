@@ -1100,14 +1100,20 @@ public:
     int getDeclaredDisabledInput() const;
 
     /**
-     * @brief The input a disabled node passes through: getDeclaredDisabledInput() when it names
-     * one, otherwise getPreferredInput().
+     * @brief Whether a native node's NodeSpec sets disabledOutputsNothing: disabled, it passes no
+     * input through.
+     **/
+    bool outputsNothingWhenDisabled() const;
+
+    /**
+     * @brief The input a disabled node passes through: -1 when outputsNothingWhenDisabled(), else
+     * getDeclaredDisabledInput() when it names one, otherwise getPreferredInput().
      **/
     int getDisabledInput() const;
 
     /**
      * @brief The node connected to getDisabledInput(), resolved as getPreferredInputNode() does
-     * when the NodeSpec names no disabledInput.
+     * when the NodeSpec names no disabledInput; null when outputsNothingWhenDisabled().
      **/
     NodePtr getDisabledInputNode() const;
 
@@ -3462,6 +3468,17 @@ public:
     void setInputB(int inputNb);
 
     void getActiveInputs(int & a, int &b) const;
+
+    /**
+     * @brief The side (0 for A, 1 for B) that setActiveInputAndRefresh() would show an input on:
+     * a B pick with no A input goes to A.
+     **/
+    int sideForActiveInput(bool isASide) const;
+
+    /**
+     * @brief Whether setActiveInputAndRefresh() accepts inputNb: an existing, connected input.
+     **/
+    bool canShowActiveInput(int inputNb) const;
 
     void setActiveInputAndRefresh(int inputNb, bool isASide);
 

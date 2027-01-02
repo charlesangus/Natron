@@ -156,7 +156,7 @@ public:
         PXR_NS::VtVec3fArray aovPrimvar;
         ColorBinding aovPrimvarBinding = eColorBindingConstant;
         bool hasAovPrimvar = false;
-        // The light- and shadow-link categories the prim belongs to, and those of its instancer.
+        // The light- and shadow-link categories the prim belongs to, and those of its outermost instancer.
         PXR_NS::TfTokenVector categories;
         // Each counts the changes to that part, so a render can tell a refit from a rebuild.
         std::uint64_t topologyVersion = 0;

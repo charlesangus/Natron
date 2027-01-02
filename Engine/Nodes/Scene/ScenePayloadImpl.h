@@ -37,6 +37,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -63,8 +64,9 @@ struct SceneLayerDependencies {
 typedef std::vector<PXR_NS::SdfPath> SceneLinkIndex;
 
 /**
- * @brief One custom-data entry of a layer region: what USDWrite authors in the customLayerData of
- * the region's file. text is the value as the user typed it, type its type's name.
+ * @brief One custom-data entry or expression variable of a layer region: what USDWrite authors in
+ * the customLayerData or expressionVariables of the region's file. text is the value as the user
+ * typed it, type its type's name.
  **/
 struct SceneLayerCustomDatum {
     std::string name;
@@ -94,10 +96,13 @@ struct SceneLayerRegionSettings {
     std::optional<std::string> colorManagementSystem;
     std::optional<std::string> renderSettingsPrimPath;
     std::vector<SceneLayerCustomDatum> customData;
+    // Their values are of the types USD evaluates in an expression: strings, booleans, int64s and
+    // arrays of them.
+    std::vector<SceneLayerCustomDatum> expressionVariables;
 
     bool isEmpty() const;
 
-    // Takes every field stronger sets, custom data by name.
+    // Takes every field stronger sets, custom data and expression variables by name.
     void mergeFrom(const SceneLayerRegionSettings& stronger);
 
     U64 hash() const;
@@ -157,6 +162,13 @@ struct SceneLayerEntry {
     // The live textures the layer authors, which consumers render before Hydra reads them. Null
     // for a layer that authors none.
     std::shared_ptr<const LiveTextureSourceList> liveTextures;
+    // The layer metadata the user set explicitly, which the values every node's layer authors do
+    // not override. Null for a layer of anything but a USDConfigureLayer's, or a graft of one.
+    std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
+    // The layer's node stacked it over an explicit default prim or render settings path, so one the
+    // layer authors replaces it. A merge cannot tell that from a branch that never saw the value.
+    bool overExplicitDefaultPrim = false;
+    bool overExplicitRenderSettings = false;
     // The in-memory VDB grids the layer's maps name through VdbMapStore, which holds them only
     // weakly: they live while something can still compose the layer. Null for a layer naming none.
     std::shared_ptr<const std::vector<std::shared_ptr<const GeoVDBGrid>>> vdbGrids;
@@ -196,10 +208,21 @@ struct ScenePayloadImpl {
     SceneLayerEntry top;
     std::size_t numLayers = 0;
     // The stack hash before openRegions is folded in.
+    // The hashes of the layers and their flags alone, which closedStackHash and contentHash fold
+    // stageConfig into.
+    U64 layersStackHash = 0;
+    U64 layersContentHash = 0;
     U64 closedStackHash = 0;
     U64 stackHash = 0;
     U64 contentHash = 0;
+    // What a USDConfigureStage upstream set the composed stage to populate, load, mute and fall
+    // back on; null when no node configured it.
+    SceneLoadSetPtr stageConfig;
     SceneMetadata metadata;
+    // The explicit metadata of every entry of the stack, the stronger winning field by field, with
+    // the prim paths of the layers authored over it.
+    // Null when none has any.
+    std::shared_ptr<const SceneLayerRegionSettings> explicitMetadata;
     // The regions entries appended to the payload go into, outermost first.
     std::vector<SceneLayerRegionPtr> openRegions;
 };

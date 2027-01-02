@@ -31,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/SceneLoadSet.h"
@@ -181,6 +182,9 @@ public:
     // Forgets every memoized layer, so the next reparentRoots() authors them all again.
     void invalidate();
 
+    // Forgets what the last graft for the evaluation context grafted, as if none had run for it.
+    void forgetGrafts(U64 context);
+
     // How many graft layers reparentRoots() has authored with this memo.
     U64 getGraftLayerAuthorCount() const;
 
@@ -211,6 +215,28 @@ public:
 
     // How many times a graft has searched its input's stage for the material.
     U64 getMaterialSearchCount() const;
+
+    /**
+     * @brief What a light filter graft found on one input's composed stage: its root prims and,
+     * depth first, the UsdLuxLightFilter prims under them, at their paths on that stage. The same
+     * stack composed on the same load set finds the same, so it is remembered per stack.
+     **/
+    struct FoundLightFilters {
+        std::vector<std::string> rootPaths;
+        std::vector<std::string> filterPaths;
+    };
+
+    bool findLightFilters(const ScenePayload& input,
+                          const SceneLoadSetPtr& loadSet,
+                          FoundLightFilters* found) const;
+    // inputCount: how many inputs the graft searches; the memo keeps a few searches for each.
+    void rememberLightFilters(const ScenePayload& input,
+                              const SceneLoadSetPtr& loadSet,
+                              std::size_t inputCount,
+                              const FoundLightFilters& found);
+
+    // How many times a graft has searched an input's stage for light filters.
+    U64 getLightFilterSearchCount() const;
 
     // SceneOps' view of the memoized layers; defined in SceneOps.cpp.
     struct State;

@@ -36,8 +36,8 @@ PANEL_SETTLE_MS = 700
 # How long the viewer's image must hold still before a render counts as finished.
 STABLE_S = 1.0
 UTILITY_ID = "HdNatronUtilityRendererPlugin"
-FORMAT_W = 320
-FORMAT_H = 180
+FORMAT_W = 640
+FORMAT_H = 360
 FOG_SIZE = (6.0, 4.0, 2.0)
 FOG_DENSITY = 0.5
 # Denser haze dims the light on its way down from the box's top far more than it adds scattering, so the
@@ -55,6 +55,7 @@ STAGE = """#usda 1.0
 (
     defaultPrim = "World"
     upAxis = "Y"
+    metersPerUnit = 1
 )
 
 def Xform "World"
@@ -94,8 +95,9 @@ def Xform "World"
 """
 
 try:
-    from PySide6.QtCore import QMetaObject, QPoint, QPointF
+    from PySide6.QtCore import QMetaObject, QPoint, QPointF, QRect, Qt
     from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QTabBar
 
     import guitest as gt
@@ -172,9 +174,25 @@ try:
         c = image.pixelColor(int(pos.x()), int(pos.y()))
         return max(c.red(), c.green(), c.blue())
 
+    def fit_viewer(gl):
+        QTest.keyClick(gl, Qt.Key_F)
+        QApplication.processEvents()
+
     def save_viewer(gl, name):
+        """Saves the viewer cropped to the rendered image, with a small margin."""
         path = os.path.join(OUT, name)
-        saved = grab(gl).save(path)
+        image = grab(gl)
+        corners = [to_widget(gl, c) for c in ((0, 0), (FORMAT_W, FORMAT_H))]
+        if all(c is not None for c in corners):
+            margin = 12
+            left = int(min(c.x() for c in corners)) - margin
+            top = int(min(c.y() for c in corners)) - margin
+            right = int(max(c.x() for c in corners)) + margin
+            bottom = int(max(c.y() for c in corners)) + margin
+            crop = QRect(QPoint(left, top), QPoint(right, bottom)).intersected(image.rect())
+            if crop.isValid():
+                image = image.copy(crop)
+        saved = image.save(path)
         report(("SHOT " if saved else "NOTE could not save ") + path)
 
     def panel_of(node):
@@ -319,7 +337,10 @@ try:
 
         section("shaft")
         yield ("sleep", SETTLE_MS)
+        fit_viewer(gl)
         ok = yield ("until", rendered_since(None, True), RENDER_TIMEOUT_S)
+        fit_viewer(gl)
+        yield ("sleep", SETTLE_MS)
         image = grab(gl)
         shaft = brightness(gl, image, SHAFT_AT)
         shadow = brightness(gl, image, SHADOW_AT)
@@ -333,6 +354,8 @@ try:
         transitions = stale_transitions()
         density.setValue(DENSE_FOG_DENSITY)
         ok = yield ("until", rendered_since(transitions, False), RENDER_TIMEOUT_S)
+        fit_viewer(gl)
+        yield ("sleep", SETTLE_MS)
         dense = brightness(gl, grab(gl), SHAFT_AT)
         save_viewer(gl, "utility-volume-shaft-dense.png")
         report("NOTE shaft at Density %g: %r, at %g: %r" % (FOG_DENSITY, shaft, DENSE_FOG_DENSITY, dense))

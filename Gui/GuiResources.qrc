@@ -5,6 +5,7 @@
         <file alias="LICENSE_SHORT.txt">../LICENSE_SHORT.txt</file>
         <file alias="LICENSE-README.md">../tools/license/components/README.md</file>
         <file alias="LICENSE-AGPL-3.0.txt">../tools/license/components/LICENSE-AGPL-3.0.txt</file>
+        <file alias="LICENSE-ASWF Standard Shader Ball.txt">../tools/license/components/LICENSE-ASWF-Standard-Shader-Ball.txt</file>
         <file alias="LICENSE-Apache-2.0.txt">../tools/license/components/LICENSE-Apache-2.0.txt</file>
         <file alias="LICENSE-Boost.txt">../tools/license/components/LICENSE-Boost.txt</file>
         <file alias="LICENSE-CC-BY-SA-3.0.txt">../tools/license/components/LICENSE-CC-BY-SA-3.0.txt</file>
@@ -194,6 +195,12 @@
         <file>Resources/Icons/lucide/x.svg</file>
         <file>Resources/Icons/natron/add-points.svg</file>
         <file>Resources/Icons/natron/buildup.svg</file>
+        <file>Resources/Icons/natron/curve-combine.svg</file>
+        <file>Resources/Icons/natron/curve-export.svg</file>
+        <file>Resources/Icons/natron/curve-filters.svg</file>
+        <file>Resources/Icons/natron/curve-generators.svg</file>
+        <file>Resources/Icons/natron/curve-kernels.svg</file>
+        <file>Resources/Icons/natron/curve-timing.svg</file>
         <file>Resources/Icons/natron/checkerboard.svg</file>
         <file>Resources/Icons/natron/clear-anim-bw.svg</file>
         <file>Resources/Icons/natron/clear-anim-fw.svg</file>
@@ -363,6 +370,7 @@
         <file>Resources/Icons/natron/vertex-numbers.svg</file>
         <file>Resources/Icons/natron/view-orthographic.svg</file>
         <file>Resources/Icons/natron/view-perspective.svg</file>
+        <file>Resources/Icons/natron/viewer-process.svg</file>
         <file>Resources/Images/backdrop_icon.png</file>
         <file>Resources/Images/checkbox.png</file>
         <file>Resources/Images/checkbox_animation1_checked.png</file>

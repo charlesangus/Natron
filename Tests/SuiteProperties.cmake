@@ -56,6 +56,106 @@ set(_natron_core_hogging_suites
     PyroCollisionTest
 )
 
+# Each suite below took more than 45 s in the debug PR CI run, or is a numerical reference or parity
+# sweep. PR CI runs everything except the suites labelled `heavy`; the remote gates and the nightly
+# run the whole set. A suite changes tier only by being added to or removed from this list.
+set(_natron_heavy_suites
+    Backends/NatronUtilityAovFilmPart1
+    Backends/NatronUtilityAovFilmPart2
+    Backends/NatronUtilityAovFilmPart3
+    Backends/NatronUtilityCancelLatencyMeshes
+    Backends/NatronUtilityCancelLatencyPixelPoints
+    Backends/NatronUtilityCancelLatencyPoints
+    Backends/NatronUtilityCancelTest
+    Backends/NatronUtilityDeep
+    Backends/NatronUtilityMotion
+    Backends/NatronUtilityProjection
+    Backends/NatronUtilityReflect
+    Backends/NatronUtilitySampling
+    CacheDiskTierProcessTest
+    CacheStressTest
+    Comps/CacheEquivalenceBenchCompTest
+    DeepChainWriterRender
+    DelegateLightLevels
+    Forces/PyroShapeNodesByForceTest
+    GeoTexturePaintParity
+    GraphScalingConnectTest
+    GraphScalingGuiEdits
+    GraphScalingTLS
+    KnobValueChangeCascade
+    MoonRayCamera
+    MoonRaySettings/USDRenderMoonRayMaterialSettingsEveryTest
+    MtlxParityCyclesTest
+    MtlxParityMoonRayTest
+    NativeDenoiseProfiledReferenceTest
+    NativeLensCorrectNoiseAspectTilesTest
+    NativeLensCorrectNoiseProjectionTilesTest
+    NativeLensCorrectNoiseTilesTest
+    NativeLoopFeedbackTest
+    NativeRawColorCalibrationReferenceTest
+    NativeScreenKeyerTest
+    NatronUtilityGoldenTest
+    NatronUtilityLights
+    NatronUtilityPointsRaster
+    NatronUtilityRasterPart2
+    NatronUtilityRasterPart3
+    NatronUtilityRasterPart4
+    NatronUtilityRasterPart5
+    NatronUtilityRasterPart6
+    NatronUtilityRender
+    NatronUtilitySubdivRender
+    Operators/RotoPaintDirectCompositeTest
+    PhotoLibraryBackgroundTest
+    ProgressiveRenderTest
+    PyroCheckpointTest
+    PyroCollisionTest
+    PyroFieldKernelTest
+    PyroForceNodesTest
+    PyroMicrosolverStep
+    PyroSharpen
+    PyroSolverResume
+    PyroSolverTest
+    PyroStep
+    PyroVortexConfine
+    PyVectorFollowTest
+    RawDecodeSupportTest
+    RawLargeTest
+    RawReferenceModulesTest
+    RotoCurvesOverlayCacheTest
+    RotoHoverSpeed
+    RotoHoverSpeed24Points
+    RotoOverlayDrawSpeedTest
+    RotoPaintDirectCompositeTest
+    Rows/EdgePolicyMatrixTest
+    Seeds/LiveSessionConvergenceTest
+    Shards/CacheEquivalenceSweepTest
+    StagedResampleTest
+    Steps/PyroShapeStepTest
+    ThumbnailRendererFixture
+    USDRenderCyclesDeepTest
+    USDRenderCyclesMtlxMathTest
+    USDRenderMoonRayEveryShader1Test
+    USDRenderMoonRayEveryShader2Test
+    USDRenderMoonRayEveryShader3Test
+    USDRenderMoonRayEveryShader4Test
+    USDRenderMoonRayGeometrySettingsTest
+    USDRenderMoonRayLooksTest
+    USDRenderMoonRayMaterialSettingsTest
+    USDRenderMoonRayMtlxSurfacesTest
+    USDRenderMoonRayTest
+    USDRenderNodeTest
+    USDRenderStormTest
+    USDTexturePaintPart1
+    USDTexturePaintPart2
+    USDTexturePaintPart3
+    USDTexturePaintPart4
+    USDTexturePaintPrepareTest
+    USDTexturePaintSyncTest
+    VectorFollowGeneratorTest
+    VolumeRenderCycles
+    WarpChainAbortLatencyTest
+)
+
 # Suites whose cases add up to more than the default 300 s, at three times the slower of the
 # legacy and task-graph scheduler runs.
 set(_natron_long_suite_timeouts
@@ -152,6 +252,42 @@ if(NATRON_GPU)
     )
 endif()
 
+# The GPU suites of the same list, measured in a GPU build. A build without the GPU backend leaves
+# the ones that still register in the PR tier. The GpuTests suites are labelled in
+# Tests/Gpu/SuiteProperties.cmake, since ctest adds them only after this file has run.
+if(NATRON_GPU)
+    list(APPEND _natron_heavy_suites
+        CardProject25DGpuLensTest
+        CardProject25DGpuTest
+        Filters/NativeAutoStraightenGpuFilterTest
+        Filters/NativeCornerPinGpuFilterTest
+        Filters/NativeIWarpGpuFilterTest
+        Filters/NativeLensCorrectGpuFilterTest
+        Filters/NativeReformatGpuFilterTest
+        FiltersFirstHalf/NativeTransformGpuFilterTest
+        FiltersSecondHalf/NativeTransformGpuFilterTest
+        GpuLiveStrokeParity
+        NativeDenoiseProfiledGpuTest
+        NativeDirBlurGpuTest
+        NativeEdgeDetectGpuTest
+        NativeErodeDilateGpuTest
+        NativeFilterSpecGpuTest
+        NativeLensCorrectGpuTest
+        NativeLoopFoldGpuTest
+        NativeRawDemosaicXTransGpuTest
+        NativeRawDenoiseGpuTest
+        NativeRawPrepTempGpuTest
+        NativeSplineWarpGpuTest
+        NativeWarpGpuChainTest
+        NativeWarpGpuTest
+        NatronUtilityPointsGpu
+        ParticleGpuBirthPart2
+        ParticleSolverGpuGraphTest
+        ParticleSolverGpuTest
+        Strokes/GpuTexelSplatParity
+    )
+endif()
+
 set(_natron_long_suites "")
 set(_natron_long_timeouts "")
 foreach(_item IN LISTS _natron_long_suite_timeouts)
@@ -165,7 +301,7 @@ endforeach()
 # Without the GPU backend, GPU-only suites compile to nothing and are not registered. The GPU build
 # still checks every name, so a rename is caught there; this one drops the absent suites.
 if(NOT NATRON_GPU_BUILT)
-    foreach(_list IN ITEMS _natron_serial_suites _natron_core_hogging_suites)
+    foreach(_list IN ITEMS _natron_serial_suites _natron_core_hogging_suites _natron_heavy_suites)
         set(_kept "")
         foreach(_suite IN LISTS ${_list})
             if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
@@ -190,9 +326,14 @@ if(NOT NATRON_GPU_BUILT)
 endif()
 _natron_registered_suites(_natron_serial_suites ${_natron_serial_suites})
 _natron_registered_suites(_natron_core_hogging_suites ${_natron_core_hogging_suites})
+_natron_registered_suites(_natron_heavy_suites ${_natron_heavy_suites})
 
 if(_natron_serial_suites OR _natron_core_hogging_suites)
     set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
+endif()
+
+if(_natron_heavy_suites)
+    set_tests_properties(${_natron_heavy_suites} PROPERTIES LABELS heavy)
 endif()
 
 # Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through
@@ -314,6 +455,12 @@ if(_natron_found)
     set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The Storm shader value suite renders through a GL context and would otherwise pass by skipping.
+_natron_registered_suites(_natron_found ShaderViewValuesStormTest)
+if(_natron_found)
+    set_tests_properties(ShaderViewValuesStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
@@ -325,7 +472,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
             USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
             USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
-            USDRenderMoonRayGeometrySettingsTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayGeometrySettingsTest ShaderViewValuesMoonRayTest MoonRayVdbMapRenderTest DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(_natron_found)
             set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
@@ -342,7 +489,7 @@ if(NATRON_CYCLES_BUNDLED)
             USDRenderCyclesMtlxTest USDRenderCyclesMtlxSurfacesTest USDRenderCyclesMtlxClosuresTest
             USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
             USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
-            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
+            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest ShaderViewValuesCyclesTest
             DelegateLightLevels CyclesLightLevels)
         _natron_registered_suites(_natron_found ${_suite})
         if(NOT _natron_found)

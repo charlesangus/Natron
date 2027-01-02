@@ -56,7 +56,18 @@ namespace {
     // Chunks per available thread, so a helper that starts late, on a pool busy with other tasks,
     // still finds work left.
     const int kChunksPerThread = 4;
+    // The samples a worker aims to read between two abort checks. A line is never split, so a
+    // line costlier than this is checked every line.
+    const std::size_t kAbortCheckSamples = (std::size_t)1 << 18;
 } // anonymous namespace
+
+int
+abortCheckLines(std::size_t samplesPerLine)
+{
+    const std::size_t lines = kAbortCheckSamples / std::max((std::size_t)1, samplesPerLine);
+
+    return (int)std::max((std::size_t)1, std::min((std::size_t)kAbortCheckLines, lines));
+}
 
 int
 channelIndexForBit(int nComps,
@@ -836,10 +847,11 @@ runLinePass(const Pass& pass,
     const std::size_t taps = std::max((std::size_t)1, pass.tapsPerSample);
 
     if (pass.kind == PassKind::LineX) {
+        const int checkEvery = abortCheckLines((std::size_t)width * taps);
         const std::function<void(int, int)> rows = [&](int first, int end) {
             const PassLineFn fn = pass.lineWorker();
             for (int line = first; line < end; ++line) {
-                if ((((line - first) % kAbortCheckLines) == 0) && cancel.check()) {
+                if ((((line - first) % checkEvery) == 0) && cancel.check()) {
                     return;
                 }
                 const int p = line / height;
@@ -918,10 +930,11 @@ runRowPass(const Pass& pass,
     const int length = pass.columns ? scratch.height : scratch.width;
     const int nLines = pass.perPlane ? scratch.nPlanes * lines : lines;
     const std::size_t pixelsPerLine = (std::size_t)length * (pass.perPlane ? 1 : scratch.nPlanes);
+    const int checkEvery = abortCheckLines(pixelsPerLine * std::max((std::size_t)1, pass.tapsPerSample));
     const std::function<void(int, int)> rows = [&](int first, int end) {
         const PassRowFn fn = pass.rowWorker(scratch);
         for (int line = first; line < end; ++line) {
-            if ((((line - first) % kAbortCheckLines) == 0) && cancel.check()) {
+            if ((((line - first) % checkEvery) == 0) && cancel.check()) {
                 return;
             }
             fn(line);

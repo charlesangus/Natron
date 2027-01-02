@@ -80,13 +80,7 @@ template <class ViewerGLImpl>
 static void
 releaseViewerGLResources(ViewerGLImpl& imp)
 {
-    imp.deleteOCIOTextures();
-    imp.ocioShaderDesc.reset();
-    imp.shaderCacheID.clear();
-    if (imp.shaderRGB) {
-        imp.shaderRGB->removeAllShaders();
-        imp.shaderRGB.reset();
-    }
+    imp.releaseShadersRGB();
     if (imp.shaderBlack) {
         imp.shaderBlack->removeAllShaders();
         imp.shaderBlack.reset();
@@ -147,12 +141,10 @@ ViewerGL::Implementation::Implementation(ViewerGL* this_,
     , iboTriangleStripId(0)
     , displayTextures()
     , partialUpdateTextures()
-    , shaderRGB()
+    , shadersRGB()
+    , boundShaderRGB(0)
     , shaderBlack()
     , shaderLoaded(false)
-    , shaderCacheID()
-    , ocioTextures()
-    , ocioShaderDesc()
     , shaderFailed(false)
     , infoViewer()
     , viewerTab(parent)
@@ -819,12 +811,13 @@ void
 ViewerGL::Implementation::unbindTextureAndReleaseShader(bool useShader)
 {
     if (useShader) {
-        if (shaderRGB) {
-            shaderRGB->release();
+        const ViewerRGBShader& shader = shadersRGB[boundShaderRGB];
+        if (shader.program) {
+            shader.program->release();
         }
-        for (std::size_t i = 0; i < ocioTextures.size(); ++i) {
+        for (std::size_t i = 0; i < shader.ocioTextures.size(); ++i) {
             glActiveTexture((GLenum)(GL_TEXTURE1 + i));
-            glBindTexture(ocioTextures[i].target, 0);
+            glBindTexture(shader.ocioTextures[i].target, 0);
         }
         glActiveTexture(GL_TEXTURE0);
     }
@@ -971,9 +964,12 @@ ViewerGL::Implementation::initializeCheckerboardTexture(bool mustCreateTexture)
 }
 
 ProjectColorManagement::DisplayProcessorPtr
-ViewerGL::Implementation::getDisplayProcessor() const
+ViewerGL::Implementation::getDisplayProcessor(int textureIndex) const
 {
     ViewerInstance* node = _this->getInternalNode();
+    if (node && (textureIndex >= 0)) {
+        return node->getDisplayProcessor(textureIndex);
+    }
     AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
     ProjectPtr project = app ? app->getProject() : ProjectPtr();
     ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
@@ -987,12 +983,27 @@ ViewerGL::Implementation::getDisplayProcessor() const
 }
 
 void
-ViewerGL::Implementation::deleteOCIOTextures()
+ViewerGL::Implementation::deleteOCIOTextures(ViewerRGBShader& shader)
 {
-    for (std::size_t i = 0; i < ocioTextures.size(); ++i) {
-        glDeleteTextures(1, &ocioTextures[i].id);
+    for (std::size_t i = 0; i < shader.ocioTextures.size(); ++i) {
+        glDeleteTextures(1, &shader.ocioTextures[i].id);
     }
-    ocioTextures.clear();
+    shader.ocioTextures.clear();
+}
+
+void
+ViewerGL::Implementation::releaseShadersRGB()
+{
+    for (ViewerRGBShader& shader : shadersRGB) {
+        deleteOCIOTextures(shader);
+        shader.ocioShaderDesc.reset();
+        shader.cacheID.clear();
+        if (shader.program) {
+            shader.program->removeAllShaders();
+            shader.program.reset();
+        }
+    }
+    boundShaderRGB = 0;
 }
 
 static void
@@ -1013,17 +1024,18 @@ setOCIOTextureParameters(GLenum target,
 }
 
 bool
-ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayProcessorPtr& processor)
+ViewerGL::Implementation::buildShaderRGB(ViewerRGBShader& shader,
+                                         const ProjectColorManagement::DisplayProcessorPtr& processor)
 {
     // always running in the main thread
     assert(qApp && qApp->thread() == QThread::currentThread());
 
-    deleteOCIOTextures();
-    ocioShaderDesc.reset();
-    shaderCacheID.clear();
-    if (shaderRGB) {
-        shaderRGB->removeAllShaders();
-        shaderRGB.reset();
+    deleteOCIOTextures(shader);
+    shader.ocioShaderDesc.reset();
+    shader.cacheID.clear();
+    if (shader.program) {
+        shader.program->removeAllShaders();
+        shader.program.reset();
     }
 
     QString error;
@@ -1073,7 +1085,7 @@ ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayPr
                 texture.target = GL_TEXTURE_3D;
                 texture.samplerName = samplerName;
                 glGenTextures(1, &texture.id);
-                ocioTextures.push_back(texture);
+                shader.ocioTextures.push_back(texture);
                 glActiveTexture(unit);
                 glBindTexture(GL_TEXTURE_3D, texture.id);
                 setOCIOTextureParameters(GL_TEXTURE_3D, interpolation);
@@ -1121,7 +1133,7 @@ ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayPr
                 texture.target = is1D ? GL_TEXTURE_1D : GL_TEXTURE_2D;
                 texture.samplerName = samplerName;
                 glGenTextures(1, &texture.id);
-                ocioTextures.push_back(texture);
+                shader.ocioTextures.push_back(texture);
                 glActiveTexture(unit);
                 glBindTexture(texture.target, texture.id);
                 setOCIOTextureParameters(texture.target, interpolation);
@@ -1135,9 +1147,9 @@ ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayPr
             error = QString::fromUtf8(e.what());
         }
 
-        for (std::size_t i = 0; i < ocioTextures.size(); ++i) {
+        for (std::size_t i = 0; i < shader.ocioTextures.size(); ++i) {
             glActiveTexture((GLenum)(GL_TEXTURE1 + i));
-            glBindTexture(ocioTextures[i].target, 0);
+            glBindTexture(shader.ocioTextures[i].target, 0);
         }
         glActiveTexture((GLenum)prevActiveTexture);
         if (prevUnpackBuffer) {
@@ -1146,10 +1158,10 @@ ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayPr
     }
 
     if (error.isEmpty()) {
-        shaderRGB.reset(new QOpenGLShaderProgram(_this->context()));
+        shader.program.reset(new QOpenGLShaderProgram(_this->context()));
         const std::string fragmentSource = composeViewerFragmentShader(ocioShaderText);
-        if (!shaderRGB->addShaderFromSourceCode(QOpenGLShader::Vertex, vertRGB) || !shaderRGB->addShaderFromSourceCode(QOpenGLShader::Fragment, QString::fromUtf8(fragmentSource.c_str())) || !shaderRGB->link()) {
-            error = shaderRGB->log();
+        if (!shader.program->addShaderFromSourceCode(QOpenGLShader::Vertex, vertRGB) || !shader.program->addShaderFromSourceCode(QOpenGLShader::Fragment, QString::fromUtf8(fragmentSource.c_str())) || !shader.program->link()) {
+            error = shader.program->log();
             if (error.isEmpty()) {
                 error = QString::fromUtf8("unknown compile or link error");
             }
@@ -1157,10 +1169,10 @@ ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayPr
     }
 
     if (!error.isEmpty()) {
-        deleteOCIOTextures();
-        if (shaderRGB) {
-            shaderRGB->removeAllShaders();
-            shaderRGB.reset();
+        deleteOCIOTextures(shader);
+        if (shader.program) {
+            shader.program->removeAllShaders();
+            shader.program.reset();
         }
         const QString message = QString::fromUtf8("The viewer's OpenColorIO display shader could not be built (%1); "
                                                   "the viewer falls back to 8-bit textures transformed on the CPU.")
@@ -1178,8 +1190,8 @@ ViewerGL::Implementation::buildShaderRGB(const ProjectColorManagement::DisplayPr
         return false;
     }
 
-    ocioShaderDesc = desc;
-    shaderCacheID = processor->cacheID;
+    shader.ocioShaderDesc = desc;
+    shader.cacheID = processor->cacheID;
 
     return true;
 } // buildShaderRGB
@@ -1193,12 +1205,17 @@ ViewerGL::Implementation::activateShaderRGB(int texIndex)
     if (shaderFailed) {
         return false;
     }
-    ProjectColorManagement::DisplayProcessorPtr processor = getDisplayProcessor();
-    if (!shaderRGB || !processor || (processor->cacheID != shaderCacheID)) {
-        if (!buildShaderRGB(processor)) {
+    ProjectColorManagement::DisplayProcessorPtr processor = getDisplayProcessor(texIndex);
+    boundShaderRGB = (texIndex == 1) ? 1 : 0;
+    ViewerRGBShader& shader = shadersRGB[boundShaderRGB];
+    if (!shader.program || !processor || (processor->cacheID != shader.cacheID)) {
+        if (!buildShaderRGB(shader, processor)) {
             return false;
         }
     }
+    QOpenGLShaderProgram* const shaderRGB = shader.program.get();
+    const std::vector<OCIOLutTexture>& ocioTextures = shader.ocioTextures;
+    const OCIO_NAMESPACE::GpuShaderDescRcPtr& ocioShaderDesc = shader.ocioShaderDesc;
 
     if ( !shaderRGB->bind() ) {
         qDebug() << "Error when binding shader" << qPrintable( shaderRGB->log() );

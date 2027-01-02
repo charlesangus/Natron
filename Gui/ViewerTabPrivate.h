@@ -140,6 +140,34 @@ struct ViewerTabPrivate
     Button* refinementPausedButton;
     Button* renderEverythingButton;
     Label* refineSamplesLabel;
+    // Under the second row, shown while input A is a shader node; its widgets are named by the knobs they show.
+    QWidget* shaderViewRow = nullptr;
+    ComboBox* shaderViewShape = nullptr;
+    Label* shaderViewRendererLabel = nullptr;
+    ComboBox* shaderViewRenderer = nullptr;
+    ComboBox* shaderViewResolution = nullptr;
+    SpinBox* shaderViewSamples = nullptr;
+    SpinBox* shaderViewUdimTile = nullptr;
+    QCheckBox* shaderViewUdimAll = nullptr;
+    // Says UDIM All applies to the Tile, while it is on with another shape.
+    Label* shaderViewUdimNote = nullptr;
+    SpinBox* shaderViewSize = nullptr;
+    Label* shaderViewEnvironmentLabel = nullptr;
+    LineEdit* shaderViewEnvironment = nullptr;
+    Button* shaderViewEnvironmentBrowse = nullptr;
+    Label* shaderViewRotationLabel = nullptr;
+    SpinBox* shaderViewRotation = nullptr;
+    Label* shaderViewTiltLabel = nullptr;
+    SpinBox* shaderViewTilt = nullptr;
+    Button* shaderViewResetLights = nullptr;
+    // Whether a plain drag turns the lights, as the shader view row last showed.
+    bool shaderLightsDraggable = false;
+    // A drag of the shader view's lights in the viewer: its undo gesture, whether it turned draft
+    // rendering on, and the values it started from.
+    UndoGesture shaderLightsGesture;
+    bool shaderLightsDraft = false;
+    double shaderLightsRotationOnPress = 0.;
+    double shaderLightsTiltOnPress = 0.;
     // Which bars the user shows, saved with the viewer; the 2D flags apply while it shows an image.
     Serialization::ViewerBarsSerialization bars;
     QAction* toggleToolBarAction;
@@ -188,6 +216,7 @@ struct ViewerTabPrivate
     ComboBox* viewerDisplay;
     ComboBox* viewerView;
     ComboBox* viewerLook; // item 0 is "None"
+    Button* viewerProcessButton;
     bool populatingDisplayTransform; // set while the three menus above are refilled, so their signals are ignored
     ProjectColorManagementPtr colorManagement;
     int configChangedCallbackId;

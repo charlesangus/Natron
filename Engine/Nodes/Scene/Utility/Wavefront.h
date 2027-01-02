@@ -424,7 +424,7 @@ wavefrontDeepAovFloats(const WavefrontAovs& aovs)
     return static_cast<std::uint32_t>(kernelDataAovFloats(wavefrontDeepAovs(aovs)) + 3 * std::size_t(wavefrontLightGroupCount(aovs)));
 }
 
-// The AOVs of wavefrontDeepAovs() whose merged value is the heavier contributor's, not a weighted sum.
+// The AOVs of wavefrontDeepAovs() whose merged value is that of the contributor that shows most, not a weighted sum.
 inline std::uint32_t
 wavefrontDeepClosestAovs(const WavefrontAovs& aovs)
 {

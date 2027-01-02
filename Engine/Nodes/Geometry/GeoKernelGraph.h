@@ -99,7 +99,8 @@ public:
  **/
 class GeoKernelGraph
     : public NetworkBuilder,
-      public KernelContextProvider {
+      public KernelContextProvider,
+      public KernelCodeSource {
 public:
     static EffectInstance* BuildEffect(NodePtr n)
     {
@@ -158,6 +159,9 @@ public:
 
     virtual int getGraphInputCount() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // Its result is the Output of its own kernel context, never another context's.
+    virtual bool acceptsResultPlugin(const std::string& pluginId) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // The label of the Input node, which the inherited label would strip of its "Input".
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -168,21 +172,12 @@ public:
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
-    /** @brief The generated source and where it came from, for showing it. */
-    struct CodeSnapshot {
-        std::string source;
-        // The lines, from 1, of each emitted node.
-        std::map<NodePtr, std::vector<int>> nodeLines;
-        // The line of source the last cook failed to compile, from 1; zero when it did not fail on this source.
-        int errorLine = 0;
-    };
-
     /**
      * @brief The source of the network as the last cook generated it while no edit has come since,
      * otherwise generated now at the current time, with the attributes the last cook's input
      * had (see useCookedAttributes()). Main thread.
      **/
-    CodeSnapshot getCodeSnapshot() const WARN_UNUSED_RETURN;
+    virtual CodeSnapshot getCodeSnapshot() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
     /** @brief True to hide Run Over and always run over points. */

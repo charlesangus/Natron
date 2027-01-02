@@ -12,8 +12,9 @@
 # Usage:
 #   tools/ci/local/test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
 #   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
-#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
+#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_LABEL=<re>] [NATRON_CTEST_LABEL_EXCLUDE=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
+#   tools/ci/local/test.sh rerun-tests [debug|release|fast] <names-file>
 #
 #   NATRON_CTEST_JOBS       -> ctest only: how many cases run at once, all as
 #                              clients of the one Xvfb server. Unset or 1 is
@@ -48,6 +49,18 @@
 #                              suite, e.g. '^NativeBlurTest$'); a regex that
 #                              matches nothing fails the run instead of passing
 #                              it empty. Forwarded into the container when set.
+#   NATRON_CTEST_LABEL      -> ctest only: run just the entries with a label
+#                              matching this regex (`ctest -L`). Combines with
+#                              NATRON_CTEST_REGEX (both must match).
+#                              Forwarded when set.
+#   NATRON_CTEST_LABEL_EXCLUDE
+#                           -> ctest only: skip the entries with a label
+#                              matching this regex (`ctest -LE`), e.g. `heavy`
+#                              for the suites PR CI leaves to remote gates and
+#                              nightly. Gates that select by NATRON_CTEST_REGEX
+#                              leave it unset and still get heavy suites.
+#                              Same combination rules as NATRON_CTEST_LABEL.
+#                              Forwarded when set.
 #   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n> so n jobs on the
 #                              same build tree run the whole suite between them.
 #                              With Tests/ctest-costs.tsv the entries are split
@@ -58,8 +71,9 @@
 #                              0,0,0,<numbers>`. Without the table, or if that
 #                              fails, every n-th entry starting at the i-th
 #                              (`ctest -I i,,n`), logged. Numbering is the
-#                              tree's full test list, so with NATRON_CTEST_REGEX
-#                              a shard runs only the matches that fall in it.
+#                              selected list (after NATRON_CTEST_REGEX, _LABEL
+#                              and _LABEL_EXCLUDE), so n shards cover each
+#                              selected entry exactly once.
 #                              Forwarded into the container when set.
 #   GTEST_SHUFFLE,
 #   GTEST_RANDOM_SEED,
@@ -113,6 +127,17 @@
 #                              run -ex "thread apply all bt" --args`, and a run
 #                              that ends in a signal or a non-zero exit counts as
 #                              failed even though gdb itself exits 0.
+#   rerun-tests <file>     -> runs each ctest name listed in <file> (one per
+#                              line, as ctest-costs.py budget --over-file writes
+#                              them) by itself, one after another, with the
+#                              launcher and --timeout of the `ctest`
+#                              subcommand. Each name is matched as an
+#                              anchored, escaped `ctest -R`. The result lines go
+#                              to <build dir>/Testing/Temporary/ctest-recheck-stdout.log
+#                              for ctest-costs.py budget --recheck-log. The main
+#                              run's LastTest.log and LastTestsFailed.log are put
+#                              back afterwards. Exits
+#                              non-zero if any of them failed or matched nothing.
 #   startup                -> starts the built GUI binary under a GLX-capable
 #                              Xvfb on software GL and requires its main window
 #                              to be exposed (Tests/gui/debug_startup.py, through
@@ -158,6 +183,9 @@ set -euo pipefail
 
 # See the header comment for how this number was chosen.
 SMOKE_TIMEOUT_SECONDS=300
+# Only a default: every discovered gtest suite carries its own TIMEOUT property, which
+# wins; this bounds the tests registered without one.
+CTEST_TIMEOUT_SECONDS=300
 
 # --- argument parsing --------------------------------------------------------
 SUBCOMMAND=""
@@ -168,15 +196,17 @@ REPEAT_COUNT=""
 REPEAT_PARALLEL=4
 REPEAT_NO_LOAD=0
 REPEAT_TIMEOUT_OVERRIDE="${NATRON_REPEAT_TIMEOUT:-900}"
+RERUN_FILE=""
 ORIG_ARGS=("$@")
 USAGE="usage: test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
-       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]"
+       test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--no-load] [--gdb] [debug|release|fast]
+       test.sh rerun-tests [debug|release|fast] <names-file>"
 
 while [[ $# -gt 0 ]]; do
     arg="$1"
     shift
     case "${arg}" in
-        ctest|smoke|startup|repeat)
+        ctest|smoke|startup|repeat|rerun-tests)
             SUBCOMMAND="${arg}"
             ;;
         debug|release|fast)
@@ -209,6 +239,8 @@ while [[ $# -gt 0 ]]; do
                 REPEAT_NAME="${arg}"
             elif [[ "${SUBCOMMAND}" == "repeat" && -z "${REPEAT_COUNT}" && "${arg}" =~ ^[1-9][0-9]*$ ]]; then
                 REPEAT_COUNT="${arg}"
+            elif [[ "${SUBCOMMAND}" == "rerun-tests" && -z "${RERUN_FILE}" ]]; then
+                RERUN_FILE="${arg}"
             else
                 echo "test.sh: unknown argument '${arg}'" >&2
                 echo "${USAGE}" >&2
@@ -227,6 +259,17 @@ fi
 if [[ ! "${REPEAT_TIMEOUT_OVERRIDE}" =~ ^[1-9][0-9]*$ ]]; then
     echo "test.sh: NATRON_REPEAT_TIMEOUT needs a positive number of seconds, got '${REPEAT_TIMEOUT_OVERRIDE}'" >&2
     exit 1
+fi
+
+if [[ "${SUBCOMMAND}" == "rerun-tests" ]]; then
+    if [[ ! -f "${RERUN_FILE}" ]]; then
+        echo "test.sh: rerun-tests needs a file of ctest names, got '${RERUN_FILE}'" >&2
+        echo "${USAGE}" >&2
+        exit 1
+    fi
+    # The run cds into the build dir, and the container hop may start elsewhere.
+    RERUN_FILE="$(cd "$(dirname "${RERUN_FILE}")" && pwd)/$(basename "${RERUN_FILE}")"
+    ORIG_ARGS=(rerun-tests "${BUILD_TYPE}" "${RERUN_FILE}")
 fi
 
 if [[ "${SUBCOMMAND}" == "repeat" && ( -z "${REPEAT_NAME}" || -z "${REPEAT_COUNT}" ) ]]; then
@@ -261,7 +304,7 @@ if ! in_container; then
     # long-lived container, so variables that steer the run are re-applied
     # through env(1) on the container side.
     forwarded_env=()
-    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX NATRON_CTEST_SHARD GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
+    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX NATRON_CTEST_LABEL NATRON_CTEST_LABEL_EXCLUDE NATRON_CTEST_SHARD GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
         if [[ -n "${!var:-}" ]]; then
             forwarded_env+=("${var}=${!var}")
         fi
@@ -290,7 +333,13 @@ if [[ ! -d "${BUILD_DIR}" ]]; then
     exit 1
 fi
 
-if [[ ( "${SUBCOMMAND}" == "ctest" || "${SUBCOMMAND}" == "repeat" ) ]] && grep -qs '^NATRON_BUILD_TESTS:[A-Z]*=OFF$' "${BUILD_DIR}/CMakeCache.txt"; then
+# Cleared ahead of every exit below, so summary.sh never reports a previous run's count.
+EXCLUDED_COUNT_FILE="${BUILD_DIR}/Testing/Temporary/ctest-excluded.count"
+if [[ "${SUBCOMMAND}" == "ctest" ]]; then
+    rm -f "${EXCLUDED_COUNT_FILE}"
+fi
+
+if [[ ( "${SUBCOMMAND}" == "ctest" || "${SUBCOMMAND}" == "repeat" || "${SUBCOMMAND}" == "rerun-tests" ) ]] && grep -qs '^NATRON_BUILD_TESTS:[A-Z]*=OFF$' "${BUILD_DIR}/CMakeCache.txt"; then
     echo "test.sh: ERROR: ${BUILD_DIR} was configured without tests." >&2
     echo "Run tools/ci/local/build.sh ${BUILD_TYPE} --tests first." >&2
     exit 1
@@ -328,12 +377,15 @@ case "${SUBCOMMAND}" in
             echo "test.sh: ERROR: NATRON_CTEST_JOBS must be a positive integer, got '${CTEST_JOBS}'" >&2
             exit 1
         fi
-        # Only a default: every discovered gtest suite carries its own TIMEOUT property, which
-        # wins; this bounds the tests registered without one.
-        CTEST_TIMEOUT_SECONDS=300
         CTEST_FILTER=()
         if [[ -n "${NATRON_CTEST_REGEX:-}" ]]; then
             CTEST_FILTER=(-R "${NATRON_CTEST_REGEX}" --no-tests=error)
+        fi
+        if [[ -n "${NATRON_CTEST_LABEL:-}" ]]; then
+            CTEST_FILTER+=(-L "${NATRON_CTEST_LABEL}" --no-tests=error)
+        fi
+        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
+            CTEST_FILTER+=(-LE "${NATRON_CTEST_LABEL_EXCLUDE}")
         fi
         if [[ -n "${NATRON_CTEST_SHARD:-}" ]]; then
             if [[ ! "${NATRON_CTEST_SHARD}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
@@ -349,7 +401,10 @@ case "${SUBCOMMAND}" in
                 # Every shard job runs this on the same tree and gets the same partition.
                 if SHARD_NUMBERS="$(python3 "${SCRIPT_DIR}/ctest-costs.py" assign \
                         --shard "${NATRON_CTEST_SHARD}" --jobs "${CTEST_JOBS}" \
-                        --costs "${COSTS_TSV}" --build-dir "${BUILD_DIR}")" \
+                        --costs "${COSTS_TSV}" --build-dir "${BUILD_DIR}" \
+                        ${NATRON_CTEST_REGEX:+--regex "${NATRON_CTEST_REGEX}"} \
+                        ${NATRON_CTEST_LABEL:+--label "${NATRON_CTEST_LABEL}"} \
+                        ${NATRON_CTEST_LABEL_EXCLUDE:+--label-exclude "${NATRON_CTEST_LABEL_EXCLUDE}"})" \
                     && [[ -n "${SHARD_NUMBERS}" ]]; then
                     # Start, End and Stride of 0 select nothing by range, leaving only the listed numbers.
                     CTEST_FILTER+=(-I "0,0,0,${SHARD_NUMBERS}")
@@ -420,6 +475,12 @@ case "${SUBCOMMAND}" in
         }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
+        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
+            # summary.sh runs outside the container, where ctest may not exist, so the count is recorded here.
+            ctest -N -L "${NATRON_CTEST_LABEL_EXCLUDE}" ${NATRON_CTEST_REGEX:+-R "${NATRON_CTEST_REGEX}"} \
+                ${NATRON_CTEST_LABEL:+-L "${NATRON_CTEST_LABEL}"} \
+                | sed -n 's/^Total Tests: \([0-9][0-9]*\).*/\1/p' > "${EXCLUDED_COUNT_FILE}" || true
+        fi
         RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
         rm -f "${RETRIED_LIST}" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-passed.log"
         if [[ "${CTEST_JOBS}" -eq 1 ]]; then
@@ -522,6 +583,63 @@ case "${SUBCOMMAND}" in
         fi
         list_stall_logs
         list_cores
+        exit "${rc}"
+        ;;
+
+    rerun-tests)
+        rerun_names=()
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            line="${line%$'\r'}"
+            if [[ -n "${line}" ]]; then
+                rerun_names+=("${line}")
+            fi
+        done < "${RERUN_FILE}"
+        RECHECK_STDOUT="${BUILD_DIR}/Testing/Temporary/ctest-recheck-stdout.log"
+        mkdir -p "${BUILD_DIR}/Testing/Temporary"
+        : > "${RECHECK_STDOUT}"
+        if [[ -z "${NATRON_TEST_STALL_LOG_DIR:-}" ]]; then
+            NATRON_TEST_STALL_LOG_DIR="${BUILD_DIR}/Testing/stall-logs"
+        fi
+        mkdir -p "${NATRON_TEST_STALL_LOG_DIR}"
+        export NATRON_TEST_STALL_LOG_DIR
+        cd "${BUILD_DIR}"
+        echo "+ cd ${BUILD_DIR}"
+        # ctest rewrites these on every run; the job summary reads the main run's copies.
+        SAVED_DIR="$(mktemp -d)"
+        for saved in LastTest.log LastTestsFailed.log; do
+            if [[ -f "Testing/Temporary/${saved}" ]]; then
+                cp -p "Testing/Temporary/${saved}" "${SAVED_DIR}/${saved}"
+            fi
+        done
+        # shellcheck disable=SC2317,SC2329
+        restore_main_logs() {
+            for saved in LastTest.log LastTestsFailed.log; do
+                if [[ -f "${SAVED_DIR}/${saved}" ]]; then
+                    cp -p "${SAVED_DIR}/${saved}" "${BUILD_DIR}/Testing/Temporary/${saved}"
+                else
+                    rm -f "${BUILD_DIR}/Testing/Temporary/${saved}"
+                fi
+            done
+            rm -rf "${SAVED_DIR:?}"
+        }
+        trap restore_main_logs EXIT
+        rc=0
+        for name in ${rerun_names[@]+"${rerun_names[@]}"}; do
+            # ctest -R is a CMake regex, where a backslash makes any character literal.
+            regex="^$(printf '%s' "${name}" | sed 's/[][\\^$.|?*+(){}]/\\&/g')\$"
+            echo "== test.sh: ctest -j 1 -R '${regex}' alone (${BUILD_TYPE}) =="
+            echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest -j 1 --timeout ${CTEST_TIMEOUT_SECONDS} --output-on-failure -R '${regex}' --no-tests=error"
+            set +e
+            xvfb-run --auto-servernum ctest -j 1 --timeout "${CTEST_TIMEOUT_SECONDS}" --output-on-failure \
+                -R "${regex}" --no-tests=error 2>&1 | tee -a "${RECHECK_STDOUT}"
+            name_rc=${PIPESTATUS[0]}
+            set -e
+            if [[ "${name_rc}" -ne 0 ]]; then
+                echo "test.sh: re-run of ${name} exited ${name_rc}"
+                rc=1
+            fi
+        done
+        echo "Re-run result lines: ${RECHECK_STDOUT}"
         exit "${rc}"
         ;;
 

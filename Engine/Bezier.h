@@ -755,6 +755,32 @@ public:
     void unlinkPoint(int index, bool bake);
 
     /**
+     * @brief Drives the x (component 0) or y (component 1) of the control point at index, or of
+     * its feather point, with a live override; null clears it and the point evaluates from its
+     * keys again. The override wins over a track link and moves the point's tangents with it.
+     * On an axis its feather point is not driven on, the feather moves by as much as the point.
+     * Nothing about it is saved, and the keys are left alone. Main thread only; during a render
+     * the render keeps the previous override until the queued GUI edits are written back.
+     * Returns false for a bad index or component.
+     **/
+    bool setPointOverride(int index, bool feather, int component, const KnobValueOverridePtr& valueOverride);
+
+    /**
+     * @brief The override setPointOverride() installed, or null.
+     **/
+    KnobValueOverridePtr getPointOverride(int index, bool feather, int component) const;
+
+    /**
+     * @brief Whether any control or feather point of this shape is driven.
+     **/
+    bool hasPointOverrides() const;
+
+    /**
+     * @brief Clears the override of every control and feather point. Main thread only.
+     **/
+    void clearPointOverrides();
+
+    /**
      * @brief Whether any control or feather point follows a track.
      **/
     bool hasTrackLinks() const;
@@ -1016,6 +1042,10 @@ Q_SIGNALS:
     void animationRemoved();
 
     void controlPointRemoved();
+
+    /// Emitted on the main thread after points are added, inserted, removed or replaced so that
+    /// the point at an index may have changed.
+    void controlPointsChanged();
 
     void curveEditorPointsRequested(const std::list<BezierCPPtr>& points, bool show);
 

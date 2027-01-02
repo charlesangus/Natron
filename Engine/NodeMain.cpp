@@ -59,6 +59,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 #include "Serialization/NodeSerialization.h"
 
@@ -72,6 +73,7 @@ Node::load(const CreateNodeArgs& args)
 
     ///cannot load twice
     assert(!_imp->effect);
+    _imp->activationPending = true;
     _imp->isPartOfProject = !args.getProperty<bool>(kCreateNodeArgsPropOutOfProject);
 
     NodeCollectionPtr group = getGroup();
@@ -166,8 +168,8 @@ Node::load(const CreateNodeArgs& args)
             setOverlayColor(layout.overlayR, layout.overlayG, layout.overlayB);
         }
         setKnobGuiHeights(layout.knobHeights);
-        if (ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(_imp->effect.get())) {
-            viewer->refreshLockDecoration();
+        if (ViewerInputLocksI* locks = dynamic_cast<ViewerInputLocksI*>(_imp->effect.get())) {
+            locks->refreshLockDecoration();
         }
     }
 
@@ -206,6 +208,7 @@ Node::load(const CreateNodeArgs& args)
     if (group) {
         group->notifyNodeActivated(thisShared);
     }
+    _imp->activationPending = false;
 
     if (!serialization) {
         computeHash();
@@ -222,6 +225,7 @@ Node::load(const CreateNodeArgs& args)
     // Messages posted while a silently created node is incomplete are dropped, so the node counts as
     // created before the effect reports on its loaded state.
     _imp->nodeCreated = true;
+    ViewerProcess::onGraphChanged(getApp());
 
     {
         NodeCreationStageLog::Scope stage("onEffectCreated");
@@ -324,14 +328,16 @@ Node::restoreUserKnobs(const Serialization::NodeSerialization& serialization)
 namespace {
 
 // Knobs a preset never changes, whatever it holds: they describe this particular node (what it is
-// called, whether it is on, which file it reads or writes) rather than its look. Every reader and
-// writer, native, deep or OpenFX, names its file knob kOfxImageEffectFileParamName, and a reader
-// its proxy file kOfxImageEffectProxyParamName. A Precomp's file is the project it reads.
+// called, whether it is on, which file it reads or writes, which slot of its group it feeds) rather
+// than its look. Every reader and writer, native, deep or OpenFX, names its file knob
+// kOfxImageEffectFileParamName, and a reader its proxy file kOfxImageEffectProxyParamName. A
+// Precomp's file is the project it reads. A group input's order key taken from another input would
+// repeat that input's key, and a reset one would send it after every other input.
 bool
 isKeptByPresets(const KnobIPtr& knob)
 {
     const std::string& name = knob->getName();
-    if ((name == kUserLabelKnobName) || (name == kNatronOfxParamStringSublabelName) || (name == kDisableNodeKnobName)) {
+    if ((name == kUserLabelKnobName) || (name == kNatronOfxParamStringSublabelName) || (name == kDisableNodeKnobName) || (name == kNatronGroupInputOrderParamName)) {
         return true;
     }
     if ((name != kOfxImageEffectFileParamName) && (name != kOfxImageEffectProxyParamName) && (name != kPrecompParamProjectFilename)) {
@@ -676,9 +682,9 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
 
 
     ///Quit any rendering
-    OutputEffectInstance* isOutput = dynamic_cast<OutputEffectInstance*>( _imp->effect.get() );
-    if (isOutput) {
-        isOutput->getRenderEngine()->quitEngine(true);
+    const RenderEnginePtr engine = _imp->renderEngine();
+    if (engine) {
+        engine->quitEngine(true);
     }
 
     ///Remove all images in the cache associated to this node

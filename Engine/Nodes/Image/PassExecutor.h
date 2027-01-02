@@ -66,6 +66,14 @@ namespace PassExec {
 const int kAbortCheckLines = 16;
 
 /**
+ * @brief How many lines of samplesPerLine samples read each (pixels times taps per pixel) a
+ * worker runs between two abort checks: kAbortCheckLines for cheap lines, fewer as lines cost
+ * more, down to a check before every line. A pool thread only sees an abort once the thread that
+ * owns the cancellation has checked, so the interval counts twice in how long a cancel takes.
+ **/
+int abortCheckLines(std::size_t samplesPerLine) WARN_UNUSED_RETURN;
+
+/**
  * @brief The index in an nComps-channel pixel of the channel on colour bit `bit`, or -1.
  **/
 int channelIndexForBit(int nComps, int bit) WARN_UNUSED_RETURN;

@@ -6,6 +6,8 @@
 #   ctest <build-dir> <log-artifact>
 #                                              pass/fail/total counts, failed test names and
 #                                              the cases that passed only on retry
+#   budget <report>                            over-budget tests and the slowest ones, from the
+#                                              report ctest-costs.py budget wrote
 #   gui <script> <result> <artifact>           script, result, output artifact
 #   legs <title> <name>=<result>...            one line per job or matrix leg
 #   note <title> <line>...                     a heading and free-form lines
@@ -15,6 +17,7 @@
 # so every missing file is reported as "unknown" and the exit status is always 0.
 #
 # JOB_STATUS (the job's `job.status`), when set, is shown as the result.
+# NATRON_CTEST_LABEL_EXCLUDE, when set, adds a line counting the suites that label skipped.
 # SUMMARY_TITLE, when set, replaces the ctest subcommand's heading, e.g. to name a shard.
 set -u
 
@@ -113,7 +116,7 @@ failed_names() {
 
 cmd_ctest() {
     local dir="${1:-}" log_artifact="${2:-}"
-    local temp="${dir}/Testing/Temporary" counts="" passed failed total names shown retried="" retried_count=0 kept
+    local temp="${dir}/Testing/Temporary" skipped counts="" passed failed total names shown retried="" retried_count=0 kept
     counts="$(counts_from_stdout "${temp}/ctest-stdout.log")" ||
         counts="$(counts_from_last_test "${temp}/LastTest.log")" || counts=""
     names="$(failed_names "${dir}")"
@@ -142,6 +145,10 @@ cmd_ctest() {
         else
             printf -- "- Passed / failed / total: unknown (no ctest output found in ${BT}%s${BT})\n" "${dir}"
         fi
+        if [[ -n "${NATRON_CTEST_LABEL_EXCLUDE:-}" ]]; then
+            skipped="$(grep -E '^[0-9]+$' "${temp}/ctest-excluded.count" 2>/dev/null | head -n 1)"
+            printf -- '- %s %s suites skipped; remote gates and nightly run them\n' "${skipped:-unknown number of}" "${NATRON_CTEST_LABEL_EXCLUDE}"
+        fi
         if [[ -n "${log_artifact}" ]]; then
             printf -- "- Log artifact: ${BT}%s${BT}\n" "${log_artifact}"
         fi
@@ -165,6 +172,56 @@ cmd_ctest() {
                 fi
                 printf '\n'
             fi
+        fi
+    } | out
+}
+
+cmd_budget() {
+    local report="${1:-}" heading over leave slowest recheck problem seconds name rest
+    [[ -e "${report}" ]] || return 0
+    if [[ ! -s "${report}" ]]; then
+        printf '### Test time budget\n\n- Test time budget: unknown (the budget check wrote no report)\n' | out
+        return 0
+    fi
+    heading="$(head -n 1 "${report}")"
+    leave="$(awk '/^Could leave/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    over="$(awk '/test\(s\) over the budget/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    recheck="$(awk '/^Re-check of the/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    problem="$(grep -m1 '^The re-check counts' "${report}" 2>/dev/null || true)"
+    slowest="$(awk '/slowest tests:/ { in_list = 1; next } in_list && NF == 0 { exit } in_list' "${report}" 2>/dev/null)"
+    {
+        printf '### Test time budget\n\n'
+        printf -- '- %s\n' "${heading}"
+        if [[ -n "${over}" ]]; then
+            printf '\nOver the budget:\n\n'
+            while read -r seconds _ name; do
+                printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
+            done <<<"${over}"
+        elif [[ -n "${recheck}" ]]; then
+            printf -- '- No test is over the budget after the re-check\n'
+        else
+            printf -- '- No test is over the budget\n'
+        fi
+        if [[ -n "${recheck}" ]]; then
+            printf '\nRe-checked alone (main run, then re-check):\n\n'
+            while read -r seconds _ name rest; do
+                printf -- "- ${BT}%s${BT}: %s s, %s\n" "${name}" "${seconds}" "${rest}"
+            done <<<"${recheck}"
+            if [[ -n "${problem}" ]]; then
+                printf '\n%s\n' "${problem}"
+            fi
+        fi
+        if [[ -n "${leave}" ]]; then
+            printf '\nCould leave the heavy label (not a failure):\n\n'
+            while read -r seconds _ name; do
+                printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
+            done <<<"${leave}"
+        fi
+        if [[ -n "${slowest}" ]]; then
+            printf '\n10 slowest tests:\n\n'
+            while read -r seconds _ name; do
+                printf -- "- ${BT}%s${BT}: %s s\n" "${name}" "${seconds}"
+            done <<<"${slowest}"
         fi
     } | out
 }
@@ -207,6 +264,7 @@ main() {
     case "${sub}" in
     build) cmd_build "$@" ;;
     ctest) cmd_ctest "$@" ;;
+    budget) cmd_budget "$@" ;;
     gui) cmd_gui "$@" ;;
     legs) cmd_legs "$@" ;;
     note) cmd_note "$@" ;;

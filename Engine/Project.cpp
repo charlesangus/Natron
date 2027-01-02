@@ -112,6 +112,8 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/NotificationCenter.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -127,6 +129,7 @@
 #include "Engine/StandardPaths.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Engine/ViewerProcess.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -430,6 +433,8 @@ Project::loadProject(const QString & path,
             QMutexLocker k(&_imp->projectLock);
             _imp->loadedFromFolder = target.isFolder;
         }
+        // Exports wait for the whole board while it loads.
+        getApp()->getCurveNetExports()->flush();
         reportLoadWarnings();
         if (!loaded) {
             appPTR->showErrorLog();
@@ -470,6 +475,7 @@ Project::loadProject(const QString & path,
         return false;
     }
 
+    ViewerProcess::refreshAll(getApp());
     Q_EMIT loaded();
     {
         TakeName take;
@@ -843,6 +849,7 @@ Project::loadProjectFromBundleBytes(std::span<const std::byte> bytes,
         return false;
     }
 
+    ViewerProcess::refreshAll(getApp());
     Q_EMIT loaded();
     refreshViewersAndPreviews();
 
@@ -2675,6 +2682,19 @@ Project::initializeKnobs()
     _imp->viewerView->setAnimationEnabled(false);
     colorPage->addKnob(_imp->viewerView);
 
+    _imp->viewerProcess = AppManager::createKnob<KnobChoice>(this, tr("Viewer Process"));
+    _imp->viewerProcess->setName("viewerProcess");
+    _imp->viewerProcess->setHintToolTip(tr("The Viewer Process of viewers whose Viewer Process is Project Default: a group holding a "
+                                           "ViewerProcessInput the viewers show their inputs through. A group that is gone or holds no "
+                                           "ViewerProcessInput is kept, and those viewers show their inputs as they are.")
+                                            .toStdString());
+    _imp->viewerProcess->setAnimationEnabled(false);
+    _imp->viewerProcess->setMatchesExactID(true);
+    // Viewers render through the group itself: its hash reaches them as an upstream node's would.
+    _imp->viewerProcess->setHashExempt(true);
+    colorPage->addKnob(_imp->viewerProcess);
+    refreshViewerProcessChoices();
+
     refreshColorManagement(false);
     applyColorManagementDefaults(true);
 
@@ -3084,6 +3104,26 @@ Project::getDefaultDisplayView(std::string* display,
     }
     if (view) {
         *view = _imp->viewerView ? _imp->viewerView->getActiveEntry().id : std::string();
+    }
+}
+
+std::string
+Project::getViewerProcessChoice() const
+{
+    return _imp->viewerProcess ? _imp->viewerProcess->getActiveEntry().id : std::string();
+}
+
+void
+Project::setViewerProcessChoice(const std::string& choice)
+{
+    ViewerInstance::selectDisplayTransformEntry(_imp->viewerProcess, choice);
+}
+
+void
+Project::refreshViewerProcessChoices()
+{
+    if (_imp->viewerProcess) {
+        _imp->viewerProcess->populateChoices(ViewerProcess::choiceOptions(getApp(), false));
     }
 }
 
@@ -4023,6 +4063,13 @@ Project::onKnobValueChanged(KnobI* knob,
             getApp()->renderAllViewers(true);
         }
         shouldAutoSave = true;
+    } else if (knob == _imp->viewerProcess.get()) {
+        std::list<ViewerInstance*> viewers;
+        getViewers(&viewers);
+        for (ViewerInstance* viewer : viewers) {
+            viewer->onProjectViewerProcessChanged();
+        }
+        shouldAutoSave = true;
     } else if (knob == _imp->viewerDisplay.get()) {
         if (!_imp->suppressColorManagementRefresh) {
             repopulateViewerViews(_imp.get(), 0);
@@ -4308,6 +4355,8 @@ Project::reset(bool aboutToQuit, bool blocking)
         _imp->projectClosing = true;
     }
     OverlayMapFetch::abortAppFetches(getApp().get(), false);
+    getApp()->getCurveNetCookScheduler()->cancelAll();
+    getApp()->getCurveNetExports()->clear();
     getApp()->aboutToDestroyProjectNodes();
 
     if (!blocking) {
@@ -4337,6 +4386,8 @@ Project::closeProject_blocking(bool aboutToQuit)
         _imp->projectClosing = true;
     }
     OverlayMapFetch::abortAppFetches(getApp().get(), false);
+    getApp()->getCurveNetCookScheduler()->cancelAll();
+    getApp()->getCurveNetExports()->clear();
     getApp()->aboutToDestroyProjectNodes();
     NodesList nodesToWatch;
     getNodes_recursive(nodesToWatch, false);
@@ -4383,6 +4434,8 @@ Project::doResetEnd(bool aboutToQuit)
 
     // A fetch started after the nodes quit their processing must not render on cleared nodes.
     OverlayMapFetch::abortAppFetches(getApp().get(), true);
+    // Its tasks hold nodes, which must be free to go with the project.
+    getApp()->getCurveNetCookScheduler()->cancelAllAndWait();
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {
@@ -4401,7 +4454,10 @@ Project::doResetEnd(bool aboutToQuit)
     {
         std::vector<std::string> keep;
         KnobFile::appendPathsReadByOtherProjects(this, &keep);
-        SceneCaches::appendOpenFileLayerPaths(&keep);
+        std::vector<std::string> stampedFiles;
+        std::vector<std::pair<std::string, std::vector<std::string>>> stampedSequences;
+        FileStampRegistry::instance().recordedPaths(&stampedFiles, &stampedSequences);
+        SceneCaches::appendOpenFileLayerPaths(stampedFiles, stampedSequences, &keep);
         FileStampRegistry::instance().clearExcept(keep);
     }
 
@@ -6023,6 +6079,27 @@ Project::isProjectClosing() const
     QMutexLocker k(&_imp->projectClosingMutex);
 
     return _imp->projectClosing;
+}
+
+Project::ClosingScope::ClosingScope(Project* project)
+    : _project(project)
+    , _wasClosing(false)
+{
+    if (!_project) {
+        return;
+    }
+    QMutexLocker k(&_project->_imp->projectClosingMutex);
+    _wasClosing = _project->_imp->projectClosing;
+    _project->_imp->projectClosing = true;
+}
+
+Project::ClosingScope::~ClosingScope()
+{
+    if (!_project) {
+        return;
+    }
+    QMutexLocker k(&_project->_imp->projectClosingMutex);
+    _project->_imp->projectClosing = _wasClosing;
 }
 
 bool

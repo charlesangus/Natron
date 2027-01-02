@@ -350,15 +350,38 @@ public:
     void pipeViewerInput(const NodeGuiPtr& viewerGui, int inputNB, const NodeGuiPtr& source, bool isASide);
 
     /**
+     * @brief In a curve network holding a Curve Viewer node, shows input inputNB of it, connecting
+     * the node the input is locked to, or else the single selected curve node, to that input
+     * first. False, doing nothing, anywhere else.
+     **/
+    bool showCurveViewerInput(int inputNB);
+
+    /**
      * @brief Pipes the input from the node it is locked to and shows it on the given side. A lock
      * whose node can no longer be found is cleared.
      * @returns True if the input was recalled, false if the input is not locked.
      **/
     bool recallLockedViewerInput(const NodeGuiPtr& viewerGui, int inputNB, bool isASide);
 
+    /**
+     * @brief Keeps the viewer's layer choice meaningful after input inputNB came to show a shader
+     * node: output, when non-empty and one of the node's outputs, is picked as the layer. Otherwise
+     * a layer the node does not publish falls back to Color.
+     **/
+    void syncViewedShaderLayer(const NodeGuiPtr& viewerGui, int inputNB, const std::string& output = std::string());
+
+    /**
+     * @brief The layer syncViewedShaderLayer() would pick if viewer's input came to read source
+     * through output. Returns false when the shown layer should stay as it is.
+     **/
+    static bool viewedShaderLayerFor(const NodePtr& viewer, const NodePtr& source, const std::string& output, std::string* layer);
+
     void lockViewerInputToSelection(int inputNB);
 
     void unlockViewerInput(int inputNB);
+
+    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
+    bool isPortGraph() const;
 
     /**
      * @brief Given the node, it tries to move it to the ideal position
@@ -568,6 +591,9 @@ public Q_SLOTS:
     void extractSelectedNode();
 
     void createGroupFromSelection();
+
+    // Groups the selection, then turns the group into a Viewer Process (see ViewerProcess::convertGroup()).
+    void wrapSelectionAsViewerProcess();
 
     void expandSelectedGroups();
 
@@ -789,7 +815,8 @@ private:
 
     QUndoCommand* takeDragMoveCommand(QUndoCommand* parent, NodesGuiList* moved);
 
-    bool connectInputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
+    // output, when non-empty, is the target's output port the pipe was dropped on.
+    bool connectInputArrowToNode(Edge* arrow, const NodeGuiPtr& target, const std::string& output = std::string());
 
     bool moveInputArrowDestinationToNode(Edge* arrow, const NodeGuiPtr& target);
 
@@ -845,9 +872,6 @@ private:
     void dropPickedUpArrow();
 
     bool handlePickUpPress(QMouseEvent* e);
-
-    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
-    bool isPortGraph() const;
 
     /**
      * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an

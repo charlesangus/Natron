@@ -812,7 +812,9 @@ struct SessionClient::Implementation {
                 }
                 handle(message);
             }
-        } while (readAgain);
+            // Bytes that arrive while a message's handling runs the event loop get no readyRead
+            // of their own, since Qt does not emit it again inside its slot, so they are read here.
+        } while (readAgain || (socket && !ended && (socket->bytesAvailable() > 0)));
         handling = false;
         if (deleteWhenIdle) {
             deleteWhenIdle = false;

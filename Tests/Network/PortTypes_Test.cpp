@@ -49,7 +49,7 @@ const PortTypeClass kAllClasses[] = {
     PortTypeClass::Closure,
     PortTypeClass::Displacement,
     PortTypeClass::Texture,
-    PortTypeClass::Channel,
+    PortTypeClass::Curve,
     PortTypeClass::Custom,
 };
 

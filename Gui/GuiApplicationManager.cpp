@@ -84,6 +84,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/AutoStraighten.h"
 #include "Engine/Nodes/Transform/LensCorrect.h"
@@ -104,6 +105,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiDefines.h"
 #include "Gui/KnobGuiFactory.h"
 #include "Gui/LensBrowser.h"
+#include "Gui/MaterialLoader.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeCreationTrace.h"
 #include "Gui/NodeGraph.h"
@@ -734,6 +736,9 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_VIEWER_GAMMA_DISABLED:
         path = NATRON_ICONS_PATH "natron/gamma.svg";
         break;
+    case NATRON_PIXMAP_VIEWER_PROCESS_ENABLED:
+        path = NATRON_ICONS_PATH "natron/viewer-process.svg";
+        break;
     case NATRON_PIXMAP_VIEWER_GAIN_ENABLED:
         path = NATRON_ICONS_PATH "lucide/aperture.svg";
         break;
@@ -1276,6 +1281,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
     USDShaderTweak::setPickHandler([](const NodePtr& node) { ShaderTweakPicker::open(node); });
+    USDEditMaterial::setLoadHandler([](const NodePtr& node, bool reset) { MaterialLoader::start(node, reset); });
 
     return exec();
 } // GuiApplicationManager::initGui
@@ -2154,6 +2160,7 @@ GuiApplicationManager::getNetworkNodesMenu()
         }
         QAction* action = new QAction(menu);
         action->setText(escapedMenuText(label));
+        action->setIcon(pluginMenuIcon(plugin));
         action->setProperty(kNodesMenuPropPluginOwned, true);
         action->setProperty(kNodesMenuPropPluginID, pluginID);
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());

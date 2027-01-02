@@ -218,7 +218,7 @@ DeepCompact::renderDeep(const DeepRenderActionArgs& args)
         view.alphaChannelIndex = alphaChannelIndex;
         view.numSamples = (int)count;
         if (inputTidy) {
-            (void)DeepCompaction::compactPixel(settings, view, isId.get(), &compacted);
+            (void)DeepCompaction::compactPixel(settings, view, isId.get(), &work, &compacted);
         } else {
             (void)DeepCompaction::tidyAndCompactPixel(settings, view, isId.get(), &work, &compacted);
         }

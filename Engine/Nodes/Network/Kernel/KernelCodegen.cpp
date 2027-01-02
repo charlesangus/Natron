@@ -39,6 +39,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
@@ -891,6 +892,7 @@ KernelCodeGenerator::literal(const NodeInfo& info,
             }
         }
         _result.nodeParameters[name] = parameter;
+        _result.parameterKnobs[name] = knob;
 
         return reader + "(" + quoted(name) + ")";
     }
@@ -1561,6 +1563,24 @@ generateKernelCode(const NetworkBuilder& builder,
     KernelCodeGenerator(builder, context, options, shared, std::string()).run();
 
     return std::move(shared.result);
+}
+
+void
+appendKernelExtraHashNodes(const NodeGroup& group,
+                           std::vector<NodePtr>* nodes)
+{
+    NodesList active;
+
+    group.getActiveNodes(&active);
+    for (const NodePtr& node : active) {
+        const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+        if (dynamic_cast<const KernelWriteAttributeNode*>(effect) || dynamic_cast<const KernelParameterNode*>(effect)
+            || dynamic_cast<const KernelGroupInputNode*>(effect) || dynamic_cast<const KernelGraphInputNode*>(effect)) {
+            nodes->push_back(node);
+        } else if (const KernelGroup* nested = dynamic_cast<const KernelGroup*>(effect)) {
+            appendKernelExtraHashNodes(*nested, nodes);
+        }
+    }
 }
 
 NATRON_NAMESPACE_EXIT

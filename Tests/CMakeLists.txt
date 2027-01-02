@@ -58,6 +58,7 @@ set(Tests_SOURCES
     DataKind_Test.cpp
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
+    GroupInputOrder_Test.cpp
     DataKindProjectLoad_Test.cpp
     ExecutionKnob_Test.cpp
     DeepBlur_Test.cpp
@@ -208,6 +209,7 @@ set(Tests_SOURCES
     KnobShuffleMap_Test.cpp
     KnobContentHash_Test.cpp
     KnobDriver_Test.cpp
+    KnobValueOverride_Test.cpp
     KnobExpressionCache_Test.cpp
     KnobExpressionCall_Test.cpp
     KnobExpressionSiblings_Test.cpp
@@ -220,6 +222,7 @@ set(Tests_SOURCES
     NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
+    NodeLoadFailure_Test.cpp
     NodeConvert_Test.cpp
     NodeLabel_Test.cpp
     NodeId_Test.cpp
@@ -241,6 +244,7 @@ set(Tests_SOURCES
     VectorFollow_Test.cpp
     VectorFollowModels_Test.cpp
     VectorFollowBake_Test.cpp
+    VectorFollowLayer_Test.cpp
     VectorFollowReduce_Test.cpp
     SplineWarpFollowVectors_Test.cpp
     CurveClipboard_Test.cpp
@@ -248,6 +252,7 @@ set(Tests_SOURCES
     BezierGuiCopyEquivalence_Test.cpp
     BezierIncrementalCopy_Test.cpp
     BezierSmooth_Test.cpp
+    BezierPointOverride_Test.cpp
     RippleEditModes_Test.cpp
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
@@ -325,12 +330,15 @@ set(Tests_SOURCES
     FpTrapGuard_Test.cpp
     PremultAbsence_Test.cpp
     ProjectColorManagement_Test.cpp
+    ProjectReservedNames_Test.cpp
     ProjectResetListeners_Test.cpp
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
+    ViewerProcess_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
     ViewerVisualisers_Test.cpp
+    ViewerInputDeletion_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp
@@ -567,6 +575,9 @@ set(GuiTests_SOURCES
     AssetGalleryModel_Test.cpp
     AssetGalleryScanner_Test.cpp
     AssetGalleryThumbnails_Test.cpp
+    CurveNameColour_Test.cpp
+    CurveNetCurveGui_Test.cpp
+    CurveNetworkUndo_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp
@@ -585,6 +596,7 @@ set(GuiTests_SOURCES
     CurveWeightedTangent_Test.cpp
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
+    DrivenKnobGui_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeLabelPlacement_Test.cpp
     EdgeNearbyGrab_Test.cpp
@@ -624,12 +636,14 @@ set(GuiTests_SOURCES
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
     NodeGraphViewHistory_Test.cpp
+    NodeGuiCurveExportLink_Test.cpp
     NodeGuiForcedBadge_Test.cpp
     NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverflowBar_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
+    ReadOnlyCurveGui_Test.cpp
     RenderDialogRange_Test.cpp
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp

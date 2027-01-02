@@ -190,16 +190,26 @@ public:
     virtual void undo();
     virtual void redo();
 
+    /**
+     * @brief For a Viewer destination: the layer it shows once connected. Undo restores the
+     * layer it shows now.
+     **/
+    void setViewerLayer(const std::string& layer);
+
 protected:
 
     static void doConnect(const NodeGuiPtr &oldSrc,
                           const NodeGuiPtr & newSrc,
                           const NodeGuiPtr& dst,
                           int inputNb);
+    void applyViewerLayer(const std::string& layer) const;
+
     NodeGuiWPtr _oldSrc, _newSrc;
     NodeGuiWPtr _dst;
     NodeGraph* _graph;
     int _inputNb;
+    bool _changesLayer = false;
+    std::string _oldLayer, _newLayer;
 };
 
 /*
@@ -698,6 +708,12 @@ public:
     virtual void undo();
     virtual void redo();
 
+    // The group the last redo() made, null once undone.
+    NodeGuiPtr getGroup() const
+    {
+        return _isRedone ? _group.lock() : NodeGuiPtr();
+    }
+
 private:
 
     NodeGraph* _graph;
@@ -764,23 +780,66 @@ class ViewerInputLockCommand
     Q_DECLARE_TR_FUNCTIONS(ViewerInputLockCommand)
 
 public:
+    /**
+     * @brief Locks slot of viewer, a node with ViewerInputLocksI, to source, piping source to it
+     * and showing it; a null source unlocks it.
+     **/
     ViewerInputLockCommand(NodeGraph* graph,
                            const NodeGuiPtr& viewer,
-                           Edge* input,
+                           int slot,
                            const NodeGuiPtr& source,
                            QUndoCommand* parent = 0);
 
     virtual void undo();
     virtual void redo();
 
+    /**
+     * @brief The node the lock unpipes from the viewer input, if any.
+     **/
+    NodeGuiPtr replacedSource() const;
+
 private:
     void setLock(const std::string& name);
 
     NodeGuiWPtr _viewer;
+    NodeGuiWPtr _replaced;
     int _inputNb;
     bool _locking;
     std::string _oldLock, _newLock;
     int _oldActiveA, _oldActiveB;
+    int _oldShown;
+    std::vector<std::string> _oldPorts, _newPorts; //< of a viewer whose inputs are ports
+};
+
+/**
+ * @brief Pipes a Curve Viewer's input number from a node, showing its port first when it is
+ * hidden, and shows that input.
+ **/
+class CurveViewerShowInputCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(CurveViewerShowInputCommand)
+
+public:
+    CurveViewerShowInputCommand(NodeGraph* graph,
+                                const NodeGuiPtr& viewer,
+                                int number,
+                                const NodeGuiPtr& source,
+                                QUndoCommand* parent = 0);
+
+    virtual void undo();
+    virtual void redo();
+
+    /**
+     * @brief The node the command unpipes from the input, if any.
+     **/
+    NodeGuiPtr replacedSource() const;
+
+private:
+    NodeGuiWPtr _viewer;
+    NodeGuiWPtr _replaced;
+    int _number;
+    int _oldShown;
+    std::vector<std::string> _oldPorts, _newPorts;
 };
 
 /**

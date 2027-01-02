@@ -93,6 +93,7 @@ public Q_SLOTS:
     void onSelectAllButtonClicked();
     void onResetButtonClicked();
     void onAverageButtonClicked();
+    void onDrivenStateChanged();
 
     void onGoToPrevKeyframeButtonClicked();
     void onGoToNextKeyframeButtonClicked();

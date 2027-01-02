@@ -16,7 +16,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-pins="${here}/deps/pins-assets.json"
+pins="${here}/deps/pins-image.json"
 
 pin_field() {
     python3 -I -c 'import json, sys

@@ -49,6 +49,9 @@
 #define kShaderParameterParamVector2Value "vector2Value"
 #define kShaderParameterParamVector4Value "vector4Value"
 #define kShaderParameterParamFilenameValue "filenameValue"
+// Secret and saved: the material input the Parameter was loaded from, as a property path such as
+// /Looks/M.inputs:roughness.
+#define kShaderParameterParamSourceProperty "sourceProperty"
 
 // The name a Parameter falls back to when its node has no script name a USD identifier can start from.
 #define kShaderParameterFallbackName "parameter"
@@ -97,6 +100,12 @@ public:
 
     // The attribute, and knob name, holding the value of a parameter of type.
     static const char* valueAttribute(ShaderParameterType type);
+
+    // Main thread.
+    void setSourceProperty(const std::string& propertyPath);
+
+    // Any thread.
+    std::string getSourceProperty() const;
 
     // The knob holding the value of the current type.
     KnobIPtr getValueKnob() const;
@@ -162,6 +171,8 @@ private:
     void releaseBuilderControl();
 
     std::string getDefaultParameterName() const;
+
+    KnobStringWPtr _sourceProperty;
 };
 
 /**

@@ -53,6 +53,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/FileSystemModel.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -875,6 +876,12 @@ NodeGraph::showMenu(const QPoint & pos)
                                                    kShortcutDescActionGraphMakeGroup, editMenu);
     QObject::connect( groupFromSel, SIGNAL(triggered()), this, SLOT(createGroupFromSelection()) );
     editMenu->addAction(groupFromSel);
+
+    QAction* viewerProcessFromSel = new QAction(tr("Wrap Selection as Viewer Process"), editMenu);
+    viewerProcessFromSel->setToolTip(tr("Groups the selected nodes and replaces the group's inputs with a ViewerProcessInput, so that "
+                                        "the group can be picked as a viewer's Viewer Process."));
+    QObject::connect(viewerProcessFromSel, SIGNAL(triggered()), this, SLOT(wrapSelectionAsViewerProcess()));
+    editMenu->addAction(viewerProcessFromSel);
 
     QAction* expandGroup = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphExpandGroup,
                                                   kShortcutDescActionGraphExpandGroup, editMenu);

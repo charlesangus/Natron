@@ -370,6 +370,8 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrototypes.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrune.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPaintSurface.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribInterpolate.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPointsFromVolume.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/Scattering.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Pyro/docs/PyroBuoyancy.md
@@ -391,6 +393,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDFrustumCull.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDScatterInstances.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDLensDistortion.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md

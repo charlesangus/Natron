@@ -149,7 +149,8 @@ double geoPolygonsToSdfVoxelEstimate(const GeoDetail& source,
  * that the sign and the fog may leak through the holes. Polylines, packed and VDB primitives are
  * ignored. A source without polygons gives empty grids. False with @p error set for a voxel size
  * that is not positive and finite or a negative band. The first note is the voxel estimate, which
- * @p estimated, when set, also receives before the build.
+ * @p estimated, when set, also receives before the build. False with @p error set to "Aborted."
+ * when @p aborted returns true during the build.
  *
  * Numeric attributes of one or three components convert: float to a float or vector grid, int32
  * and int64 to grids of the same type taking the value of the closest corner. Others are skipped
@@ -159,7 +160,8 @@ bool geoPolygonsToSdf(const GeoDetail& source,
                       const GeoPolygonsToSdfParams& params,
                       GeoVDBConvertResult* result,
                       std::string* error,
-                      const GeoVDBEstimateCallback& estimated = GeoVDBEstimateCallback());
+                      const GeoVDBEstimateCallback& estimated = GeoVDBEstimateCallback(),
+                      const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
 
 enum GeoParticleFootprintEnum {
     eGeoParticleFootprintSpherical = 0,
@@ -282,11 +284,12 @@ GeoVDBGridBaseConstPtr geoSdfToFog(const openvdb::GridBase& grid,
 /**
  * @brief A narrow-band SDF, 3 voxels each side, of the float or double fog volume @p grid, whose
  * surface is where it crosses @p isovalue, at the fog's voxel size. Null with @p error set for
- * other value types.
+ * other value types, or to "Aborted." when @p aborted returns true during the rebuild.
  **/
 GeoVDBGridBaseConstPtr geoFogToSdf(const openvdb::GridBase& grid,
                                    double isovalue,
-                                   std::string* error);
+                                   std::string* error,
+                                   const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
 
 enum GeoVDBValueTypeEnum {
     eGeoVDBValueTypeSame = 0,

@@ -825,6 +825,21 @@ void
 GeoBVH::intersectAll(const std::array<double, 3>& origin, const std::array<double, 3>& direction, double maxT,
                      std::vector<Hit>& out, const GeoElementGroup* group) const
 {
+    intersectTriangles(origin, direction, maxT, out, group);
+    std::sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) {
+        return a.primitive < b.primitive || (a.primitive == b.primitive && a.distance < b.distance);
+    });
+    out.erase(std::unique(out.begin(), out.end(), [](const Hit& a, const Hit& b) { return a.primitive == b.primitive; }),
+              out.end());
+    std::sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) {
+        return a.distance < b.distance || (a.distance == b.distance && a.primitive < b.primitive);
+    });
+}
+
+void
+GeoBVH::intersectTriangles(const std::array<double, 3>& origin, const std::array<double, 3>& direction, double maxT,
+                           std::vector<Hit>& out, const GeoElementGroup* group) const
+{
     out.clear();
     if (_nodes.empty() || !(maxT >= 0.)) {
         return;
@@ -863,14 +878,6 @@ GeoBVH::intersectAll(const std::array<double, 3>& origin, const std::array<doubl
         stack[top++] = node.left;
         stack[top++] = node.right;
     }
-    std::sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) {
-        return a.primitive < b.primitive || (a.primitive == b.primitive && a.distance < b.distance);
-    });
-    out.erase(std::unique(out.begin(), out.end(), [](const Hit& a, const Hit& b) { return a.primitive == b.primitive; }),
-              out.end());
-    std::sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) {
-        return a.distance < b.distance || (a.distance == b.distance && a.primitive < b.primitive);
-    });
 }
 
 GeoBVH::Hit

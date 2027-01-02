@@ -74,6 +74,34 @@ fail(std::string* error,
     return false;
 }
 
+const char* const kAbortedMessage = "Aborted.";
+
+class AbortInterrupter final : public openvdb::util::NullInterrupter {
+public:
+    explicit AbortInterrupter(const GeoVDBAbortFunc& aborted)
+        : _aborted(aborted)
+    {
+    }
+
+    bool wasInterrupted(int /*percent*/ = -1) override
+    {
+        if (!_interrupted && _aborted && _aborted()) {
+            _interrupted = true;
+        }
+
+        return _interrupted;
+    }
+
+    bool interrupted() const
+    {
+        return _interrupted;
+    }
+
+private:
+    const GeoVDBAbortFunc& _aborted;
+    bool _interrupted = false;
+};
+
 openvdb::math::Transform::Ptr
 linearTransform(double voxelSize)
 {
@@ -1393,7 +1421,8 @@ geoPolygonsToSdf(const GeoDetail& source,
                  const GeoPolygonsToSdfParams& params,
                  GeoVDBConvertResult* result,
                  std::string* error,
-                 const GeoVDBEstimateCallback& estimated)
+                 const GeoVDBEstimateCallback& estimated,
+                 const GeoVDBAbortFunc& aborted)
 {
     geoInitializeOpenVDB();
     const double voxelSize = transformVoxelSize(params.transform, params.voxelSize);
@@ -1447,17 +1476,24 @@ geoPolygonsToSdf(const GeoDetail& source,
     if (!attributes.empty()) {
         index = openvdb::Int32Grid::create(0);
     }
+    AbortInterrupter interrupter(aborted);
     openvdb::FloatGrid::Ptr unsignedGrid;
     if (unsignedDistance) {
-        unsignedGrid = openvdb::tools::meshToVolume<openvdb::FloatGrid>(mesh, *xform, bands.exterior, bands.exterior,
+        unsignedGrid = openvdb::tools::meshToVolume<openvdb::FloatGrid>(interrupter, mesh, *xform, bands.exterior, bands.exterior,
                                                                         openvdb::tools::UNSIGNED_DISTANCE_FIELD, index.get());
+        if (interrupter.interrupted()) {
+            return fail(error, kAbortedMessage);
+        }
         unsignedGrid->setTransform(xform->copy());
         unsignedGrid->setGridClass(openvdb::GRID_UNKNOWN);
         addGrid(result, params.distanceName, unsignedGrid);
     }
     if (needSigned) {
-        openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToVolume<openvdb::FloatGrid>(mesh, *xform, bands.exterior, bands.interior, 0,
+        openvdb::FloatGrid::Ptr grid = openvdb::tools::meshToVolume<openvdb::FloatGrid>(interrupter, mesh, *xform, bands.exterior, bands.interior, 0,
                                                                                         unsignedDistance ? nullptr : index.get());
+        if (interrupter.interrupted()) {
+            return fail(error, kAbortedMessage);
+        }
         grid->setTransform(xform->copy());
         grid->setGridClass(openvdb::GRID_LEVEL_SET);
         const bool signedDistance = params.buildDistance && !unsignedDistance;
@@ -1781,10 +1817,18 @@ namespace {
 template <typename GridT>
 GeoVDBGridBaseConstPtr
 fogToSdf(const GridT& fog,
-         double isovalue)
+         double isovalue,
+         const GeoVDBAbortFunc& aborted,
+         std::string* error)
 {
     constexpr float kHalfWidth = 3.f;
-    typename GridT::Ptr sdf = openvdb::tools::levelSetRebuild(fog, float(isovalue), kHalfWidth, kHalfWidth);
+    AbortInterrupter interrupter(aborted);
+    typename GridT::Ptr sdf = openvdb::tools::levelSetRebuild(fog, float(isovalue), kHalfWidth, kHalfWidth, nullptr, &interrupter);
+    if (interrupter.interrupted() || !sdf) {
+        fail(error, kAbortedMessage);
+
+        return GeoVDBGridBaseConstPtr();
+    }
     const openvdb::Name name = fog.getName();
     sdf->insertMeta(fog);
     sdf->setName(name);
@@ -1798,13 +1842,14 @@ fogToSdf(const GridT& fog,
 GeoVDBGridBaseConstPtr
 geoFogToSdf(const openvdb::GridBase& grid,
             double isovalue,
-            std::string* error)
+            std::string* error,
+            const GeoVDBAbortFunc& aborted)
 {
     if (const openvdb::FloatGrid* g = dynamic_cast<const openvdb::FloatGrid*>(&grid)) {
-        return fogToSdf(*g, isovalue);
+        return fogToSdf(*g, isovalue, aborted, error);
     }
     if (const openvdb::DoubleGrid* g = dynamic_cast<const openvdb::DoubleGrid*>(&grid)) {
-        return fogToSdf(*g, isovalue);
+        return fogToSdf(*g, isovalue, aborted, error);
     }
     fail(error, "Only float and double grids convert to an SDF; " + grid.getName() + " holds " + grid.valueType() + ".");
 

@@ -11,6 +11,10 @@ Scattering covers a surface with many copies of a few shapes, such as plants, ro
 
 [GeoScatter](GeoScatter.md) makes the points. Set to **On Projection Plane**, it scatters on a plane above the surface and drops each point straight down onto it. Each point depends only on its place in the plane, so editing the surface in one place leaves the points everywhere else exactly where they were, and a stable `id` follows each point through later edits. The other modes scatter over the surface by area, per primitive or in texture space.
 
+[GeoPointsFromVolume](GeoPointsFromVolume.md) fills the inside of closed polygons or a volume with points on a regular lattice instead, for scattering through a volume rather than over a surface.
+
+Scattered points remember where they came from: a primitive number in `sourceprim` and a position on it in `sourceprimuv`. [GeoAttribInterpolate](GeoAttribInterpolate.md) reads them to carry attributes, or the positions themselves, from the surface onto the points later, so the points stick to a surface that deforms after the scatter.
+
 ## 3. Masks
 
 Masks write a value between 0 and 1 to a point attribute, `mask` by default. Each mask node has an **Operation**, so a chain of them combines: set by the first, then multiplied, added or kept at the highest.

@@ -23,12 +23,13 @@ PROP_COLOR = "natronCategoryColor"
 PROP_GROUPING = "natronGrouping"
 
 SUBMENUS = [
-    ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDSphere", "USDScopePrim", "USDVolume", "USDXformPrim"]),
+    ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDScatterInstances", "USDSphere", "USDScopePrim",
+               "USDVolume", "USDXformPrim"]),
     ("Lights", ["USDLight"]),
     ("Cameras", ["USDCamera", "USDLensDistortion", "USDProject3D", "USDProjectUV"]),
-    ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDBakeTextures", "USDEmissiveMaterial",
-                   "USDLayerTexturePaint", "USDMaterialBuilder", "USDMaterialSettings", "USDOpenPBR",
-                   "USDPreviewSurface", "USDShaderTweak", "USDTexturePaint", "USDVolumeMaterial"]),
+    ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDBakeTextures", "USDEditMaterial",
+                   "USDEmissiveMaterial", "USDLayerTexturePaint", "USDMaterialBuilder", "USDMaterialSettings",
+                   "USDOpenPBR", "USDPreviewSurface", "USDShaderTweak", "USDTexturePaint", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),

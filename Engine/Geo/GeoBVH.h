@@ -109,6 +109,17 @@ public:
                       const GeoElementGroup* group = nullptr) const;
 
     /**
+     * @brief Every triangle the ray crosses, in no particular order, into a cleared out: a polygon
+     * can report several hits, where the ray crosses it more than once or meets an edge between
+     * two of its triangles.
+     **/
+    void intersectTriangles(const std::array<double, 3>& origin,
+                            const std::array<double, 3>& direction,
+                            double maxT,
+                            std::vector<Hit>& out,
+                            const GeoElementGroup* group = nullptr) const;
+
+    /**
      * @brief The hit farthest from the origin among all triangles the ray crosses, so a folded
      * primitive reports its far crossing. Equal distances go to the lower primitive number.
      **/

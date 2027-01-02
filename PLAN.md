@@ -1167,7 +1167,7 @@ future core work has solid ground to build on.
 | M1090 | Solver Draft Render Check | todo | - |  | E22 |  |  | [M1090-solver-draft-render-check.md](PLAN/MILESTONES/M1090-solver-draft-render-check.md) |
 | M1091 | Cycles Instance Display Colours | done | - | natron-executor-7 | E9 | F56 |  | [M1091-cycles-instance-display-colours.md](PLAN/MILESTONES/M1091-cycles-instance-display-colours.md) |
 | M1092 | Storm Untextured Dome Light | done | - | natron-executor-7 | E9 | F56 |  | [M1092-storm-untextured-dome-light.md](PLAN/MILESTONES/M1092-storm-untextured-dome-light.md) |
-| M1093 | Flush Queued Knobs Before Python Renders | todo | - |  | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
+| M1093 | Flush Queued Knobs Before Python Renders | doing | - | natron-executor-6 | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
 | M1094 | Export Prefix Follows Renames | done | M487 | natron-executor-5 | E26 | F32 | | [M1094-export-prefix-follows-renames.md](PLAN/MILESTONES/M1094-export-prefix-follows-renames.md) |
 | M1095 | Defocus Traced FFT Gather | todo | M294 |  | E24 |  |  | [M1095-defocus-traced-fft-gather.md](PLAN/MILESTONES/M1095-defocus-traced-fft-gather.md) |
 | M1097 | Lookdev Utility Map Bakes | todo | - |  | E9 |  |  | [M1097-lookdev-utility-map-bakes.md](PLAN/MILESTONES/M1097-lookdev-utility-map-bakes.md) |

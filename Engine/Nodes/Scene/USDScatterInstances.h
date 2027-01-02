@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <deque>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -300,6 +302,9 @@ private:
                   GeoImageSampler* map,
                   std::string* errorMessage) const;
 
+    // The match cache of the prototype group in block (from 1), which lives as long as the node.
+    PrimPatternCache* protoGroupMatches(int block);
+
     KnobIPtr knobNamed(const char* name) const;
     bool boolValue(const char* name) const;
     int intValue(const char* name) const;
@@ -316,6 +321,8 @@ private:
     PrimPatternCache _meshMatches;
     PrimPatternCache _pointsMatches;
     PrimPatternCache _objectsMatches;
+    std::mutex _protoGroupMatchesMutex;
+    std::deque<PrimPatternCache> _protoGroupMatches;
     // Mutable for mapSceneInputReach(), which reads what the last graft of a context named.
     mutable SceneGraftMemo _graftMemo;
 };

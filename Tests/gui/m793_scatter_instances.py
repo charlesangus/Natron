@@ -1,10 +1,11 @@
 """USDScatterInstances scatters a point instancer of the Prototypes input over a scene's meshes.
 
-Graph: a GeoPrimitive grid 20 units square, made a mesh by GeoToUSD, feeds USDScatterInstances'
-Scene input; a USDCube feeds its Prototypes input. The node scatters Scatter Count instances of the
-cube over the grid (Prim Pattern //*), at Scale 0.4 with Surface Blend 1, and the Viewer shows it.
+Graph: a GeoPrimitive grid 20 units square, raised into hills by GeoMountain and made a mesh by
+GeoToUSD, feeds USDScatterInstances' Scene input; a USDCube feeds its Prototypes input. The node
+scatters Scatter Count instances of the cube over the terrain (Prim Pattern //*), at Scale 0.4 with
+Surface Blend 1, so each cube tilts with the slope under it, and the Viewer shows it.
 
-The view draws unshaded, with no grid, framed with A from above. With the node on and disabled the
+The view draws shaded, with no grid, framed with A. With the node on and disabled the
 images must differ over more than ON_FLOOR percent of the sampled pixels, so the instances are
 drawn; that view is the captioned screenshot. Lowering Scatter Count from 300 to 30 must change the
 image over more than COUNT_FLOOR percent, so the count reaches the instancer. The node reports no
@@ -31,6 +32,9 @@ ON_FLOOR = 1.0
 COUNT_FLOOR = 0.5
 
 GRID_SHAPE = 1
+GRID_DIVISIONS = 40
+HILL_HEIGHT = 3.0
+HILL_SIZE = 6.0
 
 try:
     from PySide6.QtCore import Qt
@@ -56,10 +60,16 @@ try:
     grid = make("GeoPrimitive", 0, 0)
     grid.getParam("type").setValue(GRID_SHAPE)
     grid.getParam("gridSize").set(20.0, 20.0)
-    grid.getParam("gridRows").setValue(9)
-    grid.getParam("gridColumns").setValue(9)
+    grid.getParam("gridRows").setValue(GRID_DIVISIONS)
+    grid.getParam("gridColumns").setValue(GRID_DIVISIONS)
+    hills = make("GeoMountain", 0, 50)
+    hills.getParam("height").setValue(HILL_HEIGHT)
+    hills.getParam("elementSize").setValue(HILL_SIZE)
+    hills.getParam("direction").setValue(1)
+    hills.getParam("directionVector").set(0.0, 1.0, 0.0)
+    connect(hills, 0, grid, "connect the grid into GeoMountain")
     ground = make("GeoToUSD", 0, 100)
-    connect(ground, 0, grid, "connect the grid into GeoToUSD")
+    connect(ground, 0, hills, "connect the terrain into GeoToUSD")
     cube = make("USDCube", 200, 100)
 
     scatter = make("USDScatterInstances", 100, 250, "Scatter")
@@ -145,8 +155,8 @@ try:
         require(ok, "the scene view shows the scatter (%r)" % (v.property("natronSceneError") if v else None))
         if v.property("natronSceneShowGrid") is not False:
             key(v, Qt.Key_G, Qt.ControlModifier)
-        if v.property("natronSceneDrawMode") != "unshaded":
-            key(v, Qt.Key_6, Qt.ControlModifier)
+        if v.property("natronSceneDrawMode") != "shaded":
+            key(v, Qt.Key_5, Qt.ControlModifier)
         yield from redrawn()
         key(v, Qt.Key_A)
         yield from redrawn()
@@ -160,7 +170,7 @@ try:
         check(ok, "the view draws the scatter again with the node on")
         on = captioned_shot("m793-scatter-instances",
                             "USDScatterInstances: 300 cubes from the Prototypes input scattered over a 20-unit "
-                            "grid, scaled 0.4 and aligned to its surface")
+                            "hilly terrain, scaled 0.4 and tilted with its slopes, drawn shaded")
         on_change = changed_percent(on, off)
         report("NOTE node on against disabled: %r%% of samples change" % (on_change,))
         check(on_change is not None and on_change > ON_FLOOR, "the instances are drawn (%r%%)" % (on_change,))

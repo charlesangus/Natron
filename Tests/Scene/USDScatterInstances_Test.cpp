@@ -39,6 +39,7 @@
 #include <sstream>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -79,6 +80,8 @@ namespace {
 
 const char* const kScatterPrimPath = "/Scatter";
 const char* const kInstancerPath = "/Scatter/pointinstancer";
+const char* const kDotPath = "/World/Proto/Dot";
+const double kDotRadius = 0.05;
 
 // A single quad on the XZ plane at y = 0, facing up, with st running 0 to 1 along X and Z.
 std::string
@@ -201,11 +204,51 @@ boxDistance(const PXR_NS::GfVec3d& lo,
     return std::sqrt(sq);
 }
 
+// A regular pentagon of radius 1 on the XZ plane, facing up, whose corners are rest scaled by
+// (sx, 1, 1) and raised by lift at each of the frames, with rest as its rest primvar.
+std::string
+deformingPentagonMesh(const std::string& name,
+                      const std::vector<std::array<double, 3>>& frames)
+{
+    std::vector<PXR_NS::GfVec3d> rest;
+    for (int c = 0; c < 5; ++c) {
+        const double a = 2. * M_PI * (double)c / 5.;
+        rest.push_back(PXR_NS::GfVec3d(std::cos(a), 0., -std::sin(a)));
+    }
+    const auto points = [&](double sx,
+                            double lift) {
+        std::ostringstream p;
+        p << "[";
+        for (std::size_t c = 0; c < rest.size(); ++c) {
+            p << (c ? ", " : "") << "(" << rest[c][0] * sx << ", " << lift << ", " << rest[c][2] << ")";
+        }
+        p << "]";
+
+        return p.str();
+    };
+    std::ostringstream s;
+    s << "    def Mesh \"" << name << "\"\n    {\n"
+      << "        int[] faceVertexCounts = [5]\n"
+      << "        int[] faceVertexIndices = [0, 1, 2, 3, 4]\n"
+      << "        point3f[] points.timeSamples = {\n";
+    for (const std::array<double, 3>& f : frames) {
+        s << "            " << f[0] << ": " << points(f[1], f[2]) << ",\n";
+    }
+    s << "        }\n"
+      << "        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (\n            interpolation = \"vertex\"\n        )\n"
+      << "        point3f[] primvars:rest = " << points(1., 0.) << " (\n            interpolation = \"vertex\"\n        )\n"
+      << "    }\n";
+
+    return s.str();
+}
+
 struct Instances {
     PXR_NS::VtVec3fArray positions;
     PXR_NS::VtQuathArray orientations;
+    PXR_NS::VtVec3fArray scales;
     PXR_NS::VtIntArray protoIndices;
     PXR_NS::VtInt64Array ids;
+    PXR_NS::VtVec3fArray extent;
     PXR_NS::SdfPathVector prototypes;
 };
 
@@ -283,6 +326,31 @@ protected:
         }
     }
 
+    void setChoice(const NodePtr& node,
+                   const std::string& name,
+                   int value)
+    {
+        if (KnobChoicePtr k = knob<KnobChoice>(node, name)) {
+            k->setValue(value);
+        }
+    }
+
+    void setProjectRange(int first,
+                         int last)
+    {
+        KnobIntPtr range = std::dynamic_pointer_cast<KnobInt>(getApp()->getProject()->getKnobByName("frameRange"));
+        ASSERT_TRUE(bool(range));
+        range->setValue(first, ViewSpec::all(), 0);
+        range->setValue(last, ViewSpec::all(), 1);
+    }
+
+    void setGroupPattern(const NodePtr& node,
+                         int block,
+                         const std::string& pattern)
+    {
+        setString(node, NativeKnobRepeat::groupKnobName(kUSDScatterInstancesProtoGroupStem, block, kUSDScatterInstancesProtoGroupEntryPrimPattern), pattern);
+    }
+
     void setString(const NodePtr& node,
                    const std::string& name,
                    const std::string& value)
@@ -292,17 +360,23 @@ protected:
         }
     }
 
-    // A USDRead of a stage whose /World holds body.
+    // A USDRead of a stage whose /World holds body and the prototype at kDotPath, timed at the
+    // project's frame rate.
     NodePtr readScene(const std::string& body)
     {
+        const double fps = getApp()->getProjectFrameRate();
         static std::atomic<int> counter(0);
         const std::filesystem::path path = std::filesystem::temp_directory_path()
             / ("usd_scatter_instances_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + ".usda");
         {
             std::ofstream file(path);
-            file << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
+            file << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n    metersPerUnit = 1\n"
+                 << "    timeCodesPerSecond = " << fps << "\n    framesPerSecond = " << fps << "\n)\n"
                  << "def Xform \"World\"\n{\n"
-                 << body << "}\n";
+                 << body
+                 << "    def Scope \"Proto\"\n    {\n        def Sphere \"Dot\"\n        {\n            double radius = " << kDotRadius
+                 << "\n        }\n    }\n"
+                 << "}\n";
         }
         _files.push_back(path);
         NodePtr node = make(PLUGINID_NATRON_USDREAD);
@@ -315,7 +389,8 @@ protected:
         return node;
     }
 
-    // A scatter over the scene's meshes matching pattern, with no relaxing, at /Scatter.
+    // A scatter over the scene's meshes matching pattern, with no relaxing, at /Scatter, of the
+    // prototype at kDotPath.
     NodePtr makeScatter(const NodePtr& scene,
                         const std::string& pattern)
     {
@@ -327,6 +402,7 @@ protected:
         setString(scatter, kSceneParamPrimPath, kScatterPrimPath);
         setString(scatter, kUSDScatterInstancesParamPrimPattern, pattern);
         setInt(scatter, kUSDScatterInstancesParamRelaxIterations, 0);
+        setGroupPattern(scatter, 1, kDotPath);
 
         return scatter;
     }
@@ -342,7 +418,30 @@ protected:
         return payload;
     }
 
-    Instances instancesOf(const NodePtr& node)
+    // The error of an evaluation of node that is expected to fail.
+    std::string failure(const NodePtr& node)
+    {
+        ScenePayload payload;
+        std::string error;
+        EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+
+        return error;
+    }
+
+    static std::string messageOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return message.toStdString();
+    }
+
+    // The instancer's values at time, the default when it is not set.
+    Instances instancesOf(const NodePtr& node,
+                          PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default(),
+                          std::vector<double>* positionTimes = nullptr)
     {
         Instances out;
         const ScenePayload payload = evaluate(node);
@@ -358,11 +457,16 @@ protected:
         if (!instancer) {
             return out;
         }
-        instancer.GetPositionsAttr().Get(&out.positions);
-        instancer.GetOrientationsAttr().Get(&out.orientations);
-        instancer.GetProtoIndicesAttr().Get(&out.protoIndices);
-        instancer.GetIdsAttr().Get(&out.ids);
+        instancer.GetPositionsAttr().Get(&out.positions, time);
+        instancer.GetOrientationsAttr().Get(&out.orientations, time);
+        instancer.GetScalesAttr().Get(&out.scales, time);
+        instancer.GetProtoIndicesAttr().Get(&out.protoIndices, time);
+        instancer.GetIdsAttr().Get(&out.ids, time);
+        instancer.GetExtentAttr().Get(&out.extent, time);
         instancer.GetPrototypesRel().GetTargets(&out.prototypes);
+        if (positionTimes) {
+            instancer.GetPositionsAttr().GetTimeSamples(positionTimes);
+        }
 
         return out;
     }
@@ -386,11 +490,23 @@ TEST_F(USDScatterInstancesTest, ScatterCountPointsLieOnThePlane)
     ASSERT_EQ(1000u, instances.ids.size());
     std::set<std::int64_t> ids(instances.ids.cbegin(), instances.ids.cend());
     EXPECT_EQ(1000u, ids.size());
+    ASSERT_EQ(1u, instances.prototypes.size());
+    EXPECT_EQ(PXR_NS::SdfPath(kDotPath), instances.prototypes[0]);
+    for (int index : instances.protoIndices) {
+        EXPECT_EQ(0, index);
+    }
     for (const PXR_NS::GfVec3f& p : instances.positions) {
         EXPECT_NEAR(0., p[1], 1e-5);
         EXPECT_LE(std::fabs(p[0]), 1.f + 1e-5f);
         EXPECT_LE(std::fabs(p[2]), 1.f + 1e-5f);
     }
+    ASSERT_EQ(2u, instances.extent.size());
+    EXPECT_NEAR(-kDotRadius, instances.extent[0][1], 1e-4);
+    EXPECT_NEAR(kDotRadius, instances.extent[1][1], 1e-4);
+    EXPECT_GE(instances.extent[0][0], -1. - kDotRadius - 1e-4);
+    EXPECT_LE(instances.extent[1][0], 1. + kDotRadius + 1e-4);
+    EXPECT_LT(instances.extent[0][0], -0.9);
+    EXPECT_GT(instances.extent[1][0], 0.9);
 }
 
 TEST_F(USDScatterInstancesTest, ADensityMapEmptiesItsBlackHalf)
@@ -526,9 +642,9 @@ TEST_F(USDScatterInstancesTest, GroupWeightsSplitTheInstances)
     ASSERT_TRUE(scene && scatter);
     setInt(scatter, kUSDScatterInstancesParamScatterCount, 10000);
     setInt(scatter, kUSDScatterInstancesParamProtoGroups, 2);
-    setString(scatter, NativeKnobRepeat::groupKnobName(kUSDScatterInstancesProtoGroupStem, 1, kUSDScatterInstancesProtoGroupEntryPrimPattern), "/World/Protos/A");
+    setGroupPattern(scatter, 1, "/World/Protos/A");
     setDouble(scatter, NativeKnobRepeat::groupKnobName(kUSDScatterInstancesProtoGroupStem, 1, kUSDScatterInstancesProtoGroupEntryWeight), 1.);
-    setString(scatter, NativeKnobRepeat::groupKnobName(kUSDScatterInstancesProtoGroupStem, 2, kUSDScatterInstancesProtoGroupEntryPrimPattern), "/World/Protos/B");
+    setGroupPattern(scatter, 2, "/World/Protos/B");
     setDouble(scatter, NativeKnobRepeat::groupKnobName(kUSDScatterInstancesProtoGroupStem, 2, kUSDScatterInstancesProtoGroupEntryWeight), 3.);
 
     const Instances instances = instancesOf(scatter);
@@ -594,4 +710,342 @@ TEST_F(USDScatterInstancesTest, InstancePrimvarsAreVertexInterpolated)
         distinct.insert(v);
     }
     EXPECT_GT(distinct.size(), 40u);
+}
+
+namespace {
+
+// The plane mesh of half size 1 under an Xform that moves it by 2 along X and doubles its size
+// from frame 1 to frame 3.
+std::string
+movingPlane()
+{
+    return "    def Xform \"Mover\"\n    {\n"
+           "        double3 xformOp:translate.timeSamples = {\n            1: (0, 0, 0),\n            3: (2, 0, 0),\n        }\n"
+           "        double3 xformOp:scale.timeSamples = {\n            1: (1, 1, 1),\n            3: (2, 2, 2),\n        }\n"
+           "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n"
+        + planeMesh("Ground", 1.) + "    }\n";
+}
+
+// A point instancer of the prototype at kDotPath with a visible instance at the origin and an
+// invisible one at (0.6, 0, 0.6).
+std::string
+maskInstancer()
+{
+    return std::string("    def PointInstancer \"Mask\"\n    {\n"
+                       "        rel prototypes = [<")
+        + kDotPath
+        + ">]\n"
+          "        int[] protoIndices = [0, 0]\n"
+          "        int64[] ids = [0, 1]\n"
+          "        int64[] invisibleIds = [1]\n"
+          "        point3f[] positions = [(0, 0, 0), (0.6, 0, 0.6)]\n"
+          "    }\n";
+}
+
+} // anonymous namespace
+
+TEST_F(USDScatterInstancesTest, RigidAnimationFollowsTheMeshTransform)
+{
+    setProjectRange(1, 3);
+    NodePtr scene = readScene(movingPlane());
+    NodePtr scatter = makeScatter(scene, "/World/Mover/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 50);
+    setChoice(scatter, kUSDScatterInstancesParamAnimation, (int)eUSDScatterInstancesAnimationRigid);
+
+    std::vector<double> times;
+    const Instances first = instancesOf(scatter, PXR_NS::UsdTimeCode(1.), &times);
+    const Instances last = instancesOf(scatter, PXR_NS::UsdTimeCode(3.));
+    EXPECT_EQ(std::vector<double>({ 1., 2., 3. }), times);
+    ASSERT_EQ(50u, first.positions.size());
+    ASSERT_EQ(first.positions.size(), last.positions.size());
+    ASSERT_EQ(first.scales.size(), last.scales.size());
+    ASSERT_EQ(first.orientations.size(), last.orientations.size());
+    for (std::size_t i = 0; i < first.positions.size(); ++i) {
+        const PXR_NS::GfVec3f expected = first.positions[i] * 2.f + PXR_NS::GfVec3f(2.f, 0.f, 0.f);
+        EXPECT_LT((last.positions[i] - expected).GetLength(), 1e-4f) << i;
+        EXPECT_LT((last.scales[i] - first.scales[i] * 2.f).GetLength(), 1e-3f) << i;
+        EXPECT_NEAR(1., std::fabs(PXR_NS::GfDot(PXR_NS::GfQuatd(first.orientations[i]), PXR_NS::GfQuatd(last.orientations[i]))), 1e-3) << i;
+    }
+    ASSERT_EQ(2u, last.extent.size());
+    EXPECT_GT(last.extent[1][0], 3.5f);
+    EXPECT_LT(first.extent[1][0], 1.5f);
+}
+
+TEST_F(USDScatterInstancesTest, AStillMeshAuthorsNoTimeSamples)
+{
+    setProjectRange(1, 3);
+    NodePtr scene = readScene(planeMesh("Ground", 1.));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 50);
+    setChoice(scatter, kUSDScatterInstancesParamAnimation, (int)eUSDScatterInstancesAnimationRigid);
+
+    std::vector<double> times;
+    const Instances instances = instancesOf(scatter, PXR_NS::UsdTimeCode::Default(), &times);
+    EXPECT_TRUE(times.empty());
+    EXPECT_EQ(50u, instances.positions.size());
+}
+
+TEST_F(USDScatterInstancesTest, DeformingInstancesKeepTheirRestPlace)
+{
+    setProjectRange(1, 3);
+    NodePtr scene = readScene(deformingPentagonMesh("Sheet", { { 1., 3., 0. }, { 3., 2., 1. } }));
+    NodePtr scatter = makeScatter(scene, "/World/Sheet");
+    ASSERT_TRUE(scene && scatter);
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 50);
+    setChoice(scatter, kUSDScatterInstancesParamAnimation, (int)eUSDScatterInstancesAnimationDeforming);
+
+    const Instances first = instancesOf(scatter, PXR_NS::UsdTimeCode(1.));
+    const Instances last = instancesOf(scatter, PXR_NS::UsdTimeCode(3.));
+    ASSERT_EQ(50u, first.positions.size());
+    ASSERT_EQ(first.positions.size(), last.positions.size());
+    for (std::size_t i = 0; i < first.positions.size(); ++i) {
+        const PXR_NS::GfVec3f& p = first.positions[i];
+        EXPECT_NEAR(0., p[1], 1e-4) << i;
+        EXPECT_LE(std::fabs(p[0]), 3.f + 1e-4f) << i;
+        const PXR_NS::GfVec3f expected(p[0] / 3.f * 2.f, 1.f, p[2]);
+        EXPECT_LT((last.positions[i] - expected).GetLength(), 1e-4f) << i << " " << last.positions[i];
+    }
+}
+
+TEST_F(USDScatterInstancesTest, ChangingTopologyFallsBackToRigidAndWarns)
+{
+    setProjectRange(1, 3);
+    NodePtr scene = readScene("    def Mesh \"Sheet\"\n    {\n"
+                              "        int[] faceVertexCounts = [4]\n"
+                              "        int[] faceVertexIndices = [0, 3, 2, 1]\n"
+                              "        point3f[] points.timeSamples = {\n"
+                              "            1: [(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1)],\n"
+                              "            3: [(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1), (5, 5, 5)],\n"
+                              "        }\n"
+                              "    }\n");
+    NodePtr scatter = makeScatter(scene, "/World/Sheet");
+    ASSERT_TRUE(scene && scatter);
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 50);
+    setChoice(scatter, kUSDScatterInstancesParamAnimation, (int)eUSDScatterInstancesAnimationDeforming);
+
+    const Instances instances = instancesOf(scatter, PXR_NS::UsdTimeCode(3.));
+    EXPECT_EQ(50u, instances.positions.size());
+    EXPECT_NE(std::string::npos, messageOf(scatter).find("change topology")) << messageOf(scatter);
+}
+
+TEST_F(USDScatterInstancesTest, AMapOnAnUnconnectedInputErrorsNamingIt)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 1.));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setBool(scatter, kUSDScatterInstancesParamEnableScatterCountMap, true);
+
+    const std::string error = failure(scatter);
+    EXPECT_NE(std::string::npos, error.find("input 2")) << error;
+    EXPECT_NE(std::string::npos, error.find("not connected")) << error;
+}
+
+TEST_F(USDScatterInstancesTest, TheCameraMaskErrorsOnAMissingCamera)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 1.));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setBool(scatter, kUSDScatterInstancesParamEnableCameraMask, true);
+    EXPECT_NE(std::string::npos, failure(scatter).find("Enable Camera"));
+
+    setBool(scatter, kUSDScatterInstancesParamEnableCamera, true);
+    setString(scatter, kUSDScatterInstancesParamCameraPath, "/World/Nope");
+    EXPECT_FALSE(failure(scatter).empty());
+}
+
+TEST_F(USDScatterInstancesTest, APrototypePatternMatchingNothingAuthorsNoInstances)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 1.));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setGroupPattern(scatter, 1, "/World/Nothing");
+
+    const Instances instances = instancesOf(scatter);
+    EXPECT_TRUE(instances.prototypes.empty());
+    EXPECT_TRUE(instances.positions.empty());
+    EXPECT_TRUE(instances.protoIndices.empty());
+    EXPECT_NE(std::string::npos, messageOf(scatter).find("no prototypes")) << messageOf(scatter);
+}
+
+TEST_F(USDScatterInstancesTest, AnEmptyGroupNeverTakesInstances)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 1.));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 200);
+    setInt(scatter, kUSDScatterInstancesParamProtoGroups, 2);
+    setGroupPattern(scatter, 2, "/World/Nothing");
+    setDouble(scatter, NativeKnobRepeat::groupKnobName(kUSDScatterInstancesProtoGroupStem, 2, kUSDScatterInstancesProtoGroupEntryWeight), 3.);
+
+    const Instances instances = instancesOf(scatter);
+    ASSERT_EQ(1u, instances.prototypes.size());
+    ASSERT_EQ(200u, instances.protoIndices.size());
+    for (int index : instances.protoIndices) {
+        EXPECT_EQ(0, index);
+    }
+}
+
+TEST_F(USDScatterInstancesTest, InstancesOfAnEmptyPrimvarGroupAreLeftOut)
+{
+    NodePtr scene = readScene("    def Mesh \"Ground\"\n    {\n"
+                              "        int[] faceVertexCounts = [4]\n"
+                              "        int[] faceVertexIndices = [0, 3, 2, 1]\n"
+                              "        point3f[] points = [(-1, 0, -1), (1, 0, -1), (1, 0, 1), (-1, 0, 1)]\n"
+                              "        float primvars:group = 1 (\n            interpolation = \"constant\"\n        )\n"
+                              "    }\n");
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 50);
+    setInt(scatter, kUSDScatterInstancesParamProtoGroups, 2);
+    setGroupPattern(scatter, 2, "/World/Nothing");
+    setChoice(scatter, kUSDScatterInstancesParamProtoGroupMethod, (int)eUSDScatterInstancesProtoGroupPrimvars);
+    setString(scatter, kUSDScatterInstancesParamProtoGroupPrimvar, "group");
+
+    const Instances instances = instancesOf(scatter);
+    ASSERT_EQ(1u, instances.prototypes.size());
+    EXPECT_TRUE(instances.positions.empty());
+    EXPECT_TRUE(instances.protoIndices.empty());
+    EXPECT_NE(std::string::npos, messageOf(scatter).find("left out")) << messageOf(scatter);
+}
+
+TEST_F(USDScatterInstancesTest, ThePointsMaskClearsAroundVisibleInstancesOnly)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 1.) + maskInstancer());
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setBool(scatter, kUSDScatterInstancesParamEnablePointsMask, true);
+    setString(scatter, kUSDScatterInstancesParamPointsMaskPrims, "/World/Mask");
+    setDouble(scatter, kUSDScatterInstancesParamPointsMaskRadius, 0.3);
+
+    const Instances instances = instancesOf(scatter);
+    ASSERT_GT(instances.positions.size(), 500u);
+    EXPECT_LT(instances.positions.size(), 1000u);
+    std::size_t nearHidden = 0;
+    for (const PXR_NS::GfVec3f& p : instances.positions) {
+        EXPECT_GE(p.GetLength(), 0.3f - 1e-4f) << p;
+        nearHidden += ((p - PXR_NS::GfVec3f(0.6f, 0.f, 0.6f)).GetLength() < 0.3f) ? 1 : 0;
+    }
+    EXPECT_GT(nearHidden, 10u);
+}
+
+TEST_F(USDScatterInstancesTest, FaceCentroidsPutOneInstanceOnEachFace)
+{
+    NodePtr scene = readScene(boxMesh("Box", PXR_NS::GfVec3d(-0.5, -0.5, -0.5), PXR_NS::GfVec3d(0.5, 0.5, 0.5)));
+    NodePtr scatter = makeScatter(scene, "/World/Box");
+    ASSERT_TRUE(scene && scatter);
+    setChoice(scatter, kUSDScatterInstancesParamPointCountMethod, (int)eUSDScatterInstancesPointCountFaceCentroids);
+
+    const Instances instances = instancesOf(scatter);
+    ASSERT_EQ(6u, instances.positions.size());
+    std::set<std::pair<int, int>> faces;
+    for (const PXR_NS::GfVec3f& p : instances.positions) {
+        int axis = -1;
+        for (int a = 0; a < 3; ++a) {
+            if (std::fabs(std::fabs(p[a]) - 0.5f) < 1e-4f) {
+                axis = a;
+            } else {
+                EXPECT_NEAR(0., p[a], 1e-4) << p;
+            }
+        }
+        ASSERT_GE(axis, 0) << p;
+        faces.insert(std::make_pair(axis, p[axis] > 0.f ? 1 : -1));
+    }
+    EXPECT_EQ(6u, faces.size());
+}
+
+TEST_F(USDScatterInstancesTest, ADensityMapEmptiesItsBlackHalfByDensity)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 2.));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    NodePtr map = make(PLUGINID_NATRON_RECTANGLE);
+    ASSERT_TRUE(scene && scatter && map);
+    setChoice(scatter, kUSDScatterInstancesParamPointCountMethod, (int)eUSDScatterInstancesPointCountDensity);
+    setDouble(scatter, kUSDScatterInstancesParamScatterDensity, 20.);
+    const std::size_t full = instancesOf(scatter).positions.size();
+    EXPECT_GT(full, 200u);
+    EXPECT_LT(full, 450u);
+
+    KnobDoublePtr bottomLeft = knob<KnobDouble>(map, kNativeGeneratorParamBottomLeft);
+    KnobDoublePtr size = knob<KnobDouble>(map, kNativeGeneratorParamSize);
+    KnobColorPtr inside = knob<KnobColor>(map, kRectangleParamColor1);
+    ASSERT_TRUE(bottomLeft && size && inside);
+    bottomLeft->setValue(320., ViewSpec::all(), 0);
+    bottomLeft->setValue(0., ViewSpec::all(), 1);
+    size->setValue(320., ViewSpec::all(), 0);
+    size->setValue(480., ViewSpec::all(), 1);
+    for (int c = 0; c < 4; ++c) {
+        inside->setValue(1., ViewSpec::all(), c);
+    }
+    ASSERT_TRUE(scatter->connectInput(map, kUSDScatterInstancesInputDensityMap));
+    setBool(scatter, kUSDScatterInstancesParamEnableScatterDensityMap, true);
+
+    const Instances instances = instancesOf(scatter);
+    EXPECT_GT(instances.positions.size(), full / 4);
+    EXPECT_LT(instances.positions.size(), full * 3 / 4);
+    for (const PXR_NS::GfVec3f& p : instances.positions) {
+        EXPECT_GT(p[0], -0.05f);
+    }
+}
+
+TEST_F(USDScatterInstancesTest, AmbientOcclusionKeepsThePointsNearABox)
+{
+    const PXR_NS::GfVec3d lo(-0.5, 0., -0.5);
+    const PXR_NS::GfVec3d hi(0.5, 1., 0.5);
+    NodePtr scene = readScene(planeMesh("Ground", 4.) + boxMesh("Box", lo, hi));
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && scatter);
+    setBool(scatter, kUSDScatterInstancesParamAmbientOcclusion, true);
+
+    const Instances instances = instancesOf(scatter);
+    ASSERT_GT(instances.positions.size(), 10u);
+    EXPECT_LT(instances.positions.size(), 200u);
+    for (const PXR_NS::GfVec3f& p : instances.positions) {
+        EXPECT_LE(boxDistance(lo, hi, PXR_NS::GfVec3d(p)), 1. + 1e-3) << p;
+    }
+}
+
+TEST_F(USDScatterInstancesTest, CastShadowsClearsTheGroundUnderABox)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 2.) + boxMesh("Box", PXR_NS::GfVec3d(-0.5, 1., -0.5), PXR_NS::GfVec3d(0.5, 1.5, 0.5)));
+    NodePtr scatter = makeScatter(scene, "/World/Ground /World/Box");
+    ASSERT_TRUE(scene && scatter);
+    setBool(scatter, kUSDScatterInstancesParamUpAxisDirection, true);
+    setDouble(scatter, kUSDScatterInstancesParamMaxAngle, 90.);
+    setBool(scatter, kUSDScatterInstancesParamCastShadows, true);
+
+    const Instances instances = instancesOf(scatter);
+    std::size_t ground = 0;
+    for (const PXR_NS::GfVec3f& p : instances.positions) {
+        if (std::fabs(p[1]) > 1e-4f) {
+            continue;
+        }
+        ++ground;
+        EXPECT_FALSE((std::fabs(p[0]) < 0.45f) && (std::fabs(p[2]) < 0.45f)) << p;
+    }
+    EXPECT_GT(ground, 300u);
+}
+
+TEST_F(USDScatterInstancesTest, SecondInputPrototypesLandUnderThePrototypesRoot)
+{
+    NodePtr scene = readScene(planeMesh("Ground", 1.));
+    NodePtr prototypes = readScene(std::string());
+    NodePtr scatter = makeScatter(scene, "/World/Ground");
+    ASSERT_TRUE(scene && prototypes && scatter);
+    ASSERT_TRUE(scatter->connectInput(prototypes, kUSDScatterInstancesInputPrototypes));
+    setInt(scatter, kUSDScatterInstancesParamScatterCount, 20);
+    setGroupPattern(scatter, 1, std::string());
+
+    const Instances instances = instancesOf(scatter);
+    const PXR_NS::SdfPath root(std::string(kInstancerPath) + "/Prototypes");
+    ASSERT_FALSE(instances.prototypes.empty());
+    for (const PXR_NS::SdfPath& path : instances.prototypes) {
+        EXPECT_EQ(root, path.GetParentPath()) << path;
+    }
+    ASSERT_EQ(20u, instances.protoIndices.size());
+    for (int index : instances.protoIndices) {
+        EXPECT_GE(index, 0);
+        EXPECT_LT(index, (int)instances.prototypes.size());
+    }
 }

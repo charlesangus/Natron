@@ -298,7 +298,8 @@ def build(stage):
             if ANISOTROPY:
                 material.getParam("anisotropy").set(float(ANISOTROPY))
             if ABSORPTION:
-                material.getParam("absorptionColor").set(*[float(v) for v in ABSORPTION])
+                # ColorParam.set always takes r, g, b and a; a 3-channel colour ignores the a.
+                material.getParam("absorptionColor").set(*([float(v) for v in ABSORPTION] + [1.0]))
             if EMISSION_RAMP:
                 material.getParam("emissionMode").set(1)
                 material.getParam("emissionStrength").set(1.0)

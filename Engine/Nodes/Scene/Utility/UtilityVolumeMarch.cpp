@@ -1285,8 +1285,9 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
 
         float* out = color + 4 * ray;
         float T = 1.f;
-        // What all the sources let through per channel, which differs from T once one has an absorption colour; cap is its
-        // largest channel. Kept whole rather than as a ratio to T, which overflows where a channel's extinction is 0.
+        // Once a source with an absorption colour is reached, what all the sources let through per channel, seeded from T;
+        // cap is its largest channel. Kept whole rather than as a ratio to T, which overflows where a channel's extinction
+        // is 0. Until then it is not kept, so that grey volumes pay nothing for it.
         Vec3 tint(1.f, 1.f, 1.f);
         float cap = 1.f;
         bool tinted = false;
@@ -1405,6 +1406,12 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             const float tau = sigma * length;
             UtilityVolumeSegment* record = (cursor.emits || tau > 0.f) ? segmentOf(cursor, t, from, to) : nullptr;
             const Vec3 extinction = cursor.absorbs ? Vec3(shading.extinction) : Vec3(1.f, 1.f, 1.f);
+
+            if (cursor.absorbs && !tinted) {
+                tint = Vec3(T, T, T);
+                cap = T;
+                tinted = true;
+            }
 
             if (cursor.emits) {
                 const float field = cursor.emissionGrid     ? std::max(0.f, trilinear(*cursor.emissionAccessor, pe))
@@ -1541,10 +1548,16 @@ utilityVolumeMarch(const std::vector<UtilityVolumeSource>& sources,
             }
             const float before = total();
 
-            T *= std::exp(-tau);
-            tinted = tinted || cursor.absorbs;
-            tint = Vec3(tint.x * std::exp(-tau * extinction.x), tint.y * std::exp(-tau * extinction.y), tint.z * std::exp(-tau * extinction.z));
-            cap = std::max(tint.x, std::max(tint.y, tint.z));
+            const float fade = std::exp(-tau);
+
+            T *= fade;
+            if (cursor.absorbs) {
+                tint = Vec3(tint.x * std::exp(-tau * extinction.x), tint.y * std::exp(-tau * extinction.y), tint.z * std::exp(-tau * extinction.z));
+                cap = std::max(tint.x, std::max(tint.y, tint.z));
+            } else if (tinted) {
+                tint = tint * fade;
+                cap *= fade;
+            }
             if (record) {
                 record->alpha += cursor.absorbs ? tau * (extinction.x + extinction.y + extinction.z) * (1.f / 3.f) : tau;
             }

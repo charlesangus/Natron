@@ -235,6 +235,19 @@ uint4 crossed(uint4 st, float before, float after, uint source, float alongRay)
     return st;
 }
 
+// One step's extinction. The per-channel transmittance is only kept once tinted, so grey volumes pay for T alone.
+void attenuate(inout uint4 st, inout float T, inout float3 tint, bool tinted, float tau, float3 extinction, bool absorbs, uint source, float alongRay)
+{
+    const float fade = exp(-tau);
+    const float3 left = absorbs ? exp(-tau * extinction) : float3(fade);
+    const float after = T * fade;
+
+    st = crossed(st, totalT(T, tint, tinted), totalT(after, tint * left, tinted), source, alongRay);
+    T = after;
+    if (tinted)
+        tint *= left;
+}
+
 [ForceInline]
 void marchRay(uint id, bool lit)
 {
@@ -346,9 +359,9 @@ void marchRay(uint id, bool lit)
             else if (!(density > 0.0))
                 skips = true;
             if (skips && cursor.emissionGrid != kNoVolumeGrid) {
-                float dark;
+                float dark = kInfinity;
 
-                skips = emptyUntil(emissionAcc, cursor.emissionOrigin, cursor.emissionDirection, pe, dark) && sources[at + kRowEmissionRange].z == 0.0;
+                skips = sources[at + kRowEmissionRange].z == 0.0 && emptyUntil(emissionAcc, cursor.emissionOrigin, cursor.emissionDirection, pe, dark);
                 leave = min(leave, dark);
             } else if (skips && cursor.emits) {
                 skips = false;
@@ -374,6 +387,11 @@ void marchRay(uint id, bool lit)
         const float tau = sigma * segmentLength;
         const bool resumed = lit && st.y != 0;
         const float3 extinction = cursor.absorbs ? sources[at + kRowExtinction].xyz : float3(1.0);
+
+        if (cursor.absorbs && !tinted) {
+            tint = float3(T);
+            tinted = true;
+        }
 
         if (cursor.emits && !resumed) {
             const uint4 words = sourceWords[s];
@@ -401,13 +419,7 @@ void marchRay(uint id, bool lit)
         }
         if (!lit) {
             cursors[s * count + id] = k + 1u;
-            const float3 left = exp(-tau * extinction);
-            const bool tintedAfter = tinted || cursor.absorbs;
-
-            st = crossed(st, totalT(T, tint, tinted), totalT(T * exp(-tau), tint * left, tintedAfter), s, t / rayTMax);
-            T *= exp(-tau);
-            tint *= left;
-            tinted = tintedAfter;
+            attenuate(st, T, tint, tinted, tau, extinction, cursor.absorbs, s, t / rayTMax);
             continue;
         }
 
@@ -462,13 +474,7 @@ void marchRay(uint id, bool lit)
         st.y = 0u;
         cursors[s * count + id] = k + 1u;
 
-        const float3 left = exp(-tau * extinction);
-        const bool tintedAfter = tinted || cursor.absorbs;
-
-        st = crossed(st, totalT(T, tint, tinted), totalT(T * exp(-tau), tint * left, tintedAfter), s, t / rayTMax);
-        T *= exp(-tau);
-        tint *= left;
-        tinted = tintedAfter;
+        attenuate(st, T, tint, tinted, tau, extinction, cursor.absorbs, s, t / rayTMax);
     }
     if (ended) {
         out.w = 1.0 - totalT(T, tint, tinted);

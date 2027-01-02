@@ -336,6 +336,12 @@ jobs. Override it with `NATRON_LINK_JOBS=<n>`. The depth is baked into the
 generated build files, so a changed value (including a changed derived one)
 reconfigures the tree.
 
+The OpenVDB, Pyro and tracker translation units peak at 2.5-3.5 GB each, so they
+compile in a second ninja pool, `natron_heavy` (CMake 4.2+ for per-source pools).
+Its default is the same memory-derived value as the link pool; override it with
+`NATRON_HEAVY_COMPILE_JOBS=<n>`. Under `CI` the build also logs memory every 30 s
+and writes each compile's peak RSS to `build/<preset>/tu-memory.tsv`.
+
 Edits to `Global/Enums.h` or `Global/GlobalDefines.h` recompile essentially
 every translation unit (~380 objects); batch such changes rather than
 touching them mid-iteration. When a rebuild looks bigger than it should,

@@ -23,6 +23,7 @@ set -u
 
 FAILED_CAP=50
 BT=$'\x60'
+TAB=$'\t'
 
 out() {
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -70,7 +71,19 @@ cmd_build() {
             printf -- '- CMake args: none\n'
         fi
         printf -- '- Artifact: %s\n' "$(artifact_list "${artifact}")"
+        tu_memory_table "build/${preset}/tu-memory.tsv"
     } | out
+}
+
+# The 25 compiles with the largest peak RSS, from the TSV tu-memory-launcher.sh appends to.
+tu_memory_table() {
+    local tsv="$1"
+    [[ -s "${tsv}" ]] || return 0
+    printf '\n<details><summary>Top 25 translation units by peak memory</summary>\n\n'
+    printf '| Peak MiB | Seconds | Source |\n|---:|---:|---|\n'
+    sort -t "${TAB}" -k1,1 -rn "${tsv}" 2>/dev/null | head -n 25 \
+        | awk -F '\t' '{ printf "| %d | %s | %s |\n", $1 / 1024, $2, $3 }'
+    printf '\n</details>\n'
 }
 
 # "93% tests passed, 3 tests failed out of 40" -> "37 3 40"

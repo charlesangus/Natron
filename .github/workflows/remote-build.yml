@@ -277,6 +277,7 @@ jobs:
       NATRON_BUILD_JOBS: 4
       # The Tests link peaks near 7 GB even with split DWARF and mold (NATRON_LINK_LOW_MEMORY, debug and release), so two at once beside the compiles would still crowd the runner.
       NATRON_LINK_JOBS: ${{ (inputs.preset == 'debug' || inputs.preset == 'release') && '1' || '' }}
+      NATRON_HEAVY_COMPILE_JOBS: ${{ (inputs.preset == 'debug' || inputs.preset == 'release') && '2' || '' }}
     outputs:
       tree: ${{ steps.upload_tree.outcome }}
 

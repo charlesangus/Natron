@@ -42,6 +42,27 @@ if(NATRON_LINK_JOBS)
     set(CMAKE_JOB_POOL_LINK natron_link)
 endif()
 
+set(NATRON_HEAVY_COMPILE_JOBS "" CACHE STRING "Maximum concurrent compiles of the memory-hungry OpenVDB and tracker sources (Ninja, CMake 4.2+ only); empty leaves them unlimited")
+
+if(NATRON_HEAVY_COMPILE_JOBS)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS natron_heavy=${NATRON_HEAVY_COMPILE_JOBS})
+endif()
+
+# Each of these translation units peaks at 2.5-3.5 GB, and cold they sort next to each other,
+# so an unpooled -j4 build can have four running at once. Source properties are
+# per-directory: call this from the directory that creates the target.
+function(natron_pool_heavy_sources)
+    if(NOT NATRON_HEAVY_COMPILE_JOBS)
+        return()
+    endif()
+    if(CMAKE_VERSION VERSION_LESS 4.2)
+        message(STATUS "NATRON_HEAVY_COMPILE_JOBS needs CMake 4.2 for per-source job pools; compiles are not limited")
+        return()
+    endif()
+    file(GLOB heavy_sources CONFIGURE_DEPENDS ${ARGN})
+    set_property(SOURCE ${heavy_sources} PROPERTY JOB_POOL_COMPILE natron_heavy)
+endfunction()
+
 if(NOT DEFINED CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
     set(CMAKE_BUILD_TYPE "RelWithDebInfo" CACHE STRING "Choose the type of build." FORCE)
     message(STATUS "Setting build type to '${CMAKE_BUILD_TYPE}' as none was specified.")

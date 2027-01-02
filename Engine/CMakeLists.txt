@@ -209,6 +209,20 @@ if(NATRON_GPU)
 endif()
 
 add_library(NatronEngine STATIC ${NatronEngine_HEADERS} ${NatronEngine_SOURCES})
+natron_pool_heavy_sources(
+    Nodes/Geometry/VDB*.cpp
+    Geo/GeoVDB*.cpp
+    Geo/Pyro/*.cpp
+    Nodes/Pyro/*.cpp
+    Geo/Sparse/SparseTileVDB.cpp
+    Geo/VolumeGuides.cpp
+    Geo/NanoVdbUpload.cpp
+    Geo/GeoSdfCollide.cpp
+    Geo/GeoFileFormat.cpp
+    Nodes/Scene/VolumeFields.cpp
+    Tracker*.cpp
+    Geo/GeoPinSolve.cpp
+)
 add_subdirectory(Nodes/Scene/Utility)
 # The pinned darktable-ai model manifest Ai/ModelRegistry reads, as :/Ai/ai_models.json.
 # tools/ai/update-manifest.py regenerates it.

@@ -61,6 +61,11 @@
 #                             at most the compile job count. Total is the
 #                             smaller of MemTotal and the cgroup limit, so it
 #                             stays stable between runs.
+#   NATRON_HEAVY_COMPILE_JOBS=<n>
+#                          -> concurrent compiles of the OpenVDB and tracker
+#                             translation units (ninja pool natron_heavy,
+#                             CMake 4.2+). Default: total memory / 6 GiB,
+#                             at least 1 and at most the compile job count.
 #   NATRON_SKIP_SUBMODULE_UPDATE=1
 #                          -> skip the host-side `git submodule update --init
 #                             --recursive`, which resets every submodule to the
@@ -309,6 +314,9 @@ if ! in_container; then
     if [[ -n "${NATRON_LINK_JOBS:-}" ]]; then
         ENV_FORWARD+=("NATRON_LINK_JOBS=${NATRON_LINK_JOBS}")
     fi
+    if [[ -n "${NATRON_HEAVY_COMPILE_JOBS:-}" ]]; then
+        ENV_FORWARD+=("NATRON_HEAVY_COMPILE_JOBS=${NATRON_HEAVY_COMPILE_JOBS}")
+    fi
     exec "${SCRIPT_DIR}/devshell.sh" env "${ENV_FORWARD[@]}" "${REPO_ROOT}/tools/ci/local/build.sh" "${ORIG_ARGS[@]}"
 fi
 
@@ -338,6 +346,60 @@ export CCACHE_NOHASHDIR=1
 
 mkdir -p "${BUILD_DIR}"
 
+# A runner killed for memory loses its log tail, so the sampler prints a line every 30 s
+# that survives in whatever the server received, and records the peaks for the exit line.
+# It runs only under CI and never fails the build: every step tolerates errors, and the
+# EXIT trap stops it without pgrep.
+MEM_SAMPLER_PID=""
+MEM_PEAK_FILE="${BUILD_DIR}/.memory-peak"
+sample_memory() {
+    local avail total swap_total swap_free used swap_used top peak_used peak_swap
+    avail="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)"
+    total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)"
+    swap_total="$(awk '/^SwapTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)"
+    swap_free="$(awk '/^SwapFree:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)"
+    [[ "${avail}" =~ ^[0-9]+$ && "${total}" =~ ^[0-9]+$ ]] || return 0
+    used=$(( total - avail ))
+    swap_used=$(( ${swap_total:-0} - ${swap_free:-0} ))
+    top="$(ps -C cc1plus -o rss=,args= 2>/dev/null | sort -rn | head -n 3 \
+        | awk '{ src = "?"; for (i = 2; i <= NF; i++) if ($i ~ /\.(cpp|cc|cxx|c)$/) src = $i; printf "%s%d MiB %s", (NR > 1 ? ", " : ""), $1 / 1024, src }')"
+    echo "== mem: avail ${avail} MiB swap-used ${swap_used} MiB top: ${top:-none}"
+    read -r peak_used peak_swap < "${MEM_PEAK_FILE}" 2>/dev/null || true
+    (( used > ${peak_used:-0} )) && peak_used=${used}
+    (( swap_used > ${peak_swap:-0} )) && peak_swap=${swap_used}
+    echo "${peak_used:-0} ${peak_swap:-0}" > "${MEM_PEAK_FILE}" 2>/dev/null || true
+}
+
+start_memory_sampler() {
+    [[ -n "${CI:-}" ]] || return 0
+    rm -f "${MEM_PEAK_FILE}"
+    (
+        set +e +u +o pipefail
+        sleeper=""
+        trap '[[ -n "${sleeper}" ]] && kill "${sleeper}" 2>/dev/null; exit 0' TERM
+        while :; do
+            sample_memory 2>/dev/null
+            sleep 30 &
+            sleeper=$!
+            wait "${sleeper}"
+        done
+    ) &
+    MEM_SAMPLER_PID=$!
+    trap stop_memory_sampler EXIT
+}
+
+stop_memory_sampler() {
+    local peak_used peak_swap
+    if [[ -n "${MEM_SAMPLER_PID}" ]]; then
+        kill "${MEM_SAMPLER_PID}" 2>/dev/null || true
+        wait "${MEM_SAMPLER_PID}" 2>/dev/null || true
+        MEM_SAMPLER_PID=""
+        read -r peak_used peak_swap < "${MEM_PEAK_FILE}" 2>/dev/null || true
+        echo "== build.sh: peak memory used ${peak_used:-0} MiB, peak swap ${peak_swap:-0} MiB =="
+    fi
+    return 0
+}
+
 # Parallelism: NATRON_BUILD_JOBS wins, e.g. NATRON_BUILD_JOBS=2
 # tools/ci/local/build.sh. Otherwise min(nproc - 1, memory / 2 GiB), at least 1:
 # one core stays free for the editor/agent, and the big Gui/Engine TUs run 1-2 GB
@@ -364,12 +426,12 @@ cgroup_memory_limit_kb() {
     done
 }
 
-# Prints "<compile jobs> <link jobs>". Cores and memory can be overridden for
+# Prints "<compile jobs> <link jobs> <heavy compile jobs>". Cores and memory can be overridden for
 # testing: default_build_jobs <cores> <available kB> [<total kB>]; the total
 # defaults to the available figure.
 # shellcheck disable=SC2120
 default_build_jobs() {
-    local cores="${1:-$(nproc)}" mem_kb="${2-}" total_kb="${3-}" cg_kb jobs link
+    local cores="${1:-$(nproc)}" mem_kb="${2-}" total_kb="${3-}" cg_kb jobs link heavy
     if [[ $# -lt 2 ]]; then
         mem_kb="$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null || true)"
         total_kb="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || true)"
@@ -386,6 +448,7 @@ default_build_jobs() {
     [[ -n "${total_kb}" ]] || total_kb="${mem_kb}"
     jobs=$(( cores - 1 ))
     link=${jobs}
+    heavy=${jobs}
     if [[ "${mem_kb}" =~ ^[0-9]+$ ]]; then
         local mem_jobs=$(( mem_kb / (2 * 1024 * 1024) ))
         (( mem_jobs < jobs )) && jobs=${mem_jobs}
@@ -393,15 +456,18 @@ default_build_jobs() {
     if [[ "${total_kb}" =~ ^[0-9]+$ ]]; then
         local mem_link=$(( total_kb / (6 * 1024 * 1024) ))
         (( mem_link < link )) && link=${mem_link}
+        (( mem_link < heavy )) && heavy=${mem_link}
     fi
     (( jobs < 1 )) && jobs=1
     (( link < 1 )) && link=1
     (( link > jobs )) && link=${jobs}
-    echo "${jobs} ${link}"
+    (( heavy < 1 )) && heavy=1
+    (( heavy > jobs )) && heavy=${jobs}
+    echo "${jobs} ${link} ${heavy}"
 }
 
 # shellcheck disable=SC2119
-read -r DEFAULT_JOBS DEFAULT_LINK_JOBS <<< "$(default_build_jobs)"
+read -r DEFAULT_JOBS DEFAULT_LINK_JOBS DEFAULT_HEAVY_JOBS <<< "$(default_build_jobs)"
 if [[ -n "${NATRON_BUILD_JOBS:-}" ]]; then
     JOBS="${NATRON_BUILD_JOBS}"
     JOBS_SOURCE="${NATRON_BUILD_JOBS_SOURCE:-NATRON_BUILD_JOBS}"
@@ -418,7 +484,28 @@ else
     LINK_JOBS_SOURCE="total memory limit/6GiB, at most the compile jobs"
 fi
 
+if [[ -n "${NATRON_HEAVY_COMPILE_JOBS:-}" ]]; then
+    HEAVY_JOBS="${NATRON_HEAVY_COMPILE_JOBS}"
+    HEAVY_JOBS_SOURCE="NATRON_HEAVY_COMPILE_JOBS"
+else
+    HEAVY_JOBS="${DEFAULT_HEAVY_JOBS}"
+    HEAVY_JOBS_SOURCE="total memory limit/6GiB, at most the compile jobs"
+fi
+
 CMAKE_CACHE="${BUILD_DIR}/CMakeCache.txt"
+
+# Under CI every compile runs behind a launcher that records its peak RSS, so the
+# table in the job summary names the translation units worth pooling.
+TU_MEMORY_LAUNCHER=""
+if [[ -n "${CI:-}" && -x "${REPO_ROOT}/tools/ci/tu-memory-launcher.sh" ]]; then
+    TU_MEMORY_LAUNCHER="${REPO_ROOT}/tools/ci/tu-memory-launcher.sh"
+    export NATRON_TU_MEMORY_TSV="${BUILD_DIR}/tu-memory.tsv"
+    : > "${NATRON_TU_MEMORY_TSV}" 2>/dev/null || true
+fi
+CXX_LAUNCHER="ccache"
+if [[ -n "${TU_MEMORY_LAUNCHER}" ]]; then
+    CXX_LAUNCHER="${TU_MEMORY_LAUNCHER};ccache"
+fi
 
 CMAKE_ARGS=(
     -G Ninja  # Intentional local/CI difference: ci.yml uses `make`, we use
@@ -427,10 +514,11 @@ CMAKE_ARGS=(
     "${CMAKE_BUILD_TYPE_ARGS[@]}"
     -DCMAKE_PREFIX_PATH=/usr/local
     -DCMAKE_C_COMPILER_LAUNCHER=ccache
-    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    "-DCMAKE_CXX_COMPILER_LAUNCHER=${CXX_LAUNCHER}"
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     -DNATRON_BUILD_TESTS="${BUILD_TESTS}"
     -DNATRON_LINK_JOBS="${LINK_JOBS}"
+    -DNATRON_HEAVY_COMPILE_JOBS="${HEAVY_JOBS}"
     "${EXTRA_CMAKE_ARGS[@]}"
     "${REPO_ROOT}"
 )
@@ -450,6 +538,19 @@ if [[ -f "${CMAKE_CACHE}" ]]; then
     CACHED_LINK_JOBS="$(sed -n 's/^NATRON_LINK_JOBS:[A-Z]*=//p' "${CMAKE_CACHE}")"
     if [[ "${CACHED_LINK_JOBS}" != "${LINK_JOBS}" ]]; then
         echo "== build.sh: NATRON_LINK_JOBS is '${CACHED_LINK_JOBS}' in the cache, want '${LINK_JOBS}' -- reconfiguring =="
+        RECONFIGURE=1
+    fi
+fi
+
+if [[ -f "${CMAKE_CACHE}" ]]; then
+    CACHED_HEAVY_JOBS="$(sed -n 's/^NATRON_HEAVY_COMPILE_JOBS:[A-Z]*=//p' "${CMAKE_CACHE}")"
+    if [[ "${CACHED_HEAVY_JOBS}" != "${HEAVY_JOBS}" ]]; then
+        echo "== build.sh: NATRON_HEAVY_COMPILE_JOBS is '${CACHED_HEAVY_JOBS}' in the cache, want '${HEAVY_JOBS}' -- reconfiguring =="
+        RECONFIGURE=1
+    fi
+    CACHED_LAUNCHER="$(sed -n 's/^CMAKE_CXX_COMPILER_LAUNCHER:[A-Z]*=//p' "${CMAKE_CACHE}")"
+    if [[ "${CACHED_LAUNCHER}" != "${CXX_LAUNCHER}" ]]; then
+        echo "== build.sh: CMAKE_CXX_COMPILER_LAUNCHER is '${CACHED_LAUNCHER}' in the cache, want '${CXX_LAUNCHER}' -- reconfiguring =="
         RECONFIGURE=1
     fi
 fi
@@ -478,10 +579,11 @@ if (( ${#OPTIONAL_TARGETS[@]} > 0 )); then
     fi
 fi
 
-echo "== build.sh: building (${BUILD_TYPE}) with ninja -j${JOBS} (${JOBS_SOURCE}), ${LINK_JOBS} link jobs (${LINK_JOBS_SOURCE}) =="
+echo "== build.sh: building (${BUILD_TYPE}) with ninja -j${JOBS} (${JOBS_SOURCE}), ${LINK_JOBS} link jobs (${LINK_JOBS_SOURCE}), ${HEAVY_JOBS} heavy compile jobs (${HEAVY_JOBS_SOURCE}) =="
 echo "+ cd ${BUILD_DIR}"
 echo "+ ninja -j${JOBS}${BUILD_TARGETS[*]:+ ${BUILD_TARGETS[*]}}"
 if [[ -n "${CI:-}" ]]; then free -m; fi
+start_memory_sampler
 ( cd "${BUILD_DIR}" && ninja -j"${JOBS}" "${BUILD_TARGETS[@]}" )
 if [[ -n "${CI:-}" ]]; then free -m; fi
 

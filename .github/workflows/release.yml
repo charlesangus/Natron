@@ -72,6 +72,7 @@ jobs:
       NATRON_BUILD_JOBS: 4
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
       NATRON_LINK_JOBS: 1
+      NATRON_HEAVY_COMPILE_JOBS: 2
       TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:

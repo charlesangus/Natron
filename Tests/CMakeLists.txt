@@ -454,6 +454,20 @@ list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 add_executable(Tests ${Tests_HEADERS} ${Tests_SOURCES})
+natron_pool_heavy_sources(
+    SceneViewport_Test.cpp
+    GeoVDBDisplayMesh_Test.cpp
+    GeoDisplayMarkers_Test.cpp
+    Scene/MoonRayVolumeFields_Test.cpp
+    Scene/GeoSceneIndex_Test.cpp
+    Scene/GeoSceneIndexParity_Test.cpp
+    Scene/GeoSceneIndexStorm_Test.cpp
+    Scene/StormVolumeDefaultMaterial_Test.cpp
+    Scene/GeoViewerLayer_Test.cpp
+    Native/PyroSolver_Test.cpp
+    Native/PyroSideInputCache_Test.cpp
+    Native/PyroForceNodes_Test.cpp
+)
 add_dependencies(Tests NatronRenderer)
 target_link_libraries(Tests
     PRIVATE

@@ -1,0 +1,5 @@
+nav:
+  - index.md
+  - Install: install.md
+  - UI Tour: ui-tour.md
+  - First Comp: first-comp.md

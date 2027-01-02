@@ -14,7 +14,7 @@
 
 ## Phase 1215.1: Close the warning window
 
-- [ ] M1215.P1.T1 — Record and post live-texture warnings under one lock
+- [x] M1215.P1.T1 — Record and post live-texture warnings under one lock
   - files: `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}`, `Engine/Nodes/Scene/USDEmissiveMaterial.cpp`, `Engine/Nodes/Scene/USDPreviewSurface.cpp`, `Engine/Nodes/Scene/USDLayerTexturePaint.cpp`, `Engine/Nodes/Scene/SceneNodeAuthoring.h`, `Tests/Scene/LiveTexture_Test.cpp`
   - approach: the race is a check-then-act window in the consumer (it reads no failure, `prepare()` records and posts, the consumer then clears on its stale read), plus three posts with no recorded failure (`gaveUp`, the main-thread branch recording only tile URIs, the shared-memory export failure). A recursive warnings lock, taken before `_mutex`, covers record+post in the store and read+set/clear in every consumer; `addFailureLocked()` records the set failure on the three paths.
   - verify: release gate with `--tests --repeat-test LiveTextureUdimTest:50`; new tests `AConsumerThatReadNoFailureDoesNotClearTheWarningPostedAfterItsRead` and `AFailureWarnedByAnAbortedPrepareIsKeptForTheConsumer` pass every iteration; PR CI green on release and debug-assert legs.

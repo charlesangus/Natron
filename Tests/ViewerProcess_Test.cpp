@@ -39,6 +39,7 @@
 #include "RenderBothWays.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
@@ -46,6 +47,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Color/ViewerProcessInput.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -372,4 +374,62 @@ TEST_F(ViewerProcessTest, ThePickerReadsTheImageBeforeTheProcess)
 
     viewer->setViewerProcessChoice(kViewerProcessChoiceNone);
     EXPECT_FALSE(bool(viewer->getPreProcessImage(0)));
+}
+
+namespace {
+NodePtr
+childWithPlugin(const NodePtr& group,
+                const char* pluginID)
+{
+    const NodeGroupPtr inside = group ? std::dynamic_pointer_cast<NodeGroup>(group->getEffectInstance()) : NodeGroupPtr();
+    if (!inside) {
+        return NodePtr();
+    }
+    const NodesList nodes = inside->getNodes();
+    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        if ((*it)->getPluginID() == pluginID) {
+            return *it;
+        }
+    }
+
+    return NodePtr();
+}
+} // namespace
+
+// The viewer folds in what feeds the group's Output, so it must be a hash dependent of the nodes
+// inside the group even though the Output itself is not what it renders.
+TEST_F(ViewerProcessTest, EditingANodeInsideTheActiveProcessChangesTheViewerHash)
+{
+    const NodePtr group = createProcess();
+    const NodePtr source = createCounting(3.);
+    ASSERT_TRUE(group && source);
+    const NodeGroupPtr inside = std::dynamic_pointer_cast<NodeGroup>(group->getEffectInstance());
+    const NodePtr input = childWithPlugin(group, PLUGINID_NATRON_VIEWERPROCESSINPUT);
+    const NodePtr output = childWithPlugin(group, PLUGINID_NATRON_OUTPUT);
+    ASSERT_TRUE(inside && input && output);
+
+    CreateNodeArgs args(PLUGINID_NATRON_GRADE, inside);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    const NodePtr grade = getApp()->createNode(args);
+    ASSERT_TRUE(bool(grade));
+    EXPECT_TRUE(grade->connectInput(input, 0));
+    EXPECT_TRUE(output->replaceInput(grade, 0));
+    ViewerProcess::refreshAll(getApp());
+
+    ViewerInstance* viewer = 0;
+    ASSERT_TRUE(bool(createViewer(source, &viewer)));
+    viewer->setViewerProcessChoice(group->getFullyQualifiedName());
+    ASSERT_TRUE(viewer->isViewerProcessApplied(0));
+
+    KnobDoubleBase* multiply = dynamic_cast<KnobDoubleBase*>(grade->getKnobByName(kGradeParamMultiply).get());
+    ASSERT_TRUE(multiply != NULL);
+
+    const U64 initialHash = viewer->getHash();
+    multiply->setValue(2., ViewSpec::all(), 0);
+    const U64 firstEditHash = viewer->getHash();
+    EXPECT_NE(initialHash, firstEditHash);
+
+    multiply->setValue(3., ViewSpec::all(), 0);
+    EXPECT_NE(firstEditHash, viewer->getHash());
 }

@@ -38,6 +38,8 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoGroup.h"
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoAttribInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoScatter.h"
@@ -269,6 +271,97 @@ floatAt(const GeoDetail& d,
 
     return a ? a->get<float>((std::size_t)offset) : 0.f;
 }
+
+// An L-shaped hexagon in the XZ plane, concave at (1, 0, 1).
+GeoDetail
+concaveHexagon()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(6);
+    const Vec3 p[6] = { { 0., 0., 0. }, { 2., 0., 0. }, { 2., 0., 1. }, { 1., 0., 1. }, { 1., 0., 2. }, { 0., 0., 2. } };
+    for (int i = 0; i < 6; ++i) {
+        b.setPointPosition(first + i, p[i][0], p[i][1], p[i][2]);
+    }
+    const GeoOffset corners[6] = { first, first + 1, first + 2, first + 3, first + 4, first + 5 };
+    b.appendPrimitive(eGeoPrimitivePolygon, corners);
+
+    return b.finish();
+}
+
+// A cubic Bezier curve through four control points, with a point "value" of 0, 10, 20 and 30.
+GeoDetail
+bezierCurve(double lift)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    const Vec3 p[4] = { { 0., 0., 0. }, { 1., lift, 0. }, { 2., lift, 0. }, { 3., 0., 0. } };
+    GeoAttribute& value = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "value", eGeoStorageFloat32, 1, eGeoTypeInfoNone, false });
+    for (int i = 0; i < 4; ++i) {
+        b.setPointPosition(first + i, p[i][0], p[i][1], p[i][2]);
+        value.set<float>((std::size_t)(first + i), 10.f * (float)i);
+    }
+    const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
+    const std::int32_t count = 4;
+    b.appendBezierCurves(4, false, std::span<const std::int32_t>(&count, 1), corners);
+
+    return b.finish();
+}
+
+// One volume primitive whose voxels are @p voxelSize wide, index (0, 0, 0) at @p origin.
+GeoDetail
+volumeSource(double voxelSize,
+             const Vec3& origin)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    openvdb::math::Transform::Ptr transform = openvdb::math::Transform::createLinearTransform(voxelSize);
+    transform->postTranslate(openvdb::Vec3d(origin[0], origin[1], origin[2]));
+    grid->setTransform(transform);
+    GeoDetailBuilder b;
+    geoAppendVDB(b, GeoVDBGridBaseConstPtr(grid), "density");
+
+    return b.finish();
+}
+
+// One point naming primitive @p primitive at @p uvw.
+GeoDetail
+pointOnPrimitive(std::int32_t primitive,
+                 const std::array<float, 3>& uvw)
+{
+    GeoDetailBuilder b;
+    const GeoOffset p = b.appendPoints(1);
+    b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "sourceprim", eGeoStorageInt32, 1, eGeoTypeInfoNone, false }).set<std::int32_t>((std::size_t)p, primitive);
+    b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "sourceprimuv", eGeoStorageFloat32, 3, eGeoTypeInfoNone, false }).setTuple<float>((std::size_t)p, std::span<const float>(uvw));
+
+    return b.finish();
+}
+
+// A two-point polyline whose vertices name places on weightSource(): vertex 0 u = 0.25 on
+// primitive 1, vertex 1 u = 0.75 on primitive 0, and whose primitive names u = 0.25 on primitive 1.
+GeoDetail
+polylineNamingPlaces()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(2);
+    b.setPointPosition(first, 0., 5., 0.);
+    b.setPointPosition(first + 1, 1., 5., 0.);
+    const GeoOffset corners[2] = { first, first + 1 };
+    const GeoOffset prim = b.appendPrimitive(eGeoPrimitivePolyline, corners);
+    const GeoAttributeDesc numbersDesc { "sourceprim", eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    const GeoAttributeDesc uvwDesc { "sourceprimuv", eGeoStorageFloat32, 3, eGeoTypeInfoNone, false };
+    const float quarter[3] = { 0.25f, 0.f, 0.f };
+    const float threeQuarters[3] = { 0.75f, 0.f, 0.f };
+    GeoAttribute& vertexNumbers = b.addAttribute(eGeoAttribClassVertex, numbersDesc);
+    vertexNumbers.set<std::int32_t>(0, 1);
+    vertexNumbers.set<std::int32_t>(1, 0);
+    GeoAttribute& vertexUVW = b.addAttribute(eGeoAttribClassVertex, uvwDesc);
+    vertexUVW.setTuple<float>(0, quarter);
+    vertexUVW.setTuple<float>(1, threeQuarters);
+    b.addAttribute(eGeoAttribClassPrimitive, numbersDesc).set<std::int32_t>((std::size_t)prim, 1);
+    b.addAttribute(eGeoAttribClassPrimitive, uvwDesc).setTuple<float>((std::size_t)prim, quarter);
+
+    return b.finish();
+}
 } // anonymous namespace
 
 TEST(GeoAttribInterpolate, ScatteredPointsFollowAnAffineDeformationOfAQuadGrid)
@@ -466,4 +559,127 @@ TEST(GeoAttribInterpolate, DetailAttributesAreScaledByTheTotalWeight)
     params.detailAttributes = "scale";
     const GeoDetail out = interpolate(weightedPoint({ 0, 1 }, { 0.25f, 0.5f }), source.finish(), params);
     EXPECT_NEAR(3.f, floatAt(out, eGeoAttribClassPoint, "scale"), 1e-6);
+}
+
+TEST(GeoAttribInterpolate, ScatteredPointsFollowAConcavePolygonUnderADeformationKeepingItsShape)
+{
+    const GeoDetail source = concaveHexagon();
+    const GeoDetail points = scatterWithPrimUVW(source, 200);
+    const auto map = [](const Vec3& p) { return Vec3 { 1.5 * p[0] + 2., p[1] + 0.3, 0.8 * p[2] - 1. }; };
+    const GeoDetail out = interpolate(points, deformed(source, map), GeoAttribInterpolateParams());
+
+    int checked = 0;
+    out.pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        EXPECT_LE(distance(out.pointPosition(p), map(points.pointPosition(p))), 1e-6);
+        ++checked;
+    });
+    EXPECT_EQ(200, checked);
+}
+
+TEST(GeoAttribInterpolate, BezierCurvePositionLiesOnTheCurve)
+{
+    const GeoDetail out = interpolate(pointOnPrimitive(0, { 0.5f, 0.f, 0.f }), bezierCurve(4.), GeoAttribInterpolateParams());
+
+    // The cubic at t = 0.5 is (P0 + 3 P1 + 3 P2 + P3) / 8.
+    EXPECT_NEAR(1.5, out.pointPosition(0)[0], 1e-9);
+    EXPECT_NEAR(3., out.pointPosition(0)[1], 1e-9);
+    EXPECT_NEAR(0., out.pointPosition(0)[2], 1e-9);
+    // Other attributes blend the segment's end vertices.
+    EXPECT_NEAR(15.f, floatAt(out, eGeoAttribClassPoint, "value"), 1e-5);
+}
+
+TEST(GeoAttribInterpolate, VolumeUVWFollowsTheVolumeTransform)
+{
+    const GeoDetail point = pointOnPrimitive(0, { 1.f, 2.f, 3.f });
+    const GeoDetail first = interpolate(point, volumeSource(0.5, { 0., 0., 0. }), GeoAttribInterpolateParams());
+    EXPECT_LE(distance(first.pointPosition(0), { 0.5, 1., 1.5 }), 1e-9);
+
+    const GeoDetail moved = interpolate(point, volumeSource(0.25, { 1., -2., 4. }), GeoAttribInterpolateParams());
+    EXPECT_LE(distance(moved.pointPosition(0), { 1.25, -1.5, 4.75 }), 1e-9);
+}
+
+TEST(GeoAttribInterpolate, InterpolateToVerticesAndPrimitives)
+{
+    GeoAttribInterpolateParams params;
+    params.interpolateTo = eGeoAttribClassVertex;
+    const GeoDetail vertices = interpolate(polylineNamingPlaces(), weightSource(), params);
+    EXPECT_NEAR(22.5f, floatAt(vertices, eGeoAttribClassVertex, "value", 0), 1e-5);
+    EXPECT_NEAR(17.5f, floatAt(vertices, eGeoAttribClassVertex, "value", 1), 1e-5);
+    EXPECT_NEAR(102.25f, floatAt(vertices, eGeoAttribClassVertex, "tag", 0), 1e-4);
+    EXPECT_NEAR(100.75f, floatAt(vertices, eGeoAttribClassVertex, "tag", 1), 1e-4);
+    EXPECT_NEAR(5., vertices.pointPosition(0)[1], 1e-9);
+
+    params.interpolateTo = eGeoAttribClassPrimitive;
+    const GeoDetail primitives = interpolate(polylineNamingPlaces(), weightSource(), params);
+    EXPECT_NEAR(22.5f, floatAt(primitives, eGeoAttribClassPrimitive, "value", 0), 1e-5);
+    EXPECT_NEAR(3.f, floatAt(primitives, eGeoAttribClassPrimitive, "level", 0), 1e-6);
+}
+
+TEST(GeoAttribInterpolate, ComputedVertexWeightsGiveTheSameResultFedBack)
+{
+    const GeoDetail grid = quadGrid(3);
+    const GeoDetail points = scatterWithPrimUVW(grid, 50);
+    const GeoDetail moved = deformed(grid, affine);
+    GeoAttribInterpolateParams params;
+    params.computeWeights = eGeoAttribInterpolateComputeVertexNumbers;
+    const GeoDetail direct = interpolate(points, moved, params);
+
+    GeoAttribInterpolateParams back = params;
+    back.interpolateBy = eGeoAttribInterpolateByVertexWeights;
+    back.elementNumbersAttribute = params.computedNumbersAttribute;
+    back.weightsAttribute = params.computedWeightsAttribute;
+    back.computeWeights = eGeoAttribInterpolateComputeNone;
+    const GeoDetail again = interpolate(direct, moved, back);
+    const GeoAttribute* numbers = direct.findAttribute(eGeoAttribClassPoint, params.computedNumbersAttribute);
+    ASSERT_NE(nullptr, numbers);
+    direct.pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        EXPECT_EQ(4u, numbers->arrayLength((std::size_t)p));
+        EXPECT_LE(distance(direct.pointPosition(p), again.pointPosition(p)), 1e-5);
+    });
+}
+
+TEST(GeoAttribInterpolate, ComputedArraysMayReplaceTheAttributesTheyAreComputedFrom)
+{
+    const GeoDetail grid = quadGrid(3);
+    const GeoDetail points = scatterWithPrimUVW(grid, 50);
+    const GeoDetail moved = deformed(grid, affine);
+    GeoAttribInterpolateParams params;
+    params.computeWeights = eGeoAttribInterpolateComputePointNumbers;
+    const GeoDetail separate = interpolate(points, moved, params);
+
+    params.computedNumbersAttribute = params.elementNumbersAttribute;
+    params.computedWeightsAttribute = params.weightsAttribute;
+    const GeoDetail replaced = interpolate(points, moved, params);
+    const GeoAttribute* expected = separate.findAttribute(eGeoAttribClassPoint, "sourceelemnums");
+    const GeoAttribute* numbers = replaced.findAttribute(eGeoAttribClassPoint, params.elementNumbersAttribute);
+    ASSERT_NE(nullptr, expected);
+    ASSERT_NE(nullptr, numbers);
+    ASSERT_TRUE(numbers->isArray());
+    std::vector<std::int32_t> a;
+    std::vector<std::int32_t> b;
+    replaced.pointMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        EXPECT_LE(distance(separate.pointPosition(p), replaced.pointPosition(p)), 1e-12);
+        expected->getArray((std::size_t)p, a);
+        numbers->getArray((std::size_t)p, b);
+        EXPECT_EQ(a, b);
+    });
+}
+
+TEST(GeoAttribInterpolate, WeightsSummingToZeroUnderNormalizeLeaveElementsUnchangedWithAWarning)
+{
+    GeoAttribInterpolateParams params = arrayParams(eGeoAttribInterpolateByPointWeights);
+    params.normalizeWeights = true;
+    std::string warning;
+    const GeoDetail out = interpolate(weightedPoint({ 0, 2 }, { 0.f, 0.f }), weightSource(), params, &warning);
+    EXPECT_NEAR(5., out.pointPosition(0)[1], 1e-9);
+    EXPECT_NE(std::string::npos, warning.find("sum to zero")) << warning;
+}
+
+TEST(GeoAttribInterpolate, AbortStops)
+{
+    const GeoDetail grid = quadGrid(2);
+    GeoDetailBuilder b(scatterWithPrimUVW(grid, 20));
+    std::string error;
+    EXPECT_FALSE(geoAttribInterpolate(b, grid, GeoAttribInterpolateParams(), &error, nullptr, []() { return true; }));
+    EXPECT_EQ("Aborted.", error);
 }

@@ -320,3 +320,126 @@ TEST(GeoPointsFromVolume, AbortStops)
     std::string error;
     EXPECT_FALSE(geoPointsFromVolume(cube(), params, b, &error, []() { return true; }));
 }
+
+namespace {
+double
+depthInCube(const Vec3& p)
+{
+    return 0.5 - largestCoordinate({ p });
+}
+} // anonymous namespace
+
+TEST(GeoPointsFromVolume, DitherKeepsAFractionOfTheBand)
+{
+    GeoPointsFromVolumeParams params = cubeParams(eGeoPointsFromVolumeConstructionDenseGrid);
+    params.gridOffset = { 0.02, 0.02, 0.02 };
+    // The places 0.02 inside and outside each face lie within half a separation of the surface.
+    EXPECT_EQ(1000u, fill(cube(), params).size());
+    params.ditherSurface = true;
+    const std::vector<Vec3> points = fill(cube(), params);
+
+    std::size_t deep = 0;
+    std::size_t innerBand = 0;
+    std::size_t outerBand = 0;
+    for (const Vec3& p : points) {
+        const double depth = depthInCube(p);
+        if (depth > 0.05) {
+            ++deep;
+        } else if (depth > 0.) {
+            ++innerBand;
+        } else {
+            ++outerBand;
+        }
+    }
+    EXPECT_EQ(729u, deep);
+    EXPECT_GT(innerBand, 0u);
+    EXPECT_LT(innerBand, 1000u - 729u);
+    EXPECT_GT(outerBand, 0u);
+}
+
+TEST(GeoPointsFromVolume, DitherAngleLimitsDitherToFacesTowardTheNormal)
+{
+    GeoPointsFromVolumeParams params = cubeParams(eGeoPointsFromVolumeConstructionDenseGrid);
+    params.gridOffset = { 0.02, 0.02, 0.02 };
+    params.ditherSurface = true;
+    params.ditherNormal = { 0., 1., 0. };
+    params.ditherAngle = 10.;
+    const std::vector<Vec3> points = fill(cube(), params);
+
+    bool aboveTop = false;
+    for (const Vec3& p : points) {
+        EXPECT_LT(std::abs(p[0]), 0.5);
+        EXPECT_LT(std::abs(p[2]), 0.5);
+        EXPECT_GT(p[1], -0.5);
+        aboveTop = aboveTop || (p[1] > 0.5);
+    }
+    EXPECT_TRUE(aboveTop);
+}
+
+TEST(GeoPointsFromVolume, OversamplingAddsPointsOnlyWithinTheBand)
+{
+    GeoPointsFromVolumeParams params = cubeParams(eGeoPointsFromVolumeConstructionDenseGrid);
+    params.oversampling = 3;
+    params.oversamplingBandwidth = 1.;
+    const std::vector<Vec3> points = fill(cube(), params);
+    EXPECT_GT(points.size(), 1000u);
+
+    const double halfDiagonal = 0.05 * std::sqrt(3.);
+    std::size_t onLattice = 0;
+    for (const Vec3& p : points) {
+        EXPECT_LT(largestCoordinate({ p }), 0.5);
+        bool lattice = true;
+        for (double c : p) {
+            const double cell = (c - 0.05) / 0.1;
+            lattice = lattice && (std::abs(cell - std::round(cell)) < 1e-9);
+        }
+        if (lattice) {
+            ++onLattice;
+        } else {
+            EXPECT_LE(depthInCube(p), 0.1 + halfDiagonal + 1e-9);
+        }
+    }
+    EXPECT_EQ(1000u, onLattice);
+}
+
+TEST(GeoPointsFromVolume, InvertUnderDenseGridFillsTheBoundsOutsideTheCube)
+{
+    GeoPointsFromVolumeParams params = cubeParams(eGeoPointsFromVolumeConstructionDenseGrid);
+    params.sourceType = eGeoPointsFromVolumeSourceSDF;
+    EXPECT_EQ(1000u, fill(cubeVolume(false), params).size());
+    params.invertVolume = true;
+    const std::vector<Vec3> points = fill(cubeVolume(false), params);
+
+    EXPECT_GT(points.size(), 0u);
+    for (const Vec3& p : points) {
+        EXPECT_GT(largestCoordinate({ p }), 0.5);
+    }
+}
+
+TEST(GeoPointsFromVolume, InvertUnderSparseVolumeFillsTheBandOutsideTheCube)
+{
+    GeoPointsFromVolumeParams params = cubeParams(eGeoPointsFromVolumeConstructionSparseVolume);
+    params.invertVolume = true;
+    const std::vector<Vec3> points = fill(cube(), params);
+
+    EXPECT_GT(points.size(), 0u);
+    for (const Vec3& p : points) {
+        EXPECT_GT(largestCoordinate({ p }), 0.5);
+        EXPECT_LT(largestCoordinate({ p }), 0.75);
+    }
+}
+
+TEST(GeoPointsFromVolume, EmptySourceGivesNoPoints)
+{
+    EXPECT_TRUE(fill(GeoDetailBuilder().finish(), cubeParams(eGeoPointsFromVolumeConstructionSparseVolume)).empty());
+    EXPECT_TRUE(fill(GeoDetailBuilder().finish(), cubeParams(eGeoPointsFromVolumeConstructionDenseGrid)).empty());
+}
+
+TEST(GeoPointsFromVolume, AbortStopsTheVolumeConversion)
+{
+    GeoPointsFromVolumeParams params = cubeParams(eGeoPointsFromVolumeConstructionSparseVolume);
+    GeoDetailBuilder b;
+    std::string error;
+    EXPECT_FALSE(geoPointsFromVolume(cube(), params, b, &error, []() { return true; }));
+    EXPECT_EQ("Aborted.", error);
+}

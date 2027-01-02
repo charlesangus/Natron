@@ -30,16 +30,19 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <QString>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/Geo/GeoGroup.h"
@@ -51,15 +54,16 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/ParallelRenderArgs.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
 typedef std::array<double, 3> Vec3;
 
-// The source elements one destination element reads, with their weights, per class.
+// The source elements one destination element reads, with their weights, per class. One is
+// reused for every element.
 struct Resolved {
-    bool valid = false;
     std::vector<GeoOffset> offsets[kGeoAttribClassCount];
     std::vector<double> weights[kGeoAttribClassCount];
     // Where the position is not the weighted sum of the corner points: a Bezier curve or a volume.
@@ -69,6 +73,26 @@ struct Resolved {
     std::vector<double> rawWeights;
     double fade = 1.;
     double total = 0.;
+
+    void clear()
+    {
+        for (int c = 0; c < kGeoAttribClassCount; ++c) {
+            offsets[c].clear();
+            weights[c].clear();
+        }
+        exactPosition.reset();
+        rawOffsets.clear();
+        rawWeights.clear();
+        fade = 1.;
+        total = 0.;
+    }
+};
+
+// What primitiveCornerWeights() builds once per Source primitive, however many elements read it.
+struct PrimitiveCache {
+    std::unordered_map<GeoOffset, std::vector<std::array<std::size_t, 3>>> triangles;
+    std::unordered_map<GeoOffset, std::unique_ptr<GeoCurveArc>> arcs;
+    std::vector<GeoSampleVec3> corners;
 };
 
 struct Binding {
@@ -161,6 +185,7 @@ bool
 primitiveCornerWeights(const GeoDetail& source,
                        GeoOffset primitive,
                        const std::array<double, 3>& uvw,
+                       PrimitiveCache& cache,
                        std::vector<GeoOffset>& vertices,
                        std::vector<double>& weights,
                        std::optional<Vec3>* exactPosition)
@@ -188,11 +213,15 @@ primitiveCornerWeights(const GeoDetail& source,
             vertices = { range.start, range.start + 1, range.start + 2, range.start + 3 };
             weights = { (1. - u) * (1. - v), u * (1. - v), u * v, (1. - u) * v };
         } else {
-            std::vector<GeoSampleVec3> corners((std::size_t)range.count);
-            for (GeoOffset c = 0; c < range.count; ++c) {
-                corners[(std::size_t)c] = source.pointPosition(source.vertexPoint(range.start + c));
+            auto found = cache.triangles.find(primitive);
+            if (found == cache.triangles.end()) {
+                cache.corners.resize((std::size_t)range.count);
+                for (GeoOffset c = 0; c < range.count; ++c) {
+                    cache.corners[(std::size_t)c] = source.pointPosition(source.vertexPoint(range.start + c));
+                }
+                found = cache.triangles.emplace(primitive, geoPolygonTriangles(cache.corners)).first;
             }
-            const std::vector<std::array<std::size_t, 3>> triangles = geoPolygonTriangles(corners);
+            const std::vector<std::array<std::size_t, 3>>& triangles = found->second;
             const double w = std::round(uvw[2]);
             if (!(w >= 0.) || (w >= (double)triangles.size())) {
                 return false;
@@ -206,7 +235,11 @@ primitiveCornerWeights(const GeoDetail& source,
     }
     case eGeoPrimitivePolyline:
     case eGeoPrimitiveBezierCurve: {
-        const GeoCurveArc arc(source, primitive, false);
+        std::unique_ptr<GeoCurveArc>& cached = cache.arcs[primitive];
+        if (!cached) {
+            cached = std::make_unique<GeoCurveArc>(source, primitive, false);
+        }
+        const GeoCurveArc& arc = *cached;
         if (!arc.valid()) {
             return false;
         }
@@ -302,7 +335,8 @@ geoAttribInterpolate(GeoDetailBuilder& builder,
                      const GeoDetail& source,
                      const GeoAttribInterpolateParams& params,
                      std::string* errorMessage,
-                     std::string* warningMessage)
+                     std::string* warningMessage,
+                     const std::function<bool()>& aborted)
 {
     auto fail = [errorMessage](const std::string& message) {
         if (errorMessage) {
@@ -343,7 +377,6 @@ geoAttribInterpolate(GeoDetailBuilder& builder,
         reserved.insert(params.computedWeightsAttribute);
     }
 
-    // Which classes a destination element can read depends on what the numbers name.
     bool reads[kGeoAttribClassCount] = { false, false, false, true };
     switch (params.interpolateBy) {
     case eGeoAttribInterpolateByPrimitiveUVW:
@@ -414,113 +447,37 @@ geoAttribInterpolate(GeoDetailBuilder& builder,
         }
     }
 
-    // Every element is resolved before anything is written, so a computed array may share a name
-    // with the arrays it is computed from.
     const double preScale = params.preScale;
     const double threshold = params.threshold;
     const double keep = std::clamp(params.blend, 0., 1.);
-    std::vector<Resolved> resolved(elements.size());
-    std::size_t missing = 0;
-    std::size_t outOfRange = 0;
-    std::size_t mismatched = 0;
-    {
-        double tuple[GeoAttribute::kMaxTupleSize];
-        std::vector<double> numberList;
-        std::vector<double> weightList;
-        const GeoAttribClassEnum named = byUVW                             ? eGeoAttribClassPrimitive
-            : params.interpolateBy == eGeoAttribInterpolateByPointWeights  ? eGeoAttribClassPoint
-            : params.interpolateBy == eGeoAttribInterpolateByVertexWeights ? eGeoAttribClassVertex
-                                                                           : eGeoAttribClassPrimitive;
-        const GeoIndexMap& sourceMap = source.indexMap(named);
-        for (std::size_t e = 0; e < elements.size(); ++e) {
-            Resolved& r = resolved[e];
-            if (!numbers || !weightsIn) {
-                ++missing;
-                continue;
-            }
-            const std::size_t offset = (std::size_t)elements[e];
-            if (byUVW) {
-                geoReadNumeric(*numbers, offset, std::span<double>(tuple, (std::size_t)numbers->tupleSize()));
-                const GeoOffset primitive = sourceMap.offsetFromIndex((GeoIndex)tuple[0]);
-                if (primitive == GeoIndexMap::kInvalidOffset) {
-                    ++outOfRange;
-                    continue;
-                }
-                geoReadNumeric(*weightsIn, offset, std::span<double>(tuple, (std::size_t)weightsIn->tupleSize()));
-                std::array<double, 3> uvw = { 0., 0., 0. };
-                for (int c = 0; c < std::min(3, weightsIn->tupleSize()); ++c) {
-                    uvw[(std::size_t)c] = tuple[c];
-                }
-                std::vector<GeoOffset>& vertices = r.offsets[eGeoAttribClassVertex];
-                std::vector<double>& cornerWeights = r.weights[eGeoAttribClassVertex];
-                if (!primitiveCornerWeights(source, primitive, uvw, vertices, cornerWeights, &r.exactPosition)) {
-                    ++outOfRange;
-                    continue;
-                }
-                if (compute) {
-                    for (std::size_t i = 0; i < vertices.size(); ++i) {
-                        const GeoOffset element = params.computeWeights == eGeoAttribInterpolateComputePointNumbers ? source.vertexPoint(vertices[i]) : vertices[i];
-                        addWeight(r.rawOffsets, r.rawWeights, element, cornerWeights[i]);
-                    }
-                }
-                for (double& w : cornerWeights) {
-                    w *= preScale;
-                }
-                spreadFromVertices(source, r);
-            } else {
-                readArray(*numbers, offset, numberList);
-                readArray(*weightsIn, offset, weightList);
-                if (numberList.size() != weightList.size()) {
-                    ++mismatched;
-                    continue;
-                }
-                bool inRange = true;
-                std::vector<GeoOffset>& list = r.offsets[named];
-                std::vector<double>& listWeights = r.weights[named];
-                for (std::size_t i = 0; i < numberList.size(); ++i) {
-                    const GeoOffset element = sourceMap.offsetFromIndex((GeoIndex)numberList[i]);
-                    if (element == GeoIndexMap::kInvalidOffset) {
-                        inRange = false;
-                        break;
-                    }
-                    addWeight(list, listWeights, element, weightList[i] * preScale);
-                }
-                if (!inRange) {
-                    ++outOfRange;
-                    list.clear();
-                    listWeights.clear();
-                    continue;
-                }
-                if (named == eGeoAttribClassVertex) {
-                    spreadFromVertices(source, r);
-                }
-            }
-            double total = 0.;
-            for (double w : r.weights[named == eGeoAttribClassPrimitive && byUVW ? eGeoAttribClassVertex : named]) {
-                total += w;
-            }
-            r.total = total;
-            if (params.normalizeWeights) {
-                if (!(total > 0.)) {
-                    continue;
-                }
-                for (auto& classWeights : r.weights) {
-                    for (double& w : classWeights) {
-                        w /= total;
-                    }
-                }
-                r.fade = (threshold > 0. ? std::min(1., total / threshold) : 1.) * (1. - keep);
-                r.total = 1.;
-            }
-            r.valid = true;
-        }
-    }
+    const std::string numbersName = params.elementNumbersAttribute;
+    const std::string weightsName = params.weightsAttribute;
+    const bool haveInputs = (numbers != nullptr) && (weightsIn != nullptr);
+    // A computed array replacing the numbers or weights it is computed from is written once every
+    // element has been read.
+    const bool bufferComputed = compute
+        && ((params.computedNumbersAttribute == numbersName) || (params.computedNumbersAttribute == weightsName)
+            || (params.computedWeightsAttribute == numbersName) || (params.computedWeightsAttribute == weightsName));
 
     for (const PlannedAttribute& p : planned) {
         if (p.create) {
             GeoAttribute& created = geoConformAttribute(builder, to, p.destinationDesc);
             geoFillWithDefaultOf(*p.source, created, 0, created.size());
         }
+    }
+    const GeoAttributeDesc computedNumbersDesc { params.computedNumbersAttribute, eGeoStorageInt32, 1, eGeoTypeInfoNone, true };
+    const GeoAttributeDesc computedWeightsDesc { params.computedWeightsAttribute, eGeoStorageFloat32, 1, eGeoTypeInfoNone, true };
+    if (compute && !bufferComputed) {
+        geoConformAttribute(builder, to, computedNumbersDesc);
+        geoConformAttribute(builder, to, computedWeightsDesc);
+    }
+    std::vector<std::pair<GeoAttribClassEnum, GeoElementGroup*>> groupDestinations;
+    for (const GroupBinding& g : groupBindings) {
+        GeoElementGroup* destination = builder.groupForWriting(to, g.name);
+        if (!destination) {
+            destination = &builder.addGroup(to, g.name);
+        }
+        groupDestinations.push_back({ g.from, destination });
     }
     std::vector<std::pair<GeoAttribClassEnum, Binding>> bindings;
     for (const PlannedAttribute& p : planned) {
@@ -529,14 +486,141 @@ geoAttribInterpolate(GeoDetailBuilder& builder,
         }
     }
     GeoAttribute* destinationPosition = sourcePosition ? &builder.positionForWriting() : nullptr;
+    GeoAttribute* computedNumbers = (compute && !bufferComputed) ? builder.attributeForWriting(to, params.computedNumbersAttribute) : nullptr;
+    GeoAttribute* computedWeights = (compute && !bufferComputed) ? builder.attributeForWriting(to, params.computedWeightsAttribute) : nullptr;
+    numbers = builder.detail().findAttribute(to, numbersName);
+    weightsIn = builder.detail().findAttribute(to, weightsName);
+
+    const GeoAttribClassEnum named = byUVW                             ? eGeoAttribClassPrimitive
+        : params.interpolateBy == eGeoAttribInterpolateByPointWeights  ? eGeoAttribClassPoint
+        : params.interpolateBy == eGeoAttribInterpolateByVertexWeights ? eGeoAttribClassVertex
+                                                                       : eGeoAttribClassPrimitive;
+    const GeoIndexMap& sourceMap = source.indexMap(named);
+    const GeoIndexMap& computedMap = source.indexMap(params.computeWeights == eGeoAttribInterpolateComputePointNumbers ? eGeoAttribClassPoint : eGeoAttribClassVertex);
+    std::size_t missing = 0;
+    std::size_t outOfRange = 0;
+    std::size_t mismatched = 0;
+    std::size_t weightless = 0;
+    PrimitiveCache cache;
+    Resolved r;
+    double tuple[GeoAttribute::kMaxTupleSize];
+    std::vector<double> numberList;
+    std::vector<double> weightList;
+    std::vector<std::int32_t> numberValues;
+    std::vector<float> weightValues;
+    std::vector<std::vector<std::int32_t>> bufferedNumbers(bufferComputed ? elements.size() : 0);
+    std::vector<std::vector<float>> bufferedWeights(bufferComputed ? elements.size() : 0);
+
+    // Reads element e's numbers and weights into r; false when the element keeps its values.
+    auto resolve = [&](std::size_t offset) {
+        if (!haveInputs) {
+            ++missing;
+
+            return false;
+        }
+        if (byUVW) {
+            geoReadNumeric(*numbers, offset, std::span<double>(tuple, (std::size_t)numbers->tupleSize()));
+            const GeoOffset primitive = sourceMap.offsetFromIndex((GeoIndex)tuple[0]);
+            if (primitive == GeoIndexMap::kInvalidOffset) {
+                ++outOfRange;
+
+                return false;
+            }
+            geoReadNumeric(*weightsIn, offset, std::span<double>(tuple, (std::size_t)weightsIn->tupleSize()));
+            std::array<double, 3> uvw = { 0., 0., 0. };
+            for (int c = 0; c < std::min(3, weightsIn->tupleSize()); ++c) {
+                uvw[(std::size_t)c] = tuple[c];
+            }
+            std::vector<GeoOffset>& vertices = r.offsets[eGeoAttribClassVertex];
+            std::vector<double>& cornerWeights = r.weights[eGeoAttribClassVertex];
+            if (!primitiveCornerWeights(source, primitive, uvw, cache, vertices, cornerWeights, &r.exactPosition)) {
+                ++outOfRange;
+
+                return false;
+            }
+            if (compute) {
+                for (std::size_t i = 0; i < vertices.size(); ++i) {
+                    const GeoOffset element = params.computeWeights == eGeoAttribInterpolateComputePointNumbers ? source.vertexPoint(vertices[i]) : vertices[i];
+                    addWeight(r.rawOffsets, r.rawWeights, element, cornerWeights[i]);
+                }
+            }
+            for (double& w : cornerWeights) {
+                w *= preScale;
+            }
+            spreadFromVertices(source, r);
+        } else {
+            readArray(*numbers, offset, numberList);
+            readArray(*weightsIn, offset, weightList);
+            if (numberList.size() != weightList.size()) {
+                ++mismatched;
+
+                return false;
+            }
+            std::vector<GeoOffset>& list = r.offsets[named];
+            std::vector<double>& listWeights = r.weights[named];
+            for (std::size_t i = 0; i < numberList.size(); ++i) {
+                const GeoOffset element = sourceMap.offsetFromIndex((GeoIndex)numberList[i]);
+                if (element == GeoIndexMap::kInvalidOffset) {
+                    ++outOfRange;
+                    list.clear();
+                    listWeights.clear();
+
+                    return false;
+                }
+                addWeight(list, listWeights, element, weightList[i] * preScale);
+            }
+            if (named == eGeoAttribClassVertex) {
+                spreadFromVertices(source, r);
+            }
+        }
+        double total = 0.;
+        for (double w : r.weights[byUVW ? eGeoAttribClassVertex : named]) {
+            total += w;
+        }
+        r.total = total;
+        if (params.normalizeWeights) {
+            if (!(total > 0.)) {
+                ++weightless;
+
+                return false;
+            }
+            for (auto& classWeights : r.weights) {
+                for (double& w : classWeights) {
+                    w /= total;
+                }
+            }
+            r.fade = (threshold > 0. ? std::min(1., total / threshold) : 1.) * (1. - keep);
+            r.total = 1.;
+        }
+
+        return true;
+    };
 
     const GeoOffset detailOffset = 0;
     for (std::size_t e = 0; e < elements.size(); ++e) {
-        const Resolved& r = resolved[e];
-        if (!r.valid) {
-            continue;
+        if (((e & 0xfff) == 0) && aborted && aborted()) {
+            return fail("Aborted.");
         }
         const std::size_t offset = (std::size_t)elements[e];
+        r.clear();
+        const bool valid = resolve(offset);
+        if (compute) {
+            numberValues.clear();
+            for (GeoOffset o : r.rawOffsets) {
+                numberValues.push_back((std::int32_t)computedMap.indexFromOffset(o));
+            }
+            weightValues.assign(r.rawWeights.begin(), r.rawWeights.end());
+            if (bufferComputed) {
+                bufferedNumbers[e] = numberValues;
+                bufferedWeights[e] = weightValues;
+            } else {
+                computedNumbers->setArray<std::int32_t>(offset, numberValues);
+                computedWeights->setArray<float>(offset, weightValues);
+            }
+        }
+        if (!valid) {
+            continue;
+        }
         for (const auto& [from, b] : bindings) {
             if (from == eGeoAttribClassDetail) {
                 const double total = r.total;
@@ -571,52 +655,33 @@ geoAttribInterpolate(GeoDetailBuilder& builder,
             }
             geoWriteNumeric(*destinationPosition, offset, std::span<const double>(current, 3));
         }
-    }
-
-    if (!groupBindings.empty()) {
-        for (const GroupBinding& g : groupBindings) {
-            GeoElementGroup* destination = builder.groupForWriting(to, g.name);
-            if (!destination) {
-                destination = &builder.addGroup(to, g.name);
-            }
-            for (std::size_t e = 0; e < elements.size(); ++e) {
-                const Resolved& r = resolved[e];
-                if (!r.valid || (r.fade < 0.5)) {
-                    continue;
-                }
-                const std::vector<GeoOffset>& from = r.offsets[g.from];
-                const std::vector<double>& weights = r.weights[g.from];
+        if (r.fade >= 0.5) {
+            for (std::size_t g = 0; g < groupDestinations.size(); ++g) {
+                const std::vector<GeoOffset>& from = r.offsets[groupDestinations[g].first];
+                const std::vector<double>& weights = r.weights[groupDestinations[g].first];
                 double all = 0.;
                 double members = 0.;
                 for (std::size_t i = 0; i < from.size(); ++i) {
                     all += weights[i];
-                    if (g.source->contains(from[i])) {
+                    if (groupBindings[g].source->contains(from[i])) {
                         members += weights[i];
                     }
                 }
                 if (all > 0.) {
-                    destination->set(elements[e], members >= 0.5 * all);
+                    groupDestinations[g].second->set(elements[e], members >= 0.5 * all);
                 }
             }
         }
     }
 
-    if (compute) {
-        const GeoIndexMap& computedMap = source.indexMap(params.computeWeights == eGeoAttribInterpolateComputePointNumbers ? eGeoAttribClassPoint : eGeoAttribClassVertex);
-        GeoAttribute& computedNumbers = geoConformAttribute(builder, to, GeoAttributeDesc { params.computedNumbersAttribute, eGeoStorageInt32, 1, eGeoTypeInfoNone, true });
-        std::vector<std::int32_t> numberValues;
-        std::vector<float> weightValues;
+    if (bufferComputed) {
+        GeoAttribute& numbersOut = geoConformAttribute(builder, to, computedNumbersDesc);
         for (std::size_t e = 0; e < elements.size(); ++e) {
-            numberValues.clear();
-            for (GeoOffset o : resolved[e].rawOffsets) {
-                numberValues.push_back((std::int32_t)computedMap.indexFromOffset(o));
-            }
-            computedNumbers.setArray<std::int32_t>((std::size_t)elements[e], numberValues);
+            numbersOut.setArray<std::int32_t>((std::size_t)elements[e], bufferedNumbers[e]);
         }
-        GeoAttribute& computedWeights = geoConformAttribute(builder, to, GeoAttributeDesc { params.computedWeightsAttribute, eGeoStorageFloat32, 1, eGeoTypeInfoNone, true });
+        GeoAttribute& weightsOut = geoConformAttribute(builder, to, computedWeightsDesc);
         for (std::size_t e = 0; e < elements.size(); ++e) {
-            weightValues.assign(resolved[e].rawWeights.begin(), resolved[e].rawWeights.end());
-            computedWeights.setArray<float>((std::size_t)elements[e], weightValues);
+            weightsOut.setArray<float>((std::size_t)elements[e], bufferedWeights[e]);
         }
     }
 
@@ -634,15 +699,16 @@ geoAttribInterpolate(GeoDetailBuilder& builder,
         if (missing > 0) {
             std::string names;
             if (!numbers) {
-                names = "\"" + params.elementNumbersAttribute + "\"";
+                names = "\"" + numbersName + "\"";
             }
             if (!weightsIn) {
-                names += (names.empty() ? "\"" : " and \"") + params.weightsAttribute + "\"";
+                names += (names.empty() ? "\"" : " and \"") + weightsName + "\"";
             }
             note(missing, "elements kept their values: the destination has no " + toName + " attribute " + names + ".");
         }
         note(outOfRange, "elements kept their values: they name source elements that do not exist.");
         note(mismatched, "elements kept their values: their numbers and weights arrays differ in length.");
+        note(weightless, "elements kept their values: their weights sum to zero or less, so they cannot be normalized.");
     }
 
     return true;
@@ -680,19 +746,19 @@ GeoAttribInterpolate::initializeKnobs()
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("primitiveNumberAndUVW", tr("Primitive Number And UVW").toStdString(),
-                                       tr("Element Numbers Attribute holds one Source primitive number and UVW / Weights a position on that "
+                                       tr("Element Numbers Attribute holds one Source primitive number and Weights Attribute a position on that "
                                           "primitive, as GeoScatter writes them.")
                                            .toStdString()));
         options.push_back(ChoiceOption("pointNumbersAndWeights", tr("Point Numbers And Weights").toStdString(),
-                                       tr("Element Numbers Attribute holds an array of Source point numbers and UVW / Weights an array of "
+                                       tr("Element Numbers Attribute holds an array of Source point numbers and Weights Attribute an array of "
                                           "their weights. Only point and detail attributes can be read.")
                                            .toStdString()));
         options.push_back(ChoiceOption("vertexNumbersAndWeights", tr("Vertex Numbers And Weights").toStdString(),
-                                       tr("Element Numbers Attribute holds an array of Source vertex numbers and UVW / Weights an array of "
+                                       tr("Element Numbers Attribute holds an array of Source vertex numbers and Weights Attribute an array of "
                                           "their weights. The vertices' points and primitives give the point and primitive attributes.")
                                            .toStdString()));
         options.push_back(ChoiceOption("primitiveNumbersAndWeights", tr("Primitive Numbers And Weights").toStdString(),
-                                       tr("Element Numbers Attribute holds an array of Source primitive numbers and UVW / Weights an array "
+                                       tr("Element Numbers Attribute holds an array of Source primitive numbers and Weights Attribute an array "
                                           "of their weights. Only primitive and detail attributes can be read.")
                                            .toStdString()));
         _interpolateBy = geoOpsAddChoiceKnob(this, page, tr("Interpolate By"), kGeoAttribInterpolateParamInterpolateBy,
@@ -707,7 +773,9 @@ GeoAttribInterpolate::initializeKnobs()
                                             tr("The Destination attribute, of the Interpolate To class, holding where or how much to read: the "
                                                "(u, v, w) position on the primitive for Primitive Number And UVW, an array of weights matching "
                                                "the numbers otherwise. On a triangle (u, v) are barycentric, on a quad bilinear, on a larger "
-                                               "polygon barycentric on the triangle numbered w of its triangulation, along a curve u is the "
+                                               "polygon barycentric on the triangle numbered w of its triangulation (a deformation that changes "
+                                               "the polygon's convexity renumbers them; triangulate before scattering to avoid it), along a "
+                                               "curve u is the "
                                                "fraction of its parameter range, and in a volume (u, v, w) is the voxel index position."),
                                             "sourceprimuv");
 
@@ -741,7 +809,8 @@ GeoAttribInterpolate::initializeKnobs()
         _computeWeights = geoOpsAddChoiceKnob(this, page, tr("Compute Weights"), kGeoAttribInterpolateParamComputeWeights,
                                               tr("With Primitive Number And UVW, write array attributes with the numbers and weights the "
                                                  "interpolation uses. Fed back with Point Numbers And Weights or Vertex Numbers And Weights, "
-                                                 "they give the same result."),
+                                                 "they give the same result on polygons and polylines. On Bezier curves and volumes P "
+                                                 "is evaluated on the curve or in the volume, which the arrays cannot reproduce."),
                                               options, 0);
     }
     _computedNumbersAttribute = geoOpsAddStringKnob(this, page, tr("Computed Numbers Attribute"), kGeoAttribInterpolateParamComputedNumbersAttribute,
@@ -877,14 +946,20 @@ GeoAttribInterpolate::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     const GeoAttribInterpolateParams params = readParams(args.time, args.view);
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    std::function<bool()> aborted;
+    if (render) {
+        aborted = [render]() {
+            return render->isAborted();
+        };
+    }
     std::string warning;
-    const StatusEnum status = renderGeometryFromInput(args, 0, [&source, &params, &warning](GeoDetailBuilder& detail, std::string* error) { return geoAttribInterpolate(detail, *source, params, error, &warning) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
-    if (status == eStatusOK) {
-        if (warning.empty()) {
-            clearPersistentMessage(false);
-        } else {
-            setPersistentMessage(eMessageTypeWarning, warning);
-        }
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&source, &params, &warning, &aborted](GeoDetailBuilder& detail, std::string* error) { return geoAttribInterpolate(detail, *source, params, error, &warning, aborted) ? eStatusOK : eStatusFailed; }, outputDetail, errorMessage);
+    if ((status == eStatusOK) && !warning.empty()) {
+        setPersistentMessage(eMessageTypeWarning, warning);
+    } else {
+        clearPersistentMessage(false);
     }
 
     return status;

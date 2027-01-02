@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -90,13 +91,13 @@ TEST(OverlayMapScale, ScaleDownDoublesPixelSize)
     EXPECT_NEAR(s.second, kViewerScale.second * 2., kTol);
 }
 
-TEST(OverlayMapScale, NonUniformScalePerAxis)
+TEST(OverlayMapScale, NonUniformScaleTakesFinerAxis)
 {
     double m[16];
     makeModelview(4., 0., 0., 0.5, m);
     const std::pair<double, double> s = overlayEffectivePixelScale(kViewerScale, m);
     EXPECT_NEAR(s.first, kViewerScale.first / 4., kTol);
-    EXPECT_NEAR(s.second, kViewerScale.second * 2., kTol);
+    EXPECT_NEAR(s.second, kViewerScale.second / 4., kTol);
 }
 
 TEST(OverlayMapScale, RotationKeepsLength)
@@ -112,14 +113,95 @@ TEST(OverlayMapScale, RotationKeepsLength)
     makeModelview(3. * c, -2. * sn, 3. * sn, 2. * c, m);
     const std::pair<double, double> r = overlayEffectivePixelScale(kViewerScale, m);
     EXPECT_NEAR(r.first, kViewerScale.first / 3., kTol);
-    EXPECT_NEAR(r.second, kViewerScale.second / 2., kTol);
+    EXPECT_NEAR(r.second, kViewerScale.second / 3., kTol);
 }
 
-TEST(OverlayMapScale, CollapsedAxisKeepsViewerScale)
+TEST(OverlayMapScale, ScaleAfterRotationTakesLargestStretch)
+{
+    // diag(4, 0.5) * R(45 degrees): both column norms are about 2.85, the stretch along one
+    // direction is 4.
+    const double c = std::cos(M_PI / 4.);
+    const double sn = std::sin(M_PI / 4.);
+    double m[16];
+    makeModelview(4. * c, -4. * sn, 0.5 * sn, 0.5 * c, m);
+    const std::pair<double, double> s = overlayEffectivePixelScale(kViewerScale, m);
+    EXPECT_NEAR(s.first, kViewerScale.first / 4., kTol);
+    EXPECT_NEAR(s.second, kViewerScale.second / 4., kTol);
+}
+
+TEST(OverlayMapScale, ShearTakesLargestStretch)
 {
     double m[16];
-    makeModelview(2., 0., 0., 0., m);
+    makeModelview(1., 1., 0., 1., m);
+    const double golden = (1. + std::sqrt(5.)) / 2.;
+    const std::pair<double, double> s = overlayEffectivePixelScale(kViewerScale, m);
+    EXPECT_NEAR(s.first, kViewerScale.first / golden, kTol);
+    EXPECT_NEAR(s.second, kViewerScale.second / golden, kTol);
+}
+
+TEST(OverlayMapScale, HomogeneousWeightDividesScale)
+{
+    double m[16];
+    makeModelview(4., 0., 0., 4., m);
+    m[12] *= 2.;
+    m[13] *= 2.;
+    m[15] = 2.;
     const std::pair<double, double> s = overlayEffectivePixelScale(kViewerScale, m);
     EXPECT_NEAR(s.first, kViewerScale.first / 2., kTol);
+    EXPECT_NEAR(s.second, kViewerScale.second / 2., kTol);
+}
+
+TEST(OverlayMapScale, ProjectiveMatchesStretchAtOrigin)
+{
+    double m[16];
+    makeModelview(1.5, 0.2, -0.3, 0.8, m);
+    m[3] = 0.002;
+    m[7] = -0.001;
+    m[15] = 1.2;
+
+    struct Projective {
+        const double* m;
+
+        void apply(double x,
+                   double y,
+                   double* ox,
+                   double* oy) const
+        {
+            const double w = m[3] * x + m[7] * y + m[15];
+            *ox = (m[0] * x + m[4] * y + m[12]) / w;
+            *oy = (m[1] * x + m[5] * y + m[13]) / w;
+        }
+    };
+    const Projective map = { m };
+    const double h = 1e-6;
+    double x0, y0;
+    map.apply(0., 0., &x0, &y0);
+    double largest = 0.;
+    for (int i = 0; i < 3600; ++i) {
+        const double theta = M_PI * i / 3600.;
+        double x1, y1;
+        map.apply(h * std::cos(theta), h * std::sin(theta), &x1, &y1);
+        largest = std::max(largest, std::hypot(x1 - x0, y1 - y0) / h);
+    }
+
+    const std::pair<double, double> s = overlayEffectivePixelScale(kViewerScale, m);
+    EXPECT_NEAR(s.first, kViewerScale.first / largest, 1e-5);
+    EXPECT_NEAR(s.second, kViewerScale.second / largest, 1e-5);
+}
+
+TEST(OverlayMapScale, CollapsedPlaneKeepsViewerScale)
+{
+    double m[16];
+    makeModelview(0., 0., 0., 0., m);
+    m[12] = 0.;
+    m[13] = 0.;
+    const std::pair<double, double> s = overlayEffectivePixelScale(kViewerScale, m);
+    EXPECT_NEAR(s.first, kViewerScale.first, kTol);
     EXPECT_NEAR(s.second, kViewerScale.second, kTol);
+
+    makeModelview(2., 0., 0., 2., m);
+    m[15] = 0.;
+    const std::pair<double, double> z = overlayEffectivePixelScale(kViewerScale, m);
+    EXPECT_NEAR(z.first, kViewerScale.first, kTol);
+    EXPECT_NEAR(z.second, kViewerScale.second, kTol);
 }

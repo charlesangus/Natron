@@ -22,6 +22,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -29,25 +30,35 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The canonical units per screen pixel of an overlay drawn under modelview, a column-major
- * 4x4 matrix, in a viewport whose own scale is pixelScale. Each axis is divided by the length the
- * modelview gives that axis's unit vector, so a 2x scale-up halves it. A modelview that collapses
- * an axis leaves that axis at pixelScale.
+ * 4x4 matrix, in a viewport whose own scale is pixelScale. Both axes are divided by the largest
+ * stretch the modelview applies in any direction, so a 2x scale-up halves them and a rotated
+ * non-uniform scale is sized by its finer direction. A projective modelview is linearised at the
+ * canonical origin, the only point known without the overlay's geometry. A modelview that
+ * collapses or flips the plane to infinity leaves pixelScale unchanged.
  **/
 inline std::pair<double, double>
 overlayEffectivePixelScale(const std::pair<double, double>& pixelScale,
                            const double* modelview)
 {
-    const double sx = std::hypot(modelview[0], modelview[1]);
-    const double sy = std::hypot(modelview[4], modelview[5]);
-    std::pair<double, double> scale = pixelScale;
-    if (std::isfinite(sx) && (sx > 0.)) {
-        scale.first /= sx;
+    const double w = modelview[15];
+    if (!std::isfinite(w) || (w == 0.)) {
+        return pixelScale;
     }
-    if (std::isfinite(sy) && (sy > 0.)) {
-        scale.second /= sy;
+    // Jacobian of (A p + t) / (g p + w) at p = 0.
+    const double w2 = w * w;
+    const double a = (modelview[0] * w - modelview[12] * modelview[3]) / w2;
+    const double b = (modelview[4] * w - modelview[12] * modelview[7]) / w2;
+    const double c = (modelview[1] * w - modelview[13] * modelview[3]) / w2;
+    const double d = (modelview[5] * w - modelview[13] * modelview[7]) / w2;
+    const double sum = a * a + b * b + c * c + d * d;
+    const double det = a * d - b * c;
+    const double disc = std::max(0., sum * sum - 4. * det * det);
+    const double largest = std::sqrt((sum + std::sqrt(disc)) / 2.);
+    if (!std::isfinite(largest) || (largest <= 0.)) {
+        return pixelScale;
     }
 
-    return scale;
+    return std::make_pair(pixelScale.first / largest, pixelScale.second / largest);
 }
 
 NATRON_NAMESPACE_EXIT

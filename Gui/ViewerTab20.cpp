@@ -271,7 +271,11 @@ ViewerTab::drawOverlays(double time,
             glMatrixMode(GL_MODELVIEW);
             glGetFloatv(GL_MODELVIEW_MATRIX, oldMat);
             glMultMatrixd(oglMat);
-            placementScope.reset(new OverlayPlacementScope(_imp->viewer, oglMat));
+            // A mapped draw list is drawn under the modelview from before this multiply, so the
+            // matrix does not scale it; the chain's mappers size their own sampling.
+            if (!mapped) {
+                placementScope.reset(new OverlayPlacementScope(_imp->viewer, oglMat));
+            }
         }
 
         drawEffect();

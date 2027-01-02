@@ -82,6 +82,7 @@ typedef PXR_NS::GfVec3d Vec3;
 const U64 kMeshFilterKey = 0x534354524d455348ULL;
 const U64 kInstancerFilterKey = 0x5343545250494e53ULL;
 const U64 kObjectsFilterKey = 0x534354524f424a53ULL;
+const U64 kPrototypeFilterKey = 0x5343545250524f54ULL;
 
 const char* const kCameraUVAttribute = "scatterCameraUV";
 
@@ -120,6 +121,21 @@ random01(std::int64_t id,
     const U64 h = mixBits(mixBits(mixBits((U64)id) ^ (U64)(std::uint32_t)seed) ^ channel);
 
     return (double)(h >> 11) * (1. / 9007199254740992.);
+}
+
+// Which map a Texture Map value names: "Input N" in any case and spacing names input N, anything
+// else the file at exactly that path.
+std::string
+mapKey(const std::string& value)
+{
+    const QString text = QString::fromStdString(value).trimmed();
+    static const QRegularExpression inputPattern(QString::fromUtf8("^input\\s*(\\d+)$"), QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch match = inputPattern.match(text);
+    if (match.hasMatch()) {
+        return "input:" + std::to_string(match.captured(1).toInt());
+    }
+
+    return "file:" + text.toStdString();
 }
 
 double
@@ -380,6 +396,34 @@ readMeshes(const PXR_NS::UsdStageRefPtr& stage,
     return true;
 }
 
+// Whether the world transforms of prims, or with deforming any of their attributes, might change
+// over time.
+bool
+mightVary(const PXR_NS::UsdStageRefPtr& stage,
+          const std::vector<PXR_NS::SdfPath>& prims,
+          PXR_NS::UsdTimeCode time,
+          bool deforming)
+{
+    PXR_NS::UsdGeomXformCache xforms(time);
+    for (const PXR_NS::SdfPath& path : prims) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        for (PXR_NS::UsdPrim p = prim; p && !p.IsPseudoRoot(); p = p.GetParent()) {
+            if (xforms.TransformMightBeTimeVarying(p)) {
+                return true;
+            }
+        }
+        if (deforming && prim) {
+            for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
+                if (attribute.ValueMightBeTimeVarying()) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
 bool
 sameTopology(const MeshSet& a,
              const MeshSet& b)
@@ -599,6 +643,8 @@ struct ScatterResult {
     std::vector<PXR_NS::VtVec3fArray> positions;
     std::vector<PXR_NS::VtQuathArray> orientations;
     std::vector<PXR_NS::VtVec3fArray> scales;
+    // Empty, or one extent per sample.
+    std::vector<PXR_NS::VtVec3fArray> extents;
     std::vector<RandomPrimvarValues> randomPrimvars;
     bool bindMaterial = false;
     std::string materialPath;
@@ -638,6 +684,10 @@ appendResultFacts(const ScatterResult& r,
         appendArray(facts, r.orientations[s]);
         appendArray(facts, r.scales[s]);
     }
+    facts->appendU64(r.extents.size());
+    for (const PXR_NS::VtVec3fArray& extent : r.extents) {
+        appendArray(facts, extent);
+    }
     facts->appendU64(r.randomPrimvars.size());
     for (const RandomPrimvarValues& v : r.randomPrimvars) {
         facts->appendString(v.name.GetString());
@@ -650,6 +700,111 @@ appendResultFacts(const ScatterResult& r,
     facts->appendString(r.materialPath);
     facts->appendString(r.purpose.GetString());
     facts->appendString(r.strength.GetString());
+}
+
+// Leaves out the samples that equal the samples on both sides, which interpolation gives back
+// anyway, and every sample but the first when none changes, which is then the default.
+void
+dropHeldSamples(ScatterResult* r)
+{
+    const std::size_t n = r->frames.size();
+    if ((n < 2) || (r->positions.size() != n) || (r->orientations.size() != n) || (r->scales.size() != n)) {
+        return;
+    }
+    const auto same = [r](std::size_t a,
+                          std::size_t b) {
+        return (r->positions[a] == r->positions[b]) && (r->orientations[a] == r->orientations[b]) && (r->scales[a] == r->scales[b]);
+    };
+    bool constant = true;
+    for (std::size_t s = 1; s < n && constant; ++s) {
+        constant = same(s, s - 1);
+    }
+    std::vector<std::size_t> keep;
+    if (constant) {
+        r->frames.clear();
+        keep.push_back(0);
+    } else {
+        for (std::size_t s = 0; s < n; ++s) {
+            if ((s == 0) || (s == n - 1) || !same(s, s - 1) || !same(s, s + 1)) {
+                keep.push_back(s);
+            }
+        }
+        std::vector<double> frames;
+        for (std::size_t s : keep) {
+            frames.push_back(r->frames[s]);
+        }
+        r->frames = std::move(frames);
+    }
+    std::vector<PXR_NS::VtVec3fArray> positions, scales;
+    std::vector<PXR_NS::VtQuathArray> orientations;
+    for (std::size_t s : keep) {
+        positions.push_back(r->positions[s]);
+        orientations.push_back(r->orientations[s]);
+        scales.push_back(r->scales[s]);
+    }
+    r->positions = std::move(positions);
+    r->orientations = std::move(orientations);
+    r->scales = std::move(scales);
+}
+
+// The bound of the instances in the instancer's space, from each prototype's bound under its own
+// transform at time, as USD composes them. False when no instance has a bound.
+bool
+instancesExtent(const PXR_NS::UsdStageRefPtr& stage,
+                const PXR_NS::SdfPathVector& prototypes,
+                PXR_NS::UsdTimeCode time,
+                const PXR_NS::VtIntArray& protoIndices,
+                const PXR_NS::VtVec3fArray& positions,
+                const PXR_NS::VtQuathArray& orientations,
+                const PXR_NS::VtVec3fArray& scales,
+                const std::function<bool()>& aborted,
+                PXR_NS::VtVec3fArray* extent)
+{
+    PXR_NS::UsdGeomBBoxCache boxes(time, { PXR_NS::UsdGeomTokens->default_, PXR_NS::UsdGeomTokens->proxy, PXR_NS::UsdGeomTokens->render });
+    PXR_NS::UsdGeomXformCache xforms(time);
+    std::vector<PXR_NS::GfRange3d> bounds(prototypes.size());
+    for (std::size_t k = 0; k < prototypes.size(); ++k) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(prototypes[k]);
+        if (!prim) {
+            continue;
+        }
+        PXR_NS::GfBBox3d box = boxes.ComputeUntransformedBound(prim);
+        bool resets = false;
+        box.Transform(xforms.GetLocalTransformation(prim, &resets));
+        bounds[k] = box.ComputeAlignedRange();
+    }
+    const std::size_t count = std::min({ protoIndices.size(), positions.size(), orientations.size(), scales.size() });
+    PXR_NS::GfRange3d total;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (((i & 65535) == 0) && aborted && aborted()) {
+            return false;
+        }
+        const int index = protoIndices[i];
+        if ((index < 0) || ((std::size_t)index >= bounds.size()) || bounds[(std::size_t)index].IsEmpty()) {
+            continue;
+        }
+        const PXR_NS::GfRange3d& b = bounds[(std::size_t)index];
+        const Vec3 centre = b.GetMidpoint();
+        const Vec3 half = b.GetSize() * 0.5;
+        PXR_NS::GfMatrix4d rotation(1.);
+        rotation.SetRotate(PXR_NS::GfQuatd(orientations[i]));
+        Vec3 c(positions[i]);
+        Vec3 h(0., 0., 0.);
+        for (int a = 0; a < 3; ++a) {
+            for (int j = 0; j < 3; ++j) {
+                const double l = (double)scales[i][a] * rotation[a][j];
+                c[j] += centre[a] * l;
+                h[j] += half[a] * std::fabs(l);
+            }
+        }
+        total.UnionWith(PXR_NS::GfRange3d(c - h, c + h));
+    }
+    if (total.IsEmpty()) {
+        return false;
+    }
+    *extent = PXR_NS::VtVec3fArray { PXR_NS::GfVec3f(total.GetMin()), PXR_NS::GfVec3f(total.GetMax()) };
+
+    return true;
 }
 
 template <typename VALUE>
@@ -704,6 +859,9 @@ authorResult(const ScatterResult& r,
     ok = ok && authorSamples(instancer.CreatePositionsAttr(), r.positions, r.frames, edit);
     ok = ok && authorSamples(instancer.CreateOrientationsAttr(), r.orientations, r.frames, edit);
     ok = ok && authorSamples(instancer.CreateScalesAttr(), r.scales, r.frames, edit);
+    if (ok && !r.extents.empty()) {
+        ok = authorSamples(instancer.CreateExtentAttr(), r.extents, r.frames, edit);
+    }
     const PXR_NS::UsdGeomPrimvarsAPI primvars(instancer.GetPrim());
     const auto intPrimvar = [&](const char* name,
                                 const PXR_NS::VtIntArray& values) {
@@ -752,6 +910,17 @@ authorResult(const ScatterResult& r,
     return true;
 } // authorResult
 } // anonymous namespace
+
+PrimPatternCache*
+USDScatterInstances::protoGroupMatches(int block)
+{
+    std::lock_guard<std::mutex> lock(_protoGroupMatchesMutex);
+    while ((int)_protoGroupMatches.size() < block) {
+        _protoGroupMatches.emplace_back();
+    }
+
+    return &_protoGroupMatches[(std::size_t)(block - 1)];
+}
 
 bool
 USDScatterInstances::fetchMap(const std::string& value,
@@ -965,7 +1134,7 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         }
         const KnobIPtr knob = knobNamed(knobName);
         const std::string value = stringValue(knobName);
-        const std::string key = QString::fromStdString(value).trimmed().toLower().toStdString();
+        const std::string key = mapKey(value);
         const auto it = fetched.find(key);
         if (it != fetched.end()) {
             *out = it->second;
@@ -1032,7 +1201,51 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
     result.instancerPath = instancerPath;
     result.frames = sampleFrames;
 
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(base, args.context.loadSet, errorMessage, isAborted);
+    struct Group {
+        std::vector<int> prototypes;
+        double weight = 1.;
+    };
+    std::vector<Group> groups;
+    std::map<PXR_NS::SdfPath, int> prototypeIndex;
+    const auto addPrototype = [&](const PXR_NS::SdfPath& path) {
+        const auto it = prototypeIndex.find(path);
+        if (it != prototypeIndex.end()) {
+            return it->second;
+        }
+        const int index = (int)result.prototypes.size();
+        result.prototypes.push_back(path);
+        prototypeIndex[path] = index;
+
+        return index;
+    };
+    const std::string everyPrototype = (prototypesRoot == "/") ? std::string("/*") : (prototypesRoot + "/*");
+    SceneQueryPool::Lease lease;
+    for (int block = 1; block <= _protoGroups.getBlockCount(); ++block) {
+        Group group;
+        const KnobStringPtr patternKnob = _protoGroups.getKnob<KnobString>(block, kUSDScatterInstancesProtoGroupEntryPrimPattern);
+        const KnobDoublePtr weightKnob = _protoGroups.getKnob<KnobDouble>(block, kUSDScatterInstancesProtoGroupEntryWeight);
+        std::string pattern = patternKnob ? QString::fromStdString(patternKnob->getValue()).trimmed().toStdString() : std::string();
+        if (pattern.empty()) {
+            pattern = everyPrototype;
+        }
+        group.weight = weightKnob ? std::max(0., weightKnob->getValueAtTime(frame0)) : 1.;
+        SceneNodeAuthoring::PatternMatches found;
+        if (!SceneNodeAuthoring::matchPattern(protoGroupMatches(block), base, pattern, args.context, kPrototypeFilterKey,
+                                              SceneNodeAuthoring::PatternFilter(), &lease, &found, errorMessage)) {
+            return fail();
+        }
+        for (const PXR_NS::SdfPath& path : found.paths) {
+            if ((path == primPath) || (path == instancerPath) || primPath.HasPrefix(path)) {
+                continue;
+            }
+            group.prototypes.push_back(addPrototype(path));
+        }
+        groups.push_back(group);
+    }
+
+    if (!lease.isValid()) {
+        lease = SceneQueryPool::instance().borrow(base, args.context.loadSet, errorMessage, isAborted);
+    }
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {
         if (lease.wasAborted()) {
@@ -1052,6 +1265,10 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         return fail();
     }
     const GeoDetail& detail0 = reference.detail;
+    if (!sampleFrames.empty() && !mightVary(stage, reference.prims, time0, animation == (int)eUSDScatterInstancesAnimationDeforming)) {
+        sampleFrames.clear();
+        result.frames.clear();
+    }
     const GeoUsdReadOptions readOptions = meshReadOptions();
     const auto primvarName = [&](const char* knobName) {
         const std::string name = stringValue(knobName);
@@ -1080,9 +1297,11 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
             uv = &builder.addAttribute(eGeoAttribClassPoint, desc);
         }
         std::array<double, 16> worldToCamera {};
-        const PXR_NS::GfMatrix4d inverse = toGf(cameraToWorld).GetInverse();
-        for (int i = 0; i < 16; ++i) {
-            worldToCamera[(std::size_t)i] = inverse.data()[i];
+        if (cameraProjection) {
+            const PXR_NS::GfMatrix4d inverse = toGf(cameraToWorld).GetInverse();
+            for (int i = 0; i < 16; ++i) {
+                worldToCamera[(std::size_t)i] = inverse.data()[i];
+            }
         }
         const GeoOffset pointEnd = detail0.pointMap().offsetSize();
         std::vector<double> value(3, 0.);
@@ -1112,15 +1331,18 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         return fail();
     }
 
+    // The corner weights are taken on scatterSource, the geometry the uvw refers to: an n-gon's
+    // triangulation depends on its corner positions, and the rest and deformed corners can
+    // triangulate differently. The topology is shared, so the same weights hold on every frame.
     struct Sample {
         SurfacePoint surface;
+        CornerWeights weights;
         std::int64_t id = 0;
         double pscale = 1.;
     };
     std::vector<Sample> samples;
     const int scatterSeed = intValue(kUSDScatterInstancesParamScatterSeed);
     const int maxPointLimit = intValue(kUSDScatterInstancesParamMaxPointLimit);
-    CornerWeights weights;
     std::vector<double> value;
     const auto sampleMap = [&](const std::shared_ptr<GeoImageSampler>& map,
                                const GeoDetail& on,
@@ -1137,6 +1359,9 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         if (pointCountMethod == (int)eUSDScatterInstancesPointCountFaceCentroids) {
             const std::string facesPrimvar = boolValue(kUSDScatterInstancesParamEnableScatterFacesPrimvar) ? primvarName(kUSDScatterInstancesParamScatterFacesPrimvar) : std::string();
             for (GeoIndex i = 0; i < scatterSource.primitiveCount(); ++i) {
+                if (((i & 4095) == 0) && aborted()) {
+                    return eStatusFailed;
+                }
                 if ((maxPointLimit >= 0) && ((int)samples.size() >= maxPointLimit)) {
                     warnings.push_back(tr("Max Point Limit cut the number of instances to %1.").arg(maxPointLimit));
                     break;
@@ -1145,13 +1370,13 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
                 sample.surface.primitive = scatterSource.primitiveMap().offsetFromIndex(i);
                 sample.surface.centroid = true;
                 sample.id = (std::int64_t)i;
-                if (!cornerWeights(scatterSource, sample.surface, &weights)) {
+                if (!cornerWeights(scatterSource, sample.surface, &sample.weights)) {
                     continue;
                 }
-                if (facesMap && (sampleMap(facesMap, scatterSource, sample.surface, weights, 1.) < 0.5)) {
+                if (facesMap && (sampleMap(facesMap, scatterSource, sample.surface, sample.weights, 1.) < 0.5)) {
                     continue;
                 }
-                if (!facesPrimvar.empty() && evaluateAttribute(scatterSource, facesPrimvar, sample.surface, weights, 1, &value) && (value[0] < 0.5)) {
+                if (!facesPrimvar.empty() && evaluateAttribute(scatterSource, facesPrimvar, sample.surface, sample.weights, 1, &value) && (value[0] < 0.5)) {
                     continue;
                 }
                 samples.push_back(sample);
@@ -1219,7 +1444,10 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
                 } else {
                     sample.id = (std::int64_t)i;
                 }
-                samples.push_back(sample);
+                if (!cornerWeights(scatterSource, sample.surface, &sample.weights)) {
+                    continue;
+                }
+                samples.push_back(std::move(sample));
             }
         }
     }
@@ -1231,11 +1459,10 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
     };
     std::vector<Placed> placed;
     placed.reserve(samples.size());
-    for (const Sample& s : samples) {
-        if (!cornerWeights(detail0, s.surface, &weights)) {
-            continue;
-        }
-        placed.push_back(Placed { s, evaluatePosition(detail0, weights), evaluateNormal(detail0, s.surface, weights) });
+    for (Sample& s : samples) {
+        const Vec3 position = evaluatePosition(detail0, s.weights);
+        const Vec3 normal = evaluateNormal(detail0, s.surface, s.weights);
+        placed.push_back(Placed { std::move(s), position, normal });
     }
 
     const int upAxis = std::min(2, std::max(0, intValue(kUSDScatterInstancesParamUpAxis)));
@@ -1289,8 +1516,12 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
             PXR_NS::VtVec3fArray scales;
             other.GetPositionsAttr().Get(&positions, time0);
             other.GetScalesAttr().Get(&scales, time0);
+            const std::vector<bool> visible = other.ComputeMaskAtTime(time0);
             const PXR_NS::GfMatrix4d world = xforms.GetLocalToWorldTransform(other.GetPrim());
             for (std::size_t i = 0; i < positions.size(); ++i) {
+                if ((i < visible.size()) && !visible[i]) {
+                    continue;
+                }
                 maskPoints.push_back(world.Transform(Vec3(positions[i])));
                 double r = pointsRadius;
                 if (useScales && (i < scales.size())) {
@@ -1406,48 +1637,6 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    struct Group {
-        std::vector<int> prototypes;
-        double weight = 1.;
-    };
-    std::vector<Group> groups;
-    std::map<PXR_NS::SdfPath, int> prototypeIndex;
-    const auto addPrototype = [&](const PXR_NS::SdfPath& path) {
-        const auto it = prototypeIndex.find(path);
-        if (it != prototypeIndex.end()) {
-            return it->second;
-        }
-        const int index = (int)result.prototypes.size();
-        result.prototypes.push_back(path);
-        prototypeIndex[path] = index;
-
-        return index;
-    };
-    for (int block = 1; block <= _protoGroups.getBlockCount(); ++block) {
-        Group group;
-        const KnobStringPtr patternKnob = _protoGroups.getKnob<KnobString>(block, kUSDScatterInstancesProtoGroupEntryPrimPattern);
-        const KnobDoublePtr weightKnob = _protoGroups.getKnob<KnobDouble>(block, kUSDScatterInstancesProtoGroupEntryWeight);
-        const std::string pattern = patternKnob ? QString::fromStdString(patternKnob->getValue()).trimmed().toStdString() : std::string();
-        group.weight = weightKnob ? std::max(0., weightKnob->getValueAtTime(frame0)) : 1.;
-        std::vector<PXR_NS::SdfPath> paths;
-        if (pattern.empty()) {
-            const PXR_NS::UsdPrim root = stage->GetPrimAtPath(PXR_NS::SdfPath(prototypesRoot));
-            if (root) {
-                for (const PXR_NS::UsdPrim& child : root.GetChildren()) {
-                    paths.push_back(child.GetPath());
-                }
-            }
-        } else if (!SceneOps::selectPrims(stage, pattern, &paths, errorMessage)) {
-            return fail();
-        }
-        for (const PXR_NS::SdfPath& path : paths) {
-            if ((path == primPath) || (path == instancerPath) || primPath.HasPrefix(path)) {
-                continue;
-            }
-            group.prototypes.push_back(addPrototype(path));
-        }
-        groups.push_back(group);
-    }
     double totalWeight = 0.;
     for (const Group& group : groups) {
         if (!group.prototypes.empty()) {
@@ -1455,7 +1644,7 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         }
     }
     if (result.prototypes.empty() && !kept.empty()) {
-        warnings.push_back(tr("No prototype group holds a prim, so the point instancer has no prototypes and draws nothing."));
+        warnings.push_back(tr("No prototype group holds a prim, so the point instancer has no prototypes and no instances."));
     }
     const std::string groupPrimvar = primvarName(kUSDScatterInstancesParamProtoGroupPrimvar);
 
@@ -1494,27 +1683,28 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
 
         return d;
     };
+    std::vector<const Placed*> instances;
+    instances.reserve(kept.size());
+    std::size_t unassigned = 0;
     for (const Placed& p : kept) {
         const std::int64_t id = p.sample.id;
-        if (!cornerWeights(detail0, p.sample.surface, &weights)) {
-            continue;
-        }
-        int group = 0;
+        const CornerWeights& weights = p.sample.weights;
+        int group = -1;
         if (protoGroupMethod == (int)eUSDScatterInstancesProtoGroupWeights) {
-            double pick = random01(id, scatterSeed, eRandomGroup) * totalWeight;
-            group = -1;
-            for (std::size_t g = 0; g < groups.size(); ++g) {
-                if (groups[g].prototypes.empty()) {
-                    continue;
+            if (totalWeight > 0.) {
+                double pick = random01(id, scatterSeed, eRandomGroup) * totalWeight;
+                for (std::size_t g = 0; g < groups.size(); ++g) {
+                    if (groups[g].prototypes.empty() || (groups[g].weight <= 0.)) {
+                        continue;
+                    }
+                    group = (int)g;
+                    if (pick < groups[g].weight) {
+                        break;
+                    }
+                    pick -= groups[g].weight;
                 }
-                group = (int)g;
-                if (pick < groups[g].weight) {
-                    break;
-                }
-                pick -= groups[g].weight;
             }
-            group = std::max(0, group);
-        } else {
+        } else if (!groups.empty()) {
             double number = 0.;
             if (protoGroupMethod == (int)eUSDScatterInstancesProtoGroupTextureMaps) {
                 number = sampleMap(groupMap, scatterSource, p.sample.surface, weights, 0.);
@@ -1523,12 +1713,15 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
             }
             group = std::min((int)groups.size() - 1, std::max(0, (int)std::lround(number)));
         }
-        int prototype = 0;
-        if (!groups.empty() && !groups[(std::size_t)group].prototypes.empty()) {
-            const std::vector<int>& members = groups[(std::size_t)group].prototypes;
-            const std::size_t pick = std::min(members.size() - 1, (std::size_t)(random01(id, scatterSeed, eRandomPrototype) * (double)members.size()));
-            prototype = members[pick];
+        // An instance without a prototype would index past the prototypes, which makes the whole
+        // point instancer invalid.
+        if ((group < 0) || groups[(std::size_t)group].prototypes.empty()) {
+            ++unassigned;
+            continue;
         }
+        const std::vector<int>& members = groups[(std::size_t)group].prototypes;
+        const std::size_t pick = std::min(members.size() - 1, (std::size_t)(random01(id, scatterSeed, eRandomPrototype) * (double)members.size()));
+        const int prototype = members[pick];
 
         InstanceDraw draw;
         draw.blend = random01(id, alignmentSeed, eRandomBlend);
@@ -1542,6 +1735,7 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         draw.peakMap = sampleMap(peakMap, scatterSource, p.sample.surface, weights, 1.);
         draw.pscale = p.sample.pscale;
         draws.push_back(draw);
+        instances.push_back(&p);
 
         PXR_NS::GfVec3f position, scale;
         PXR_NS::GfQuath orientation;
@@ -1553,6 +1747,9 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         result.protoGroups.push_back(group);
         result.ids.push_back(id);
         result.idPrimvar.push_back((int)id);
+    }
+    if ((unassigned > 0) && !result.prototypes.empty()) {
+        warnings.push_back(tr("%1 instances fell in prototype groups that hold no prim, or that have no weight, and were left out.").arg((qulonglong)unassigned));
     }
 
     bool fellBackToRigid = false;
@@ -1583,12 +1780,10 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
         PXR_NS::VtVec3fArray& positions = result.positions[f];
         PXR_NS::VtQuathArray& orientations = result.orientations[f];
         PXR_NS::VtVec3fArray& scales = result.scales[f];
-        std::size_t drawIndex = 0;
-        for (const Placed& p : kept) {
-            if (!cornerWeights(detail0, p.sample.surface, &weights)) {
-                continue;
-            }
-            const InstanceDraw& draw = draws[drawIndex];
+        for (std::size_t i = 0; i < instances.size(); ++i) {
+            const Placed& p = *instances[i];
+            const CornerWeights& weights = p.sample.weights;
+            const InstanceDraw& draw = draws[i];
             PXR_NS::GfVec3f position, scale;
             PXR_NS::GfQuath orientation;
             if (deform) {
@@ -1596,23 +1791,43 @@ USDScatterInstances::renderScene(const SceneRenderActionArgs& args,
                               direction(current.detail, p.sample.surface, weights), controls, draw, &position, &orientation, &scale);
             } else {
                 const std::size_t source = reference.sourceOf(p.sample.surface.primitive);
-                const PXR_NS::GfMatrix4d& delta = deltas.empty() ? PXR_NS::GfMatrix4d(1.) : deltas[source];
-                position = PXR_NS::GfVec3f(delta.Transform(Vec3(result.positions[0][drawIndex])));
+                const PXR_NS::GfMatrix4d delta = deltas.empty() ? PXR_NS::GfMatrix4d(1.) : deltas[source];
+                position = PXR_NS::GfVec3f(delta.Transform(Vec3(result.positions[0][i])));
                 PXR_NS::GfMatrix4d rotation(1.);
-                rotation.SetRotate(PXR_NS::GfQuatd(result.orientations[0][drawIndex]));
+                rotation.SetRotate(PXR_NS::GfQuatd(result.orientations[0][i]));
                 PXR_NS::GfMatrix4d turn = delta.RemoveScaleShear();
                 turn.SetTranslateOnly(Vec3(0., 0., 0.));
                 orientation = PXR_NS::GfQuath((rotation * turn).ExtractRotationQuat().GetNormalized());
-                scale = result.scales[0][drawIndex];
+                // Each of the instance's own axes is stretched by the delta as the mesh is.
+                scale = result.scales[0][i];
+                for (int axis = 0; axis < 3; ++axis) {
+                    const PXR_NS::GfVec4d row = rotation.GetRow(axis);
+                    const Vec3 stretched = delta.TransformDir(Vec3(row[0], row[1], row[2]));
+                    scale[axis] = (float)((double)scale[axis] * stretched.GetLength());
+                }
             }
             positions.push_back(position);
             orientations.push_back(orientation);
             scales.push_back(scale);
-            ++drawIndex;
         }
     }
     if (fellBackToRigid) {
         warnings.push_back(tr("The meshes change topology over the frame range, so the instances follow their transforms only."));
+    }
+    dropHeldSamples(&result);
+    if (!result.ids.empty()) {
+        for (std::size_t s = 0; s < result.positions.size(); ++s) {
+            const PXR_NS::UsdTimeCode time = result.frames.empty() ? time0 : PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(base, result.frames[s], fps));
+            PXR_NS::VtVec3fArray extent;
+            if (!instancesExtent(stage, result.prototypes, time, result.protoIndices, result.positions[s], result.orientations[s], result.scales[s], isAborted, &extent)) {
+                if (aborted()) {
+                    return eStatusFailed;
+                }
+                result.extents.clear();
+                break;
+            }
+            result.extents.push_back(extent);
+        }
     }
 
     const int primvarSeed = intValue(kUSDScatterInstancesParamPrimvarSeed);

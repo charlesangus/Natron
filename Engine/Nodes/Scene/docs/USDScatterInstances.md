@@ -17,7 +17,7 @@ The node has five inputs: the **Scene** holding the meshes, the **Prototypes** s
 - **Prim Pattern** (`primPattern`) names the meshes to scatter over. Matched prims that are not meshes are left alone. A blank pattern, or one matching nothing, authors an empty instancer with a warning.
 - **Animation** (`animation`, default None):
   - None: the meshes are read at the first frame of the project's range and nothing is animated.
-  - Rigid Transforms: the instances follow each mesh's transform at every frame.
+  - Rigid Transforms: the instances follow each mesh's transform at every frame, and their scales stretch with it.
   - Deforming Transforms: points are placed on the **Rest Primvar** (`restPrimvar`, default `rest`) positions when the meshes have them, then follow the deforming surface at every frame. Meshes whose topology changes over the range fall back to Rigid Transforms with a warning.
 - **Tex Coord Source** (`texCoordSource`, default Geometry): Geometry looks the maps up at the meshes' **Tex Coord Primvar** (`texCoordPrimvar`, default `st`); Camera Projection looks them up where the camera sees each point in its frame.
 
@@ -61,7 +61,7 @@ Rays and distances ignore the prototypes grafted from the second input.
 - Texture Maps: the group number, from 0 and rounded, read from **Proto Group Map** (`protoGroupMap`, default `Input 2`).
 - Primvars: the group number read from the mesh primvar **Proto Group Primvar** (`protoGroupPrimvar`, default `protogroup`).
 
-Within its group an instance's prototype is picked at random.
+Within its group an instance's prototype is picked at random. Weights never pick a group that holds no prim. An instance whose group holds no prim is left out, with a warning, so every instance has a prototype.
 
 ## Shading
 
@@ -71,7 +71,7 @@ The instancer carries vertex-interpolated primvars `id`, `protoid` (the prototyp
 
 ## Over time
 
-With Animation None, positions, orientations and scales are authored once, as defaults. Otherwise they are time samples at every frame of the project's range. The points, masks, groups and random draws are decided at the first frame and kept, so instances never pop in or out.
+With Animation None, positions, orientations and scales are authored once, as defaults. Otherwise they are time samples at every frame of the project's range, less the frames that repeat their neighbours; meshes that cannot move over the range get defaults only. The instancer's `extent` is authored alongside. The points, masks, groups and random draws are decided at the first frame and kept, so instances never pop in or out.
 
 ## Not yet supported
 
